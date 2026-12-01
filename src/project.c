@@ -520,13 +520,7 @@ char *project_cache_dir(const SlPkgPin *pin) {
     return xasprintf("%s/pkg/%s/%s", cache_root(), pin->name, pin->hash);
 }
 
-typedef struct {
-    uint32_t s[8];
-    uint64_t bits;
-    unsigned char buf[64];
-    size_t n;
-} Sha256;
-
+#ifndef __APPLE__
 static const uint32_t SHA_K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
     0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -542,7 +536,7 @@ static const uint32_t SHA_K[64] = {
 
 static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 
-static void sha_block(Sha256 *c, const unsigned char *p) {
+static void sha_block(SlSha256 *c, const unsigned char *p) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++)
         w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
@@ -579,8 +573,12 @@ static void sha_block(Sha256 *c, const unsigned char *p) {
     c->s[6] += g;
     c->s[7] += h;
 }
+#endif
 
-static void sha_init(Sha256 *c) {
+void project_sha256_init(SlSha256 *c) {
+#ifdef __APPLE__
+    CC_SHA256_Init(&c->ctx);
+#else
     c->s[0] = 0x6a09e667;
     c->s[1] = 0xbb67ae85;
     c->s[2] = 0x3c6ef372;
@@ -591,9 +589,19 @@ static void sha_init(Sha256 *c) {
     c->s[7] = 0x5be0cd19;
     c->bits = 0;
     c->n = 0;
+#endif
 }
 
-static void sha_update(Sha256 *c, const void *data, size_t len) {
+void project_sha256_update(SlSha256 *c, const void *data, size_t len) {
+#ifdef __APPLE__
+    const unsigned char *p = (const unsigned char *)data;
+    while (len > 0) {
+        size_t chunk = len > 0x40000000u ? 0x40000000u : len;
+        CC_SHA256_Update(&c->ctx, p, (CC_LONG)chunk);
+        p += chunk;
+        len -= chunk;
+    }
+#else
     const unsigned char *p = (const unsigned char *)data;
     c->bits += (uint64_t)len * 8;
     while (len) {
@@ -609,9 +617,13 @@ static void sha_update(Sha256 *c, const void *data, size_t len) {
             c->n = 0;
         }
     }
+#endif
 }
 
-static void sha_final(Sha256 *c, unsigned char out[32]) {
+static void sha256_final_raw(SlSha256 *c, unsigned char out[32]) {
+#ifdef __APPLE__
+    CC_SHA256_Final(out, &c->ctx);
+#else
     c->buf[c->n++] = 0x80;
     if (c->n > 56) {
         while (c->n < 64)
@@ -630,6 +642,7 @@ static void sha_final(Sha256 *c, unsigned char out[32]) {
         out[i * 4 + 2] = (unsigned char)(c->s[i] >> 8);
         out[i * 4 + 3] = (unsigned char)c->s[i];
     }
+#endif
 }
 
 static char *sha_hex(const unsigned char d[32]) {
@@ -644,13 +657,10 @@ static char *sha_hex(const unsigned char d[32]) {
     return s;
 }
 
-char *project_sha256_hex(const void *data, size_t len) {
+char *project_sha256_final_hex(SlSha256 *c) {
     static const char *h = "0123456789abcdef";
-    Sha256 ctx;
-    sha_init(&ctx);
-    sha_update(&ctx, data, len);
     unsigned char d[32];
-    sha_final(&ctx, d);
+    sha256_final_raw(c, d);
     char *s = (char *)xmalloc(65);
     for (int i = 0; i < 32; i++) {
         s[i * 2] = h[d[i] >> 4];
@@ -658,6 +668,13 @@ char *project_sha256_hex(const void *data, size_t len) {
     }
     s[64] = '\0';
     return s;
+}
+
+char *project_sha256_hex(const void *data, size_t len) {
+    SlSha256 ctx;
+    project_sha256_init(&ctx);
+    project_sha256_update(&ctx, data, len);
+    return project_sha256_final_hex(&ctx);
 }
 
 static int cmp_str(const void *a, const void *b) {
@@ -698,11 +715,11 @@ char *project_tree_hash(const char *dir) {
     int n = 0, cap = 0;
     collect_files(dir, "", &paths, &n, &cap);
     qsort(paths, (size_t)n, sizeof(char *), cmp_str);
-    Sha256 ctx;
-    sha_init(&ctx);
+    SlSha256 ctx;
+    project_sha256_init(&ctx);
     for (int i = 0; i < n; i++) {
-        sha_update(&ctx, paths[i], strlen(paths[i]));
-        sha_update(&ctx, "", 1);
+        project_sha256_update(&ctx, paths[i], strlen(paths[i]));
+        project_sha256_update(&ctx, "", 1);
         char *full = join2(dir, paths[i]);
         FILE *f = fopen(full, "rb");
         if (!f)
@@ -719,15 +736,15 @@ char *project_tree_hash(const char *dir) {
             be[b] = (unsigned char)u;
             u >>= 8;
         }
-        sha_update(&ctx, be, 8);
+        project_sha256_update(&ctx, be, 8);
         char buf[4096];
         size_t r;
         while ((r = fread(buf, 1, sizeof(buf), f)) > 0)
-            sha_update(&ctx, buf, r);
+            project_sha256_update(&ctx, buf, r);
         fclose(f);
     }
     unsigned char dig[32];
-    sha_final(&ctx, dig);
+    sha256_final_raw(&ctx, dig);
     return sha_hex(dig);
 }
 

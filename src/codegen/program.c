@@ -33,6 +33,10 @@ static void check_declared_lts(char **ok, int n, const char *ty, int line) {
 }
 
 void emit_runtime_file(CG *cg, const char *name) {
+    if (cg->dry_skip_emit) {
+        cg->dry_est_bytes += 150000;
+        return;
+    }
     char *path = slang_runtime_file(name);
     char *src = read_entire_file(path);
     sb_append(cg->out, src);
@@ -1979,7 +1983,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     /* A collection point in a leaf body runs while every caller's live
      * values sit unrooted: heap corruption far from here. Fail the
      * compile instead, whichever emitter put it there. */
-    if (sig->leaf && cg->out->len > body_at &&
+    if (cg->dry_done && sig->leaf && cg->out->len > body_at &&
         (strstr(cg->out->data + body_at, "sl_rt_safepoint_enter") ||
          strstr(cg->out->data + body_at, "sl_rt_poll")))
         cg_error(f->line,
@@ -2714,12 +2718,15 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
      * instantiation, then generate for real with complete tables. */
     StrBuf scratch;
     sb_init(&scratch);
-    sb_reserve(&scratch, 1u << 20);
+    sb_reserve(&scratch, 65536);
     cg->out = &scratch;
     cg->collect_errors = 1;
+    cg->dry_skip_emit = 1;
+    cg->dry_est_bytes = 0;
     gen_whole_program(cg, pkgs, npkgs, main_index);
+    cg->dry_skip_emit = 0;
     cg->collect_errors = 0;
-    size_t est = scratch.len + 65536;
+    size_t est = cg->dry_est_bytes + scratch.len + 65536;
     free(scratch.data);
     if (diag_count())
         exit(1); /* every error found was reported by cg_error */

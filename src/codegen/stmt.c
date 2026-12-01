@@ -531,6 +531,21 @@ void defer_collect_fn_defers(CG *cg, Block *b) {
 void defer_emit_fn_decls_at(CG *cg, size_t decl_at) {
     if (cg->fn_ndefers == 0)
         return;
+    if (cg->dry_skip_emit) {
+        for (int k = 0; k < cg->fn_ndefers; k++) {
+            DeferInfo *d = cg->fn_defers[k];
+            if (d->has_cal)
+                ctype_defer_slot(cg, d->cal_ty);
+            if (d->has_recv)
+                ctype_defer_slot(cg, d->recv_ty);
+            for (int i = 0; i < d->nargs; i++) {
+                if (i == 0 && d->is_send_static)
+                    continue;
+                ctype_defer_slot(cg, d->arg_tys[i]);
+            }
+        }
+        return;
+    }
     StrBuf db;
     sb_init(&db);
     for (int k = 0; k < cg->fn_ndefers; k++) {
