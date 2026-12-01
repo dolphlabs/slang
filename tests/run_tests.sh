@@ -2160,6 +2160,7 @@ println(sub.fn_0(1) + sub.fn_449(2));
 MUMAIN
 : >"$mu_dir/cold.log"
 : >"$mu_dir/warm.log"
+: >"$mu_dir/warm2.log"
 : >"$mu_dir/inc.log"
 if ! SLANG_CACHE="$mu_dir/cache" MU_REAL="$mu_real" MU_LOG="$mu_dir/cold.log" \
         ./slangc "$mu_dir/main.sl" --dev --cc "$mu_dir/bin/cc" \
@@ -2179,8 +2180,9 @@ elif [ "$(set -- "$mu_dir"/cache/obj/*.o; [ -f "$1" ] && echo $# || echo 0)" -le
     echo "FAIL dev parallel units: expected >1 cached .o in obj cache dir"
     ls -la "$mu_dir/cache/obj"
     dv_bad=1; fail=1
-elif [ "$(grep -c -- ' -c ' "$mu_dir/cold.log")" -le 2 ]; then
-    echo "FAIL dev parallel units: expected rt + >1 unit -c compiles on cold build"
+elif [ "$(grep -c -- ' -x c-header ' "$mu_dir/cold.log")" -ne 1 ] ||
+     [ "$(grep -c -- ' -c ' "$mu_dir/cold.log")" -le 3 ]; then
+    echo "FAIL dev parallel units: expected rt + 1 pch (-x c-header) + >1 unit -c compiles on cold build"
     cat "$mu_dir/cold.log"
     dv_bad=1; fail=1
 elif ! SLANG_CACHE="$mu_dir/cache" MU_REAL="$mu_real" MU_LOG="$mu_dir/warm.log" \
@@ -2196,10 +2198,22 @@ elif [ -s "$mu_dir/warm.err" ] ||
     cat "$mu_dir/warm.err"
     cat "$mu_dir/warm.log"
     dv_bad=1; fail=1
+elif ! SLANG_CACHE="$mu_dir/cache" MU_REAL="$mu_real" MU_LOG="$mu_dir/warm2.log" \
+        ./slangc "$mu_dir/main.sl" --dev --cc "$mu_dir/bin/cc" \
+        -o "$mu_dir/warm" >/dev/null 2>"$mu_dir/warm2.err"; then
+    echo "FAIL dev parallel units: repeat same -o warm build failed"
+    dv_bad=1; fail=1
+elif [ -s "$mu_dir/warm2.err" ] ||
+     [ "$(wc -l <"$mu_dir/warm2.log" | tr -d ' ')" -ne 0 ] ||
+     [ "$("$mu_dir/warm" </dev/null)" != "$(printf 'v1\n906')" ]; then
+    echo "FAIL dev parallel units: same -o warm build did not skip relink"
+    cat "$mu_dir/warm2.err"
+    cat "$mu_dir/warm2.log"
+    dv_bad=1; fail=1
 else
     awk '{ sub(/"v1"/, "\"v2\""); print }' "$mu_dir/sub/sub.sl" >"$mu_dir/sub/sub.sl.tmp" &&
         mv "$mu_dir/sub/sub.sl.tmp" "$mu_dir/sub/sub.sl"
-    cold_obj_c=$(($(grep -c -- ' -c ' "$mu_dir/cold.log") - 1))
+    cold_obj_c=$(($(grep -c -- ' -c ' "$mu_dir/cold.log") - 2))
     if ! SLANG_CACHE="$mu_dir/cache" MU_REAL="$mu_real" MU_LOG="$mu_dir/inc.log" \
             ./slangc "$mu_dir/main.sl" --dev --cc "$mu_dir/bin/cc" \
             -o "$mu_dir/inc" >/dev/null 2>"$mu_dir/inc.err"; then
@@ -2229,6 +2243,21 @@ if [ "$dv_bad" -eq 0 ] &&
     echo "FAIL dev parallel units: SLANG_NO_RT_CACHE=1 failed"
     cat "$mu_dir/nort.err"
     dv_bad=1; fail=1
+fi
+if [ "$dv_bad" -eq 0 ]; then
+    touch -t 200001010000 "$mu_dir/cache/obj/old.o"
+    : >"$mu_dir/cache/obj/new.o"
+    rm -f "$mu_dir/cache/.prune-stamp"
+    if ! SLANG_CACHE="$mu_dir/cache" ./slangc "$mu_dir/main.sl" --dev \
+            -o "$mu_dir/prune" >/dev/null 2>"$mu_dir/prune.err"; then
+        echo "FAIL dev cache prune: build failed"
+        cat "$mu_dir/prune.err"
+        dv_bad=1; fail=1
+    elif [ -e "$mu_dir/cache/obj/old.o" ] || [ ! -e "$mu_dir/cache/obj/new.o" ]; then
+        echo "FAIL dev cache prune: old.o or new.o state wrong"
+        ls -la "$mu_dir/cache/obj"
+        dv_bad=1; fail=1
+    fi
 fi
 rm -rf "$mu_dir"
 [ "$dv_bad" -eq 0 ] && echo "PASS development builds"

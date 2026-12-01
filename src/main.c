@@ -31,7 +31,9 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef SLANG_VERSION
@@ -1347,7 +1349,248 @@ static void write_dev_units_dump(const char *path, const DevUnits *du) {
     fclose(f);
 }
 
+static int canonical_out_path(const char *path, char *out, size_t n) {
+    if (realpath(path, out))
+        return 1;
+    const char *slash = strrchr(path, '/');
+    char dir[PATH_MAX];
+    const char *base;
+    if (!slash) {
+        if (!getcwd(dir, sizeof(dir)))
+            return 0;
+        base = path;
+    } else if (slash == path) {
+        snprintf(dir, sizeof(dir), "/");
+        base = slash + 1;
+    } else {
+        size_t dlen = (size_t)(slash - path);
+        if (dlen >= sizeof(dir))
+            return 0;
+        char raw_dir[PATH_MAX];
+        memcpy(raw_dir, path, dlen);
+        raw_dir[dlen] = '\0';
+        if (!realpath(raw_dir, dir))
+            return 0;
+        base = slash + 1;
+    }
+    int r = !strcmp(dir, "/")
+                ? snprintf(out, n, "/%s", base)
+                : snprintf(out, n, "%s/%s", dir, base);
+    return r > 0 && (size_t)r < n;
+}
+
+static char *link_stamp_path(const char *link_dir, const char *outname) {
+    if (!link_dir)
+        return NULL;
+    char abs[PATH_MAX];
+    if (!canonical_out_path(outname, abs, sizeof(abs)))
+        return NULL;
+    char *hex = project_sha256_hex(abs, strlen(abs));
+    char *p = xasprintf("%s/%s", link_dir, hex);
+    free(hex);
+    return p;
+}
+
+static int link_stamp_matches(const char *stamp_path, const char *link_hex,
+                              const char *outname) {
+    if (!stamp_path)
+        return 0;
+    FILE *f = fopen(stamp_path, "r");
+    if (!f)
+        return 0;
+    char shex[128] = "";
+    long long ssz = -1, smtime = -1;
+    int ok = fscanf(f, "%127s %lld %lld", shex, &ssz, &smtime) == 3;
+    fclose(f);
+    if (!ok || strcmp(shex, link_hex) != 0)
+        return 0;
+    struct stat st;
+    if (stat(outname, &st) != 0)
+        return 0;
+    return (long long)st.st_size == ssz && (long long)st.st_mtime == smtime;
+}
+
+static void link_stamp_save(const char *stamp_path, const char *link_hex,
+                            const char *outname) {
+    if (!stamp_path)
+        return;
+    struct stat st;
+    if (stat(outname, &st) != 0)
+        return;
+    char *tmp = xasprintf("%s.%ld.tmp", stamp_path, (long)getpid());
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        free(tmp);
+        return;
+    }
+    int bad = fprintf(f, "%s\n%lld\n%lld\n", link_hex, (long long)st.st_size,
+                      (long long)st.st_mtime) < 0;
+    if (fclose(f) != 0 || bad || rename(tmp, stamp_path) != 0)
+        remove(tmp);
+    free(tmp);
+}
+
+static int detect_pch_kind(const char *cc_cmd) {
+    char *vcmd = xasprintf("%s --version", cc_cmd);
+    char *vout = NULL;
+    int rc = run_capture(vcmd, &vout);
+    free(vcmd);
+    int is_clang = (rc == 0 && vout && strstr(vout, "clang") != NULL);
+    free(vout);
+    return is_clang;
+}
+
+static int write_atomic(const char *path, const char *data, size_t len) {
+    char *tmp = xasprintf("%s.%ld.tmp", path, (long)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f || (len && fwrite(data, 1, len, f) != len) || fclose(f) != 0 ||
+        rename(tmp, path) != 0) {
+        if (f)
+            fclose(f);
+        remove(tmp);
+        free(tmp);
+        return 0;
+    }
+    free(tmp);
+    return 1;
+}
+
+static int prepare_dev_pch(const char *pch_dir, const char *cc_cmd,
+                           const char *ucflags, const StrBuf *common_h,
+                           const char *common_hex, const char **mode_out,
+                           char **pch_arg_out, StrBuf *diags_out) {
+    *mode_out = "inline";
+    *pch_arg_out = NULL;
+    if (!pch_dir)
+        return 0;
+
+    StrBuf phb;
+    sb_init(&phb);
+    sb_reserve(&phb, strlen(cc_cmd) + strlen(ucflags) + strlen(common_hex) + 24);
+    sb_append(&phb, "pch-v1");
+    sb_append_n(&phb, "\0", 1);
+    sb_append(&phb, cc_cmd);
+    sb_append_n(&phb, "\0", 1);
+    sb_append(&phb, ucflags);
+    sb_append_n(&phb, "\0", 1);
+    sb_append(&phb, common_hex);
+    char *pch_hex = project_sha256_hex(phb.data, phb.len);
+    free(phb.data);
+
+    char *hdr_path = xasprintf("%s/%s.h", pch_dir, pch_hex);
+    char *kind_path = xasprintf("%s/%s.kind", pch_dir, pch_hex);
+    char *clang_pch = xasprintf("%s/%s.pch", pch_dir, pch_hex);
+    char *gcc_pch = xasprintf("%s/%s.h.gch", pch_dir, pch_hex);
+
+    if (exists(kind_path) && exists(hdr_path)) {
+        char *ktxt = read_text_file(kind_path);
+        if (!strncmp(ktxt, "clang", 5) && exists(clang_pch)) {
+            utimes(clang_pch, NULL);
+            utimes(kind_path, NULL);
+            free(ktxt);
+            free(gcc_pch);
+            free(kind_path);
+            free(hdr_path);
+            free(pch_hex);
+            *mode_out = "pch-clang";
+            *pch_arg_out = clang_pch;
+            return 1;
+        }
+        if (!strncmp(ktxt, "gcc", 3) && exists(gcc_pch)) {
+            utimes(gcc_pch, NULL);
+            utimes(kind_path, NULL);
+            free(ktxt);
+            free(clang_pch);
+            free(gcc_pch);
+            free(kind_path);
+            free(pch_hex);
+            *mode_out = "pch-gcc";
+            *pch_arg_out = hdr_path;
+            return 1;
+        }
+        free(ktxt);
+    }
+
+    int is_clang = detect_pch_kind(cc_cmd);
+    if (!exists(hdr_path) &&
+        !write_atomic(hdr_path, common_h->data, common_h->len) &&
+        !exists(hdr_path)) {
+        free(clang_pch);
+        free(gcc_pch);
+        free(kind_path);
+        free(hdr_path);
+        free(pch_hex);
+        return 0;
+    }
+
+    const char *pch_out = is_clang ? clang_pch : gcc_pch;
+    char *pch_tmp =
+        xasprintf("%s/%s.%ld.%s", pch_dir, pch_hex, (long)getpid(),
+                  is_clang ? "pch" : "gch");
+    char *pcmd = xasprintf("%s %s -x c-header %s -c -o %s", cc_cmd, ucflags,
+                           hdr_path, pch_tmp);
+    char *pout = NULL;
+    int pst = run_capture(pcmd, &pout);
+    free(pcmd);
+    if (pst != 0) {
+        remove(pch_tmp);
+        remove(kind_path);
+        free(pout);
+        free(pch_tmp);
+        free(clang_pch);
+        free(gcc_pch);
+        free(kind_path);
+        free(hdr_path);
+        free(pch_hex);
+        return 0;
+    }
+    if (pout && pout[0])
+        sb_append(diags_out, pout);
+    free(pout);
+
+    if (rename(pch_tmp, pch_out) != 0) {
+        remove(pch_tmp);
+        if (!exists(pch_out)) {
+            remove(kind_path);
+            free(pch_tmp);
+            free(clang_pch);
+            free(gcc_pch);
+            free(kind_path);
+            free(hdr_path);
+            free(pch_hex);
+            return 0;
+        }
+    }
+    free(pch_tmp);
+
+    const char *kstr = is_clang ? "clang\n" : "gcc\n";
+    if (!write_atomic(kind_path, kstr, strlen(kstr))) {
+        remove(kind_path);
+        free(clang_pch);
+        free(gcc_pch);
+        free(kind_path);
+        free(hdr_path);
+        free(pch_hex);
+        return 0;
+    }
+    free(kind_path);
+    free(pch_hex);
+    if (is_clang) {
+        free(gcc_pch);
+        free(hdr_path);
+        *mode_out = "pch-clang";
+        *pch_arg_out = clang_pch;
+    } else {
+        free(clang_pch);
+        free(gcc_pch);
+        *mode_out = "pch-gcc";
+        *pch_arg_out = hdr_path;
+    }
+    return 1;
+}
+
 static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
+                                      const char *pch_dir,
                                       const char *cc_cmd, const char *ucflags,
                                       int can_retry, const char ***guard_syms,
                                       int **guard_frames, int *nguard,
@@ -1362,19 +1605,29 @@ static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
     *changed_out = 0;
     size_t ucflags_len = strlen(ucflags);
     size_t cc_len = strlen(cc_cmd);
+    char *common_hex =
+        project_sha256_hex(du->common_h.data, du->common_h.len);
+    const char *mode = "inline";
+    char *pch_arg = NULL;
+    prepare_dev_pch(pch_dir, cc_cmd, ucflags, &du->common_h, common_hex, &mode,
+                    &pch_arg, diags_out);
+    size_t mode_len = strlen(mode);
+    size_t chex_len = strlen(common_hex);
 
     for (int u = 0; u < n; u++) {
         StrBuf hb;
         sb_init(&hb);
-        sb_reserve(&hb, cc_len + ucflags_len + du->common_h.len +
+        sb_reserve(&hb, cc_len + ucflags_len + mode_len + chex_len +
                             du->units[u].len + 32);
-        sb_append(&hb, "obj-v1");
+        sb_append(&hb, "obj-v2");
         sb_append_n(&hb, "\0", 1);
         sb_append(&hb, cc_cmd);
         sb_append_n(&hb, "\0", 1);
         sb_append(&hb, ucflags);
         sb_append_n(&hb, "\0", 1);
-        sb_append_n(&hb, du->common_h.data, du->common_h.len);
+        sb_append(&hb, mode);
+        sb_append_n(&hb, "\0", 1);
+        sb_append(&hb, common_hex);
         sb_append_n(&hb, "\0", 1);
         sb_append_n(&hb, du->units[u].data, du->units[u].len);
         char *hex = project_sha256_hex(hb.data, hb.len);
@@ -1383,6 +1636,7 @@ static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
         char *obj_path = xasprintf("%s/%s.o", obj_dir, hex);
         if (exists(obj_path)) {
             free(hex);
+            utimes(obj_path, NULL);
             *any_hit_out = 1;
             obj_paths[u] = obj_path;
             obj_is_tmp[u] = 0;
@@ -1395,13 +1649,25 @@ static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
         jb->tmp_o = xasprintf("%s/%s.%ld.%d.o", obj_dir, hex, (long)getpid(), u);
         jb->err_path =
             xasprintf("%s/%s.%ld.%d.err", obj_dir, hex, (long)getpid(), u);
-        jb->cmd = xasprintf("%s %s -c %s -o %s", cc_cmd, ucflags, jb->tmp_c,
-                            jb->tmp_o);
         free(hex);
-        write_two_parts(jb->tmp_c, du->common_h.data, du->common_h.len,
-                        du->units[u].data, du->units[u].len);
+        if (!strcmp(mode, "pch-clang")) {
+            write_file(jb->tmp_c, du->units[u].data, du->units[u].len);
+            jb->cmd = xasprintf("%s %s -include-pch %s -c %s -o %s", cc_cmd,
+                                ucflags, pch_arg, jb->tmp_c, jb->tmp_o);
+        } else if (!strcmp(mode, "pch-gcc")) {
+            write_file(jb->tmp_c, du->units[u].data, du->units[u].len);
+            jb->cmd = xasprintf("%s %s -include %s -c %s -o %s", cc_cmd,
+                                ucflags, pch_arg, jb->tmp_c, jb->tmp_o);
+        } else {
+            write_two_parts(jb->tmp_c, du->common_h.data, du->common_h.len,
+                            du->units[u].data, du->units[u].len);
+            jb->cmd = xasprintf("%s %s -c %s -o %s", cc_cmd, ucflags,
+                                jb->tmp_c, jb->tmp_o);
+        }
     }
 
+    free(pch_arg);
+    free(common_hex);
     if (nmiss > 0) {
         long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
         int max_jobs = ncpu > 0 ? (int)ncpu : 4;
@@ -1539,6 +1805,101 @@ static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
     return 0;
 }
 
+static int is_cache_temp_name(const char *name) {
+    size_t len = strlen(name);
+    if ((len > 4 && !strcmp(name + len - 4, ".tmp")) ||
+        (len > 2 && !strcmp(name + len - 2, ".c")) ||
+        (len > 4 && !strcmp(name + len - 4, ".err")))
+        return 1;
+    const char *dot = strchr(name, '.');
+    while (dot) {
+        const char *p = dot + 1;
+        if (isdigit((unsigned char)*p)) {
+            while (isdigit((unsigned char)*p))
+                p++;
+            if (*p == '.')
+                return 1;
+        }
+        dot = strchr(dot + 1, '.');
+    }
+    return 0;
+}
+
+static void prune_cache_subdir(const char *dir, int is_pch, time_t now) {
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        if (name[0] == '.')
+            continue;
+        char *path = xasprintf("%s/%s", dir, name);
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            double age = difftime(now, st.st_mtime);
+            if (is_cache_temp_name(name)) {
+                if (age > 86400.0)
+                    unlink(path);
+            } else if (age > 14.0 * 86400.0) {
+                int keep_hdr = 0;
+                if (is_pch) {
+                    size_t nlen = strlen(name);
+                    if (nlen > 2 && !strcmp(name + nlen - 2, ".h")) {
+                        char *stem = xasprintf("%.*s", (int)(nlen - 2), name);
+                        char *p1 = xasprintf("%s/%s.pch", dir, stem);
+                        char *p2 = xasprintf("%s/%s.h.gch", dir, stem);
+                        struct stat pst;
+                        if ((lstat(p1, &pst) == 0 && S_ISREG(pst.st_mode) &&
+                             difftime(now, pst.st_mtime) <= 14.0 * 86400.0) ||
+                            (lstat(p2, &pst) == 0 && S_ISREG(pst.st_mode) &&
+                             difftime(now, pst.st_mtime) <= 14.0 * 86400.0))
+                            keep_hdr = 1;
+                        free(stem);
+                        free(p1);
+                        free(p2);
+                    }
+                }
+                if (!keep_hdr)
+                    unlink(path);
+            }
+        }
+        free(path);
+    }
+    closedir(d);
+}
+
+static void prune_dev_cache(const char *obj_dir) {
+    if (!obj_dir)
+        return;
+    size_t len = strlen(obj_dir);
+    if (len < 4 || strcmp(obj_dir + len - 4, "/obj") != 0)
+        return;
+    char *root = xasprintf("%.*s", (int)(len - 4), obj_dir);
+    char *stamp = xasprintf("%s/.prune-stamp", root);
+    time_t now = time(NULL);
+    struct stat sst;
+    if (lstat(stamp, &sst) == 0 && S_ISREG(sst.st_mode) &&
+        difftime(now, sst.st_mtime) < 86400.0) {
+        free(stamp);
+        free(root);
+        return;
+    }
+    int fd = open(stamp, O_WRONLY | O_CREAT, 0644);
+    if (fd >= 0) {
+        close(fd);
+        utimes(stamp, NULL);
+    }
+    static const char *subs[] = {"obj", "rt", "pch", "link"};
+    for (size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
+        char *sub = xasprintf("%s/%s", root, subs[i]);
+        prune_cache_subdir(sub, !strcmp(subs[i], "pch"), now);
+        free(sub);
+    }
+    free(stamp);
+    free(root);
+}
+
 static int build(const char *input, const char *outname, int emit_c,
                  int keep_c, int run, int want_liveness_dump,
                  int want_mir_dump) {
@@ -1581,6 +1942,8 @@ static int build(const char *input, const char *outname, int emit_c,
     int want_fswatch = 0;
     char *rt_dir = NULL;
     char *obj_dir = NULL;
+    char *link_dir = NULL;
+    char *pch_dir = NULL;
     int use_rt_cache = dev_build && !emit_c && !keep_c && !race_build &&
                        !static_build && !target_triple &&
                        (!sysroot_dir || !*sysroot_dir) &&
@@ -1594,6 +1957,9 @@ static int build(const char *input, const char *outname, int emit_c,
             rt_dir = NULL;
             obj_dir = NULL;
             use_rt_cache = 0;
+        } else {
+            link_dir = project_cache_subdir("link");
+            pch_dir = project_cache_subdir("pch");
         }
     }
     if (use_rt_cache) {
@@ -1643,6 +2009,8 @@ static int build(const char *input, const char *outname, int emit_c,
         free(rt_out.data);
         free(rt_dir);
         free(obj_dir);
+        free(link_dir);
+        free(pch_dir);
         return 1;
     }
 
@@ -1756,6 +2124,8 @@ static int build(const char *input, const char *outname, int emit_c,
                 free(rt_out.data);
                 free(rt_dir);
                 free(obj_dir);
+                free(link_dir);
+                free(pch_dir);
                 if (!use_rt_cache || du.nunits == 1)
                     remove(gen_path);
                 return 1;
@@ -1767,6 +2137,8 @@ static int build(const char *input, const char *outname, int emit_c,
                 else
                     snprintf(rt_obj, sizeof(rt_obj), "%s", rt_tmp_o);
             }
+        } else {
+            utimes(rt_obj, NULL);
         }
         free(rt_hex);
         free(tcflags.data);
@@ -1834,9 +2206,9 @@ static int build(const char *input, const char *outname, int emit_c,
             sb_init(&round_out);
             int round_hits = 0;
             int comp_rc = compile_dev_units_parallel(
-                &du, obj_dir, cc_cmd, unit_cflags, round < FRAME_ROUNDS_MAX,
-                &guard_syms, &guard_frames, &nguard, uobjs, uis_tmp,
-                &round_hits, &changed, &round_out);
+                &du, obj_dir, pch_dir, cc_cmd, unit_cflags,
+                round < FRAME_ROUNDS_MAX, &guard_syms, &guard_frames, &nguard,
+                uobjs, uis_tmp, &round_hits, &changed, &round_out);
             if (round_hits)
                 any_obj_hit = 1;
             if (changed)
@@ -1857,20 +2229,46 @@ static int build(const char *input, const char *outname, int emit_c,
                 break;
             }
             if (!changed || round >= FRAME_ROUNDS_MAX) {
-                StrBuf lcmd;
-                sb_init(&lcmd);
-                sb_append(&lcmd, cc_cmd);
-                sb_append(&lcmd, mode_flags);
+                StrBuf lhb;
+                sb_init(&lhb);
+                sb_append(&lhb, "link-v1");
+                sb_append_n(&lhb, "\0", 1);
+                sb_append(&lhb, cc_cmd);
+                sb_append_n(&lhb, "\0", 1);
+                sb_append(&lhb, mode_flags);
+                sb_append_n(&lhb, "\0", 1);
                 for (int u = 0; u < du.nunits; u++) {
-                    sb_append(&lcmd, " ");
-                    sb_append(&lcmd, uobjs[u]);
+                    sb_append(&lhb, uobjs[u]);
+                    sb_append_n(&lhb, "\0", 1);
                 }
-                sb_append(&lcmd, " ");
-                sb_append(&lcmd, rt_obj);
-                sb_append(&lcmd, ltail.data);
+                sb_append(&lhb, rt_obj);
+                sb_append_n(&lhb, "\0", 1);
+                sb_append(&lhb, ltail.data);
+                char *link_hex = project_sha256_hex(lhb.data, lhb.len);
+                free(lhb.data);
+                char *stamp_path = link_stamp_path(link_dir, outname);
                 char *link_out = NULL;
-                status = run_capture(lcmd.data, &link_out);
-                free(lcmd.data);
+                if (link_stamp_matches(stamp_path, link_hex, outname)) {
+                    status = 0;
+                } else {
+                    StrBuf lcmd;
+                    sb_init(&lcmd);
+                    sb_append(&lcmd, cc_cmd);
+                    sb_append(&lcmd, mode_flags);
+                    for (int u = 0; u < du.nunits; u++) {
+                        sb_append(&lcmd, " ");
+                        sb_append(&lcmd, uobjs[u]);
+                    }
+                    sb_append(&lcmd, " ");
+                    sb_append(&lcmd, rt_obj);
+                    sb_append(&lcmd, ltail.data);
+                    status = run_capture(lcmd.data, &link_out);
+                    free(lcmd.data);
+                    if (status == 0)
+                        link_stamp_save(stamp_path, link_hex, outname);
+                }
+                free(stamp_path);
+                free(link_hex);
                 for (int u = 0; u < du.nunits; u++) {
                     if (uis_tmp[u] && uobjs[u])
                         remove(uobjs[u]);
@@ -1954,7 +2352,8 @@ static int build(const char *input, const char *outname, int emit_c,
     }
     free(unit_cflags);
     free(ltail.data);
-    free(obj_dir);
+    free(link_dir);
+    free(pch_dir);
     dev_units_free(&du);
     if (status == 0 && frame_cache) {
         if (!any_obj_hit)
@@ -1971,6 +2370,7 @@ static int build(const char *input, const char *outname, int emit_c,
         fputs(cc_out, stderr);
     }
     if (status != 0) {
+        free(obj_dir);
         fputs("slang: C compilation failed; generated code kept at ", stderr);
         fputs(gen_path, stderr);
         fputc(10, stderr);
@@ -1997,6 +2397,9 @@ static int build(const char *input, const char *outname, int emit_c,
 
     if (!keep_c && wrote_gen_path)
         remove(gen_path);
+    if (use_rt_cache)
+        prune_dev_cache(obj_dir);
+    free(obj_dir);
 
     if (run) {
         char rcmd[1100];
