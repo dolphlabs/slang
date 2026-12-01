@@ -38,9 +38,10 @@ void cg_lookup_reset(CG *cg) {
      * "not copyable") is exactly what an append can invalidate, and the
      * append will be followed by asks whose answers depend on it. */
     CGCache *caches[] = {&cg->struct_map,     &cg->sig_map,  &cg->method_map,
-                         &cg->drop_map,       &cg->copy_map, &cg->import_map,
+                         &cg->drop_map,       &cg->copy_map, &cg->gc_ptr_map,
+                         &cg->gc_roots_map,   &cg->import_map,
                          &cg->struct_pkg_map, &cg->glob_map};
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < (int)(sizeof(caches) / sizeof(caches[0])); i++)
         cg_cache_clear_one(caches[i]);
     cg->sig_map_full = 0;
 }
@@ -889,15 +890,15 @@ TypeWrap type_wrap(const char *t, char **inner) {
         *inner = xstrdup(p);
         return TW_REF;
     }
-    if (!strncmp(t, "own ", 4)) {
+    if (t[0] == 'o' && !strncmp(t, "own ", 4)) {
         *inner = xstrdup(t + 4);
         return TW_OWN;
     }
-    if (!strncmp(t, "gc ", 3)) {
+    if (t[0] == 'g' && !strncmp(t, "gc ", 3)) {
         *inner = xstrdup(t + 3);
         return TW_GC;
     }
-    if (!strncmp(t, "*mut ", 5)) {
+    if (t[0] == '*' && !strncmp(t, "*mut ", 5)) {
         *inner = xstrdup(t + 5);
         return TW_RAWMUT;
     }
@@ -1098,7 +1099,7 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
  * safety notes) and every scalar type. `str` counts: it is always a
  * heap buffer (GC_strdup/sl_strdup), just a leaf one with no interior
  * pointers of its own to scan further. */
-int type_is_gc_ptr(CG *cg, const char *t) {
+static int type_is_gc_ptr_uncached(CG *cg, const char *t) {
     char *inner;
     TypeWrap w = type_wrap(t, &inner);
     if (w == TW_GC)
@@ -1122,6 +1123,17 @@ int type_is_gc_ptr(CG *cg, const char *t) {
         return 1;
     StructDef *sd = struct_find_canon(cg, t);
     return sd && sd->is_gc;
+}
+
+int type_is_gc_ptr(CG *cg, const char *t) {
+    if (!t)
+        return 0;
+    void *hit = sv_get(&cg->gc_ptr_map, t);
+    if (hit)
+        return hit == SV_YES;
+    int r = type_is_gc_ptr_uncached(cg, t);
+    sv_put(&cg->gc_ptr_map, t, r ? SV_YES : SV_NO);
+    return r;
 }
 
 /* Does this struct type have at least one GC-pointer field? Every
@@ -1207,8 +1219,15 @@ static int type_has_gc_roots_rec(CG *cg, const char *t, const void **visiting,
 }
 
 int type_has_gc_roots(CG *cg, const char *t) {
+    if (!t)
+        return 0;
+    void *hit = sv_get(&cg->gc_roots_map, t);
+    if (hit)
+        return hit == SV_YES;
     const void *visiting[64];
-    return type_has_gc_roots_rec(cg, t, visiting, 0);
+    int r = type_has_gc_roots_rec(cg, t, visiting, 0);
+    sv_put(&cg->gc_roots_map, t, r ? SV_YES : SV_NO);
+    return r;
 }
 
 /* Can a value of this type hold no GC pointer, by construction? Numbers,
@@ -2089,8 +2108,10 @@ void var_push(CG *cg, const char *name, const char *slang) {
 }
 
 VarSym *var_find(CG *cg, const char *name) {
+    char c0 = name[0];
     for (int i = cg->vars.count - 1; i >= 0; i--) {
-        if (!strcmp(cg->vars.items[i].name, name))
+        if (cg->vars.items[i].name[0] == c0 &&
+            !strcmp(cg->vars.items[i].name, name))
             return &cg->vars.items[i];
     }
     return NULL;
@@ -2931,7 +2952,7 @@ const char *ctype_defer_slot(CG *cg, const char *t) {
     return ctype_of(cg, t);
 }
 
-const char *ctype_of(CG *cg, const char *t) {
+static const char *ctype_of_uncached(CG *cg, const char *t) {
     char *inner;
     TypeWrap w = type_wrap(t, &inner);
     if (w != TW_NONE) {
@@ -2979,6 +3000,28 @@ const char *ctype_of(CG *cg, const char *t) {
         return mn;
     }
     return NULL;
+}
+
+const char *ctype_of(CG *cg, const char *t) {
+    if (cg->decls_done && t) {
+        void *hit = sv_get(&cg->ctype_map, t);
+        if (hit)
+            return cg->ctype_vals[(size_t)((uintptr_t)hit - 1)];
+    }
+    const char *res = ctype_of_uncached(cg, t);
+    if (cg->decls_done && t && res) {
+        if (cg->nctype_vals == cg->ctype_vals_cap) {
+            cg->ctype_vals_cap =
+                cg->ctype_vals_cap ? cg->ctype_vals_cap * 2 : 64;
+            cg->ctype_vals = (const char **)xrealloc(
+                cg->ctype_vals,
+                (size_t)cg->ctype_vals_cap * sizeof(const char *));
+        }
+        int idx = cg->nctype_vals++;
+        cg->ctype_vals[idx] = res;
+        sv_put(&cg->ctype_map, t, (void *)(uintptr_t)(idx + 1));
+    }
+    return res;
 }
 
 /* Resolve a type name as written to its canonical form: builtin types
@@ -3150,10 +3193,25 @@ const char *canon_type(CG *cg, const char *t, int line) {
  * to cut longer lines off silently -- a large list literal or a long
  * expression became C that did not compile, reported as raw cc errors. */
 void emit_line(CG *cg, const char *fmt, ...) {
+    if (cg->dry_skip_emit) {
+        cg->dry_est_bytes += strlen(fmt) + 40;
+        return;
+    }
+    static const char spaces[65] =
+        "                                                                ";
+    int nsp = cg->indent * 4;
+    while (nsp > 0) {
+        int chunk = nsp > 64 ? 64 : nsp;
+        sb_append_n(cg->out, spaces, (size_t)chunk);
+        nsp -= chunk;
+    }
+    if (!strchr(fmt, '%')) {
+        sb_append_n(cg->out, fmt, strlen(fmt));
+        sb_nl(cg->out);
+        return;
+    }
     char buf[16384];
     va_list ap;
-    for (int i = 0; i < cg->indent; i++)
-        sb_append(cg->out, "    ");
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
@@ -3162,13 +3220,13 @@ void emit_line(CG *cg, const char *fmt, ...) {
         exit(1);
     }
     if ((size_t)n < sizeof(buf)) {
-        sb_append(cg->out, buf);
+        sb_append_n(cg->out, buf, (size_t)n);
     } else {
         char *big = (char *)xmalloc((size_t)n + 1);
         va_start(ap, fmt);
         vsnprintf(big, (size_t)n + 1, fmt, ap);
         va_end(ap);
-        sb_append(cg->out, big);
+        sb_append_n(cg->out, big, (size_t)n);
         free(big);
     }
     sb_nl(cg->out);
