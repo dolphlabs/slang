@@ -1615,23 +1615,15 @@ static int compile_dev_units_parallel(const DevUnits *du, const char *obj_dir,
     size_t chex_len = strlen(common_hex);
 
     for (int u = 0; u < n; u++) {
-        StrBuf hb;
-        sb_init(&hb);
-        sb_reserve(&hb, cc_len + ucflags_len + mode_len + chex_len +
-                            du->units[u].len + 32);
-        sb_append(&hb, "obj-v2");
-        sb_append_n(&hb, "\0", 1);
-        sb_append(&hb, cc_cmd);
-        sb_append_n(&hb, "\0", 1);
-        sb_append(&hb, ucflags);
-        sb_append_n(&hb, "\0", 1);
-        sb_append(&hb, mode);
-        sb_append_n(&hb, "\0", 1);
-        sb_append(&hb, common_hex);
-        sb_append_n(&hb, "\0", 1);
-        sb_append_n(&hb, du->units[u].data, du->units[u].len);
-        char *hex = project_sha256_hex(hb.data, hb.len);
-        free(hb.data);
+        SlSha256 hs;
+        project_sha256_init(&hs);
+        project_sha256_update(&hs, "obj-v2", 7);
+        project_sha256_update(&hs, cc_cmd, cc_len + 1);
+        project_sha256_update(&hs, ucflags, ucflags_len + 1);
+        project_sha256_update(&hs, mode, mode_len + 1);
+        project_sha256_update(&hs, common_hex, chex_len + 1);
+        project_sha256_update(&hs, du->units[u].data, du->units[u].len);
+        char *hex = project_sha256_final_hex(&hs);
 
         char *obj_path = xasprintf("%s/%s.o", obj_dir, hex);
         if (exists(obj_path)) {
@@ -2072,21 +2064,14 @@ static int build(const char *input, const char *outname, int emit_c,
         }
         const char *tc = tcflags.data ? tcflags.data : "";
         const char *cflags = "-O0 -fwrapv -DSL_DEV_BUILD=1";
-        StrBuf hbuf;
-        sb_init(&hbuf);
-        sb_reserve(&hbuf, strlen(cc_cmd) + strlen(cflags) + strlen(tc) +
-                              rt_out.len + 16);
-        sb_append(&hbuf, "rt-v1");
-        sb_append_n(&hbuf, "\0", 1);
-        sb_append(&hbuf, cc_cmd);
-        sb_append_n(&hbuf, "\0", 1);
-        sb_append(&hbuf, cflags);
-        sb_append_n(&hbuf, "\0", 1);
-        sb_append(&hbuf, tc);
-        sb_append_n(&hbuf, "\0", 1);
-        sb_append_n(&hbuf, rt_out.data, rt_out.len);
-        char *rt_hex = project_sha256_hex(hbuf.data, hbuf.len);
-        free(hbuf.data);
+        SlSha256 hs;
+        project_sha256_init(&hs);
+        project_sha256_update(&hs, "rt-v1", 6);
+        project_sha256_update(&hs, cc_cmd, strlen(cc_cmd) + 1);
+        project_sha256_update(&hs, cflags, strlen(cflags) + 1);
+        project_sha256_update(&hs, tc, strlen(tc) + 1);
+        project_sha256_update(&hs, rt_out.data, rt_out.len);
+        char *rt_hex = project_sha256_final_hex(&hs);
         snprintf(rt_obj, sizeof(rt_obj), "%s/%s.o", rt_dir, rt_hex);
         if (!exists(rt_obj)) {
             char rt_tmp_c[PATH_MAX];

@@ -2,6 +2,21 @@
 #define SLANG_PROJECT_H
 
 #include <stddef.h>
+#include <stdint.h>
+
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+typedef struct {
+    CC_SHA256_CTX ctx;
+} SlSha256;
+#else
+typedef struct {
+    uint32_t s[8];
+    uint64_t bits;
+    unsigned char buf[64];
+    size_t n;
+} SlSha256;
+#endif
 
 typedef struct {
     char *name;
@@ -43,6 +58,9 @@ const char *project_excluded_import(const char *from_dir, const char *ipath,
                                     const char **pkg_name, int *fetched);
 void project_get(SlProject *p);
 char *project_cache_subdir(const char *sub);
+void project_sha256_init(SlSha256 *c);
+void project_sha256_update(SlSha256 *c, const void *data, size_t len);
+char *project_sha256_final_hex(SlSha256 *c);
 char *project_sha256_hex(const void *data, size_t len);
 int project_is_dir(const char *path);
 

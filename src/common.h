@@ -38,14 +38,21 @@ static inline char *xstrdup(const char *s) {
 
 /* Heap-allocated sprintf helper shared by the compiler stages. */
 static inline char *xasprintf(const char *fmt, ...) {
-    va_list ap;
+    char tmp[512];
+    va_list ap, ap2;
     va_start(ap, fmt);
-    va_list ap2;
     va_copy(ap2, ap);
-    int n = vsnprintf(NULL, 0, fmt, ap);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
+    if (n < 0) {
+        va_end(ap2);
+        return xstrdup("");
+    }
     char *buf = (char *)xmalloc((size_t)n + 1);
-    vsnprintf(buf, (size_t)n + 1, fmt, ap2);
+    if ((size_t)n < sizeof(tmp))
+        memcpy(buf, tmp, (size_t)n + 1);
+    else
+        vsnprintf(buf, (size_t)n + 1, fmt, ap2);
     va_end(ap2);
     return buf;
 }

@@ -46,21 +46,17 @@ static LiveSet *ls_new(void) {
 
 static LiveSet *ls_clone(LiveSet *s) {
     LiveSet *c = ls_new();
-    for (int i = 0; i < s->nnamed; i++) {
-        if (c->nnamed == c->cap_named) {
-            c->cap_named = c->cap_named ? c->cap_named * 2 : 4;
-            c->named = (LiveVar **)xrealloc(c->named,
-                                            c->cap_named * sizeof(LiveVar *));
-        }
-        c->named[c->nnamed++] = s->named[i];
+    if (s->nnamed > 0) {
+        c->cap_named = s->nnamed;
+        c->nnamed = s->nnamed;
+        c->named = (LiveVar **)xmalloc((size_t)s->nnamed * sizeof(LiveVar *));
+        memcpy(c->named, s->named, (size_t)s->nnamed * sizeof(LiveVar *));
     }
-    for (int i = 0; i < s->npending; i++) {
-        if (c->npending == c->cap_pending) {
-            c->cap_pending = c->cap_pending ? c->cap_pending * 2 : 4;
-            c->pending = (Expr **)xrealloc(c->pending,
-                                           c->cap_pending * sizeof(Expr *));
-        }
-        c->pending[c->npending++] = s->pending[i];
+    if (s->npending > 0) {
+        c->cap_pending = s->npending;
+        c->npending = s->npending;
+        c->pending = (Expr **)xmalloc((size_t)s->npending * sizeof(Expr *));
+        memcpy(c->pending, s->pending, (size_t)s->npending * sizeof(Expr *));
     }
     return c;
 }
