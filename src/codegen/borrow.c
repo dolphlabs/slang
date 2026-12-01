@@ -26,22 +26,40 @@ typedef struct {
     int *is_param;
     int *use;
     int *def;
+    int *loc_ht;
+    int loc_ht_mask;
 } BK;
 
-static const char *local_ty(MirFn *fn, const char *name) {
-    for (int i = fn->nlocals - 1; i >= 0; i--) {
-        if (!strcmp(fn->locals[i].name, name))
-            return fn->locals[i].ty;
-    }
-    return NULL;
+static unsigned long long bk_hash(const char *s) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        h = (h ^ *p) * 1099511628211ULL;
+    return h;
 }
 
-static int loc_idx(MirFn *fn, const char *name) {
-    for (int i = fn->nlocals - 1; i >= 0; i--) {
-        if (!strcmp(fn->locals[i].name, name))
-            return i;
+static int loc_idx(BK *bk, const char *name) {
+    MirFn *fn = bk->fn;
+    if (!bk->loc_ht) {
+        for (int i = fn->nlocals - 1; i >= 0; i--) {
+            if (!strcmp(fn->locals[i].name, name))
+                return i;
+        }
+        return -1;
     }
-    return -1;
+    int slot = (int)(bk_hash(name) & (unsigned long long)bk->loc_ht_mask);
+    for (;;) {
+        int idx = bk->loc_ht[slot];
+        if (idx < 0)
+            return -1;
+        if (!strcmp(fn->locals[idx].name, name))
+            return idx;
+        slot = (slot + 1) & bk->loc_ht_mask;
+    }
+}
+
+static const char *local_ty(BK *bk, const char *name) {
+    int idx = loc_idx(bk, name);
+    return idx >= 0 ? bk->fn->locals[idx].ty : NULL;
 }
 
 static int wrap_is_ref(const char *t, int *mut) {
@@ -64,11 +82,11 @@ static int wrap_is_ref(const char *t, int *mut) {
 }
 
 static int local_is_ref(BK *bk, const char *name) {
-    return wrap_is_ref(local_ty(bk->fn, name), NULL);
+    return wrap_is_ref(local_ty(bk, name), NULL);
 }
 
 static int skip_gc(BK *bk, const char *name) {
-    const char *t = local_ty(bk->fn, name);
+    const char *t = local_ty(bk, name);
     char *inner;
     TypeWrap w;
     if (!t)
@@ -82,7 +100,7 @@ static int skip_gc(BK *bk, const char *name) {
 }
 
 static int name_is_param(BK *bk, const char *name) {
-    int i = loc_idx(bk->fn, name);
+    int i = loc_idx(bk, name);
     return i >= 0 && bk->is_param[i];
 }
 
@@ -286,14 +304,15 @@ static void check_read(BK *bk, const char *root, const char *path, int moving,
     }
 }
 
-static const char *place_ty(CG *cg, MirFn *fn, MirPlace *p) {
+static const char *place_ty(BK *bk, MirPlace *p) {
+    CG *cg = bk->cg;
     if (!p)
         return NULL;
     switch (p->kind) {
     case MP_LOCAL:
-        return local_ty(fn, p->as.local);
+        return local_ty(bk, p->as.local);
     case MP_FIELD: {
-        const char *bt = place_ty(cg, fn, p->as.field.base);
+        const char *bt = place_ty(bk, p->as.field.base);
         StructDef *sd = bt ? struct_of_type(cg, bt) : NULL;
         if (!sd)
             return NULL;
@@ -304,7 +323,7 @@ static const char *place_ty(CG *cg, MirFn *fn, MirPlace *p) {
         return NULL;
     }
     case MP_DEREF: {
-        const char *bt = place_ty(cg, fn, p->as.deref);
+        const char *bt = place_ty(bk, p->as.deref);
         char *inner = NULL;
         if (!bt)
             return NULL;
@@ -317,7 +336,7 @@ static const char *place_ty(CG *cg, MirFn *fn, MirPlace *p) {
         return bt;
     }
     case MP_INDEX: {
-        const char *bt = place_ty(cg, fn, p->as.index.base);
+        const char *bt = place_ty(bk, p->as.index.base);
         if (!bt)
             return NULL;
         if (is_arr(bt))
@@ -421,7 +440,7 @@ static void copy_loans(BK *bk, const char *src, const char *dest, int mut,
     }
     if (!found && local_is_ref(bk, src)) {
         int sm = 0;
-        wrap_is_ref(local_ty(bk->fn, src), &sm);
+        wrap_is_ref(local_ty(bk, src), &sm);
         ls_add(&bk->cur, src, "", dest, mut || sm, line);
     }
 }
@@ -441,7 +460,7 @@ static const char *place_shared_ref_base(BK *bk, MirPlace *p) {
             base = p->as.index.base;
         if (!base)
             return NULL;
-        const char *bt = place_ty(bk->cg, bk->fn, base);
+        const char *bt = place_ty(bk, base);
         if (!bt)
             return NULL;
         char *bi = NULL;
@@ -484,7 +503,7 @@ static void borrow_place(BK *bk, MirPlace *p, int mut, const char *dest,
 }
 
 static void mark_name(BK *bk, const char *name, int isdef) {
-    int i = loc_idx(bk->fn, name);
+    int i = loc_idx(bk, name);
     if (i < 0)
         return;
     if (isdef)
@@ -734,7 +753,7 @@ static void kill_dead(BK *bk, int bbi, int after) {
             bk->cur.n--;
             continue;
         }
-        idx = loc_idx(bk->fn, l->borrower);
+        idx = loc_idx(bk, l->borrower);
         if (idx >= 0 && !bits[idx]) {
             bk->cur.items[i] = bk->cur.items[bk->cur.n - 1];
             bk->cur.n--;
@@ -825,7 +844,7 @@ static FuncSig *call_sig_of(BK *bk, Expr *e, int *self_off, char **recv) {
         *recv = left;
         *self_off = 1;
         {
-            const char *rt = local_ty(bk->fn, left);
+            const char *rt = local_ty(bk, left);
             StructDef *sd = rt ? struct_of_type(bk->cg, rt) : NULL;
             if (sd)
                 return method_find(bk->cg, sd, right, e->line);
@@ -870,7 +889,7 @@ static int arena_method_call(BK *bk, Expr *e, char **recv, const char **meth) {
         return 0;
     if (import_try(bk->cg, left))
         return 0;
-    ty = local_ty(bk->fn, left);
+    ty = local_ty(bk, left);
     if (!ty || !type_is_arena(ty))
         return 0;
     *recv = left;
@@ -948,7 +967,7 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
         const char *ty;
         if (!p)
             return;
-        ty = place_ty(bk->cg, bk->fn, p);
+        ty = place_ty(bk, p);
         if (!ty && place_deep(p))
             ty = e->inf_ty;
         if (ty && !type_is_copy(bk->cg, ty) && !local_is_ref(bk, place_base(p)))
@@ -1028,7 +1047,7 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
                      "an owner",
                      e->as.method.name);
         MirPlace *p = ast_place(bk->cg, e->as.method.recv);
-        const char *rt = p ? place_ty(bk->cg, bk->fn, p)
+        const char *rt = p ? place_ty(bk, p)
                            : (e->as.method.recv->inf_ty
                                   ? e->as.method.recv->inf_ty
                                   : infer_type(bk->cg, e->as.method.recv));
@@ -1108,7 +1127,7 @@ static void walk_rvalue(BK *bk, MirRvalue *r, const char *dest) {
     case MR_USE: {
         const char *base = place_base(r->place);
         int moving = 0;
-        const char *ty = place_ty(bk->cg, bk->fn, r->place);
+        const char *ty = place_ty(bk, r->place);
         if (base && local_is_ref(bk, base) && !place_deep(r->place)) {
             int mut = 0;
             wrap_is_ref(ty, &mut);
@@ -1139,7 +1158,7 @@ static void check_ret_lt(BK *bk, const char *origin, int line) {
     if (!origin)
         return;
     want = type_lifetime(bk->cg->cur_ret);
-    got = type_lifetime(local_ty(bk->fn, origin));
+    got = type_lifetime(local_ty(bk, origin));
     if (want && got && strcmp(want, got))
         cg_error(line,
                  "lifetime mismatch: cannot return '%s' with lifetime '%s' "
@@ -1237,7 +1256,7 @@ static void walk_stmt(BK *bk, MirStmt *s) {
             Loan *l = &bk->cur.items[i];
             if (!l->borrower || strcmp(l->borrower, dest))
                 continue;
-            int ri = loc_idx(bk->fn, l->root);
+            int ri = loc_idx(bk, l->root);
             if (ri >= 0 && bk->fn->locals[ri].inner_scope && !bk->is_param[ri])
                 cg_error(s->line,
                          "deferred call cannot borrow inner-scope variable '%s': "
@@ -1321,6 +1340,22 @@ static void check_fn(CG *cg, MirFn *fn) {
     bk.cg = cg;
     bk.fn = fn;
     bk.nlocs = fn->nlocals;
+    if (fn->nlocals > 8) {
+        int cap = 32;
+        while (cap < fn->nlocals * 2)
+            cap *= 2;
+        bk.loc_ht_mask = cap - 1;
+        bk.loc_ht = (int *)xmalloc((size_t)cap * sizeof(int));
+        memset(bk.loc_ht, 0xff, (size_t)cap * sizeof(int));
+        for (i = 0; i < fn->nlocals; i++) {
+            int slot = (int)(bk_hash(fn->locals[i].name) &
+                             (unsigned long long)bk.loc_ht_mask);
+            while (bk.loc_ht[slot] >= 0 &&
+                   strcmp(fn->locals[bk.loc_ht[slot]].name, fn->locals[i].name))
+                slot = (slot + 1) & bk.loc_ht_mask;
+            bk.loc_ht[slot] = i;
+        }
+    }
     bk.use = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     bk.def = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     bk.is_param = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
@@ -1372,6 +1407,7 @@ static void check_fn(CG *cg, MirFn *fn) {
             }
         }
     }
+    free(bk.loc_ht);
 }
 
 void compute_borrowck(CG *cg, Package *pkgs, int npkgs, int main_index) {

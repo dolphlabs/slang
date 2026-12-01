@@ -457,6 +457,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
      * whose else ends in die(..) must already know die never returns. */
     compute_noreturn(cg, pkgs, npkgs);
     compute_leaf_fns(cg, pkgs, npkgs);
+    cg->decls_done = 1;
 }
 
 /* Type of a constant-literal initializer, or error. */

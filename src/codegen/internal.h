@@ -491,9 +491,14 @@ struct CG {
     CGCache import_map;     /* cur_pkg/alias -> target pkg   (import_try)         */
     CGCache struct_pkg_map; /* pkg/name      -> StructDef *  (struct_find_in_pkg) */
     CGCache glob_map;       /* pkg/name      -> index + 2    (glob_find)          */
+    CGCache enum_map;       /* canonical     -> index + 1    (enum_find_canon)    */
+    CGCache res_map;        /* tv\x01te      -> index + 1    (res_cname)          */
+    CGCache fn_type_map;    /* slang fn type -> index + 1    (fn_cname)           */
     int insts_frozen;   /* set once the passes after the dry run have run:
                            a new instance from here on would never be
                            walked by them (see codegen_program) */
+    int decls_done;     /* set once collect_decls has registered all sigs */
+    int sig_map_full;   /* 1 once sig_map holds every non-instance sig */
     int dry_done;       /* set after the dry run finishes without errors */
     /* What generic instances cost, measured in the real run: the C their
      * bodies emitted, per template, against the program's own C (the

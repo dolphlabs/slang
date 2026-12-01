@@ -27,11 +27,8 @@
 #include <string.h>
 
 EnumDef *enum_find_canon(CG *cg, const char *canon) {
-    for (int i = 0; i < cg->enums.count; i++) {
-        if (!strcmp(cg->enums.items[i].canonical, canon))
-            return &cg->enums.items[i];
-    }
-    return NULL;
+    void *hit = cg_cache_get(&cg->enum_map, canon);
+    return hit ? &cg->enums.items[(size_t)((uintptr_t)hit - 1)] : NULL;
 }
 
 EnumDef *enum_find_in_pkg(CG *cg, const char *pkg, const char *name) {
@@ -125,6 +122,8 @@ void collect_enum_decls(CG *cg, Package *pkgs, int npkgs) {
             EnumDef *ed = &cg->enums.items[cg->enums.count++];
             memset(ed, 0, sizeof(*ed));
             ed->canonical = xasprintf("%s.%s", p->name, s->as.enum_decl.name);
+            cg_cache_put(&cg->enum_map, ed->canonical,
+                         (void *)(uintptr_t)cg->enums.count);
             ed->pkg = p->name;
             ed->name = s->as.enum_decl.name;
             ed->is_pub = s->as.enum_decl.is_pub;

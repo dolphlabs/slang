@@ -42,6 +42,7 @@ void cg_lookup_reset(CG *cg) {
                          &cg->struct_pkg_map, &cg->glob_map};
     for (int i = 0; i < 8; i++)
         cg_cache_clear_one(caches[i]);
+    cg->sig_map_full = 0;
 }
 
 /* type_needs_drop / type_is_copy results, parked as 1 = no, 2 = yes
@@ -114,6 +115,19 @@ void *cg_cache_get(CGCache *c, const char *key) {
 
 void cg_cache_put(CGCache *c, const char *key, void *val) {
     sv_put(c, key, val);
+}
+
+/* Two-component cache key using stack buffer `buf` when possible. */
+static char *sv_pair_key(char *buf, size_t cap, const char *a, const char *b) {
+    size_t na = strlen(a), nb = strlen(b);
+    if (na + nb + 2 <= cap) {
+        memcpy(buf, a, na);
+        buf[na] = '\x01';
+        memcpy(buf + na + 1, b, nb);
+        buf[na + nb + 1] = '\0';
+        return buf;
+    }
+    return xasprintf("%s\x01%s", a, b);
 }
 
 
@@ -466,27 +480,56 @@ char *c_bytes_literal(const unsigned char *p, long long len) {
     return sb.data;
 }
 
+static int is_c_kw_or_macro(const char *s) {
+    switch ((unsigned char)s[0]) {
+    case '_':
+        return !strcmp(s, "_Bool") || !strcmp(s, "_Alignas") ||
+               !strcmp(s, "_Alignof") || !strcmp(s, "_Atomic") ||
+               !strcmp(s, "_Complex") || !strcmp(s, "_Generic") ||
+               !strcmp(s, "_Imaginary") || !strcmp(s, "_Noreturn") ||
+               !strcmp(s, "_Static_assert") || !strcmp(s, "_Thread_local");
+    case 'E': return !strcmp(s, "EOF");
+    case 'N': return !strcmp(s, "NULL");
+    case 'a': return !strcmp(s, "auto");
+    case 'b': return !strcmp(s, "break");
+    case 'c':
+        return !strcmp(s, "case") || !strcmp(s, "char") ||
+               !strcmp(s, "const") || !strcmp(s, "continue");
+    case 'd':
+        return !strcmp(s, "default") || !strcmp(s, "do") ||
+               !strcmp(s, "double");
+    case 'e':
+        return !strcmp(s, "else") || !strcmp(s, "enum") ||
+               !strcmp(s, "extern") || !strcmp(s, "errno");
+    case 'f': return !strcmp(s, "float") || !strcmp(s, "for");
+    case 'g': return !strcmp(s, "goto");
+    case 'i':
+        return !strcmp(s, "if") || !strcmp(s, "inline") ||
+               !strcmp(s, "int") || !strcmp(s, "i386");
+    case 'l': return !strcmp(s, "long") || !strcmp(s, "linux");
+    case 'r':
+        return !strcmp(s, "register") || !strcmp(s, "restrict") ||
+               !strcmp(s, "return");
+    case 's':
+        return !strcmp(s, "short") || !strcmp(s, "signed") ||
+               !strcmp(s, "sizeof") || !strcmp(s, "static") ||
+               !strcmp(s, "struct") || !strcmp(s, "switch") ||
+               !strcmp(s, "stdin") || !strcmp(s, "stdout") ||
+               !strcmp(s, "stderr");
+    case 't': return !strcmp(s, "typedef");
+    case 'u':
+        return !strcmp(s, "union") || !strcmp(s, "unsigned") ||
+               !strcmp(s, "unix");
+    case 'v': return !strcmp(s, "void") || !strcmp(s, "volatile");
+    case 'w': return !strcmp(s, "while");
+    default: return 0;
+    }
+}
+
 /* Rename identifiers that collide with C keywords. */
 char *sanitize_ident(const char *name) {
-    static const char *kws[] = {
-        "auto", "break", "case", "char", "const", "continue", "default",
-        "do", "double", "else", "enum", "extern", "float", "for", "goto",
-        "if", "inline", "int", "long", "register", "restrict", "return",
-        "short", "signed", "sizeof", "static", "struct", "switch",
-        "typedef", "union", "unsigned", "void", "volatile", "while",
-        "_Bool", "_Alignas", "_Alignof", "_Atomic", "_Complex", "_Generic",
-        "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
-        /* Macros, not keywords, but just as fatal as a name: GCC in its
-         * default GNU mode predefines `unix`, `linux` and `i386` as 1, so
-         * `let unix = ...` compiled on macOS and failed on Linux with
-         * "expected identifier before numeric constant". The libc ones
-         * expand to expressions (errno is (*__errno_location()) on glibc). */
-        "unix", "linux", "i386", "errno", "stdin", "stdout", "stderr", "EOF",
-        "NULL", NULL};
-    for (int i = 0; kws[i]; i++) {
-        if (!strcmp(name, kws[i]))
-            return xasprintf("%s_", name);
-    }
+    if (is_c_kw_or_macro(name))
+        return xasprintf("%s_", name);
     return xstrdup(name);
 }
 
@@ -672,10 +715,9 @@ FuncSig *fn_sig_of_type(CG *cg, const char *t, const char *name, int line) {
  * needs so much escaping that the result is unreadable anyway, and a
  * comment on the typedef carries the real signature. */
 const char *fn_cname(CG *cg, const char *t) {
-    for (int i = 0; i < cg->fns.count; i++) {
-        if (!strcmp(cg->fns.items[i].slang, t))
-            return cg->fns.items[i].cname;
-    }
+    void *hit = sv_get(&cg->fn_type_map, t);
+    if (hit)
+        return cg->fns.items[(size_t)((uintptr_t)hit - 1)].cname;
     if (cg->fns.count == cg->fns.cap) {
         cg->fns.cap = cg->fns.cap ? cg->fns.cap * 2 : 8;
         cg->fns.items = (FnInst *)xrealloc(cg->fns.items,
@@ -684,6 +726,7 @@ const char *fn_cname(CG *cg, const char *t) {
     FnInst *f = &cg->fns.items[cg->fns.count++];
     f->slang = xstrdup(t);
     f->cname = xasprintf("sl_fn_%d", cg->fns.count - 1);
+    sv_put(&cg->fn_type_map, t, (void *)(uintptr_t)cg->fns.count);
     return f->cname;
 }
 
@@ -1798,10 +1841,13 @@ const char *opt_cname(CG *cg, const char *inner) {
 
 /* C typedef name for a distinct result[T,E] instantiation. */
 const char *res_cname(CG *cg, const char *tv, const char *te) {
-    for (int i = 0; i < cg->res.count; i++) {
-        if (!strcmp(cg->res.items[i].tv, tv) &&
-            !strcmp(cg->res.items[i].te, te))
-            return cg->res.items[i].cname;
+    char kbuf[256];
+    char *key = sv_pair_key(kbuf, sizeof kbuf, tv, te);
+    void *hit = sv_get(&cg->res_map, key);
+    if (hit) {
+        if (key != kbuf)
+            free(key);
+        return cg->res.items[(size_t)((uintptr_t)hit - 1)].cname;
     }
     if (cg->res.count == cg->res.cap) {
         cg->res.cap = cg->res.cap ? cg->res.cap * 2 : 8;
@@ -1815,6 +1861,9 @@ const char *res_cname(CG *cg, const char *tv, const char *te) {
         xasprintf("sl_res_%s_%s", sanitize_pkg(tv), sanitize_pkg(te));
     r->body_state = 0;
     r->is_native = 0;
+    sv_put(&cg->res_map, key, (void *)(uintptr_t)cg->res.count);
+    if (key != kbuf)
+        free(key);
     return r->cname;
 }
 
@@ -2549,38 +2598,42 @@ char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
     return block.data;
 }
 
-/* Two-component cache key using stack buffer `buf` when possible. */
-static char *sv_pair_key(char *buf, size_t cap, const char *a, const char *b) {
-    size_t na = strlen(a), nb = strlen(b);
-    if (na + nb + 2 <= cap) {
-        memcpy(buf, a, na);
-        buf[na] = '\x01';
-        memcpy(buf + na + 1, b, nb);
-        buf[na + nb + 1] = '\0';
-        return buf;
-    }
-    return xasprintf("%s\x01%s", a, b);
-}
-
 /* A package-level function (or extern) by name. Never a method: those
  * live in their struct's namespace -- see method_find. */
+/* An instance of a generic function is excluded from sig_map: it shares its
+ * (pkg, name) with every OTHER instance of the same function, so a bare name
+ * search cannot tell them apart -- only the call site's argument types can,
+ * which is what generic_call_sig unifies against. A caller that reaches here
+ * for a call that might be generic must fall back to generic_call_sig itself
+ * when this returns NULL. */
 FuncSig *sig_find_in(CG *cg, const char *pkg, const char *name) {
+    if (cg->decls_done && !cg->sig_map_full) {
+        char pkbuf[192];
+        for (int i = 0; i < cg->sigs.count; i++) {
+            FuncSig *s = cg->sigs.items[i];
+            if (s->inst_key || s->method_of)
+                continue;
+            char *pkey = sv_pair_key(pkbuf, sizeof pkbuf, s->pkg, s->name);
+            if (!sv_get(&cg->sig_map, pkey))
+                sv_put(&cg->sig_map, pkey, s);
+            if (pkey != pkbuf)
+                free(pkey);
+        }
+        cg->sig_map_full = 1;
+    }
     char kbuf[192];
     char *key = sv_pair_key(kbuf, sizeof kbuf, pkg, name);
     void *hit = sv_get(&cg->sig_map, key);
+    if (cg->sig_map_full) {
+        if (key != kbuf)
+            free(key);
+        return (!hit || hit == SV_NO) ? NULL : (FuncSig *)hit;
+    }
     if (hit) {
         if (key != kbuf)
             free(key);
         return hit == SV_NO ? NULL : (FuncSig *)hit;
     }
-    /* An instance of a generic function is excluded: it shares its
-     * (pkg, name) with every OTHER instance of the same function, so
-     * a bare name search cannot tell them apart -- only the call
-     * site's argument types can, which is what generic_call_sig
-     * unifies against. A caller that reaches here for a call that
-     * might be generic must fall back to generic_call_sig itself
-     * when this returns NULL. Instance rows never enter the cache:
-     * their key would disagree with every ordinary row under it. */
     FuncSig *found = NULL;
     for (int i = 0; i < cg->sigs.count && !found; i++) {
         if (cg->sigs.items[i]->inst_key)
