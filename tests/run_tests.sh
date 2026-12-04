@@ -1124,8 +1124,8 @@ if [ -z "$rwb_parks" ] || [ -z "$rwb_regs" ] || [ -z "$rwb_scans" ] || [ -z "$rw
 elif [ $((rwb_regs * 10)) -gt $((rwb_parks * 12)) ]; then
     echo "FAIL reactor work budget: $rwb_regs registrations for $rwb_parks waits, budget 1.2 each"
     fail=1
-elif [ "$(uname -s)" = Linux ] && [ $((rwb_regs * 20)) -gt "$rwb_parks" ]; then
-    echo "FAIL reactor work budget: $rwb_regs registrations for $rwb_parks waits, budget one per 20 (persistent epoll)"
+elif ([ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]) && [ $((rwb_regs * 20)) -gt "$rwb_parks" ]; then
+    echo "FAIL reactor work budget: $rwb_regs registrations for $rwb_parks waits, budget one per 20 (persistent reactor)"
     fail=1
 elif [ $((rwb_scans * 10)) -gt "$rwb_loops" ]; then
     echo "FAIL reactor work budget: $rwb_scans waiter passes in $rwb_loops reactor loops, budget a tenth"
@@ -1138,12 +1138,12 @@ fi
 # waking. Measured 619 reactor loops and 964 worker polls for 40297 waits;
 # without worker polling the reactor looped once per 2-3 waits. Budget:
 # at most one reactor loop per 4 waits, and worker polls happen at all.
-# Linux only: kqueue keeps the reactor thread. And the reactor thread
-# itself stays out of epoll_wait while workers poll (busy workers do,
+# Both epoll and kqueue use worker polling. And the reactor thread
+# itself stays out of epoll_wait/kevent while workers poll (busy workers do,
 # between tasks, every 100 us): it harvested 3927-29504 events for
 # ~40280 waits when it sat in epoll_wait whenever no worker was mid-poll,
 # 10-29 since. Budget: one event per 200 waits.
-if [ "$(uname -s)" = Linux ]; then
+if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
     rwp_line=$(SLANG_WORKERS=4 SLANG_REACTOR_STAT=1 ./slangc tests/reactor_work_budget/main.sl \
                --run 2>&1 >/dev/null | grep -o 'parks=.*worker_polls=[0-9]*')
     rwp_parks=$(echo "$rwp_line" | sed -n 's/^parks=\([0-9]*\).*/\1/p')
@@ -1170,17 +1170,21 @@ fi
 # sleeper, so workers slept and were woken again almost per request.
 # Measured 1115-1279 idle wakes for ~40300 waits on 4 and 8 CPUs, ~210 on
 # 2; before, 3017-3304 and ~2180. Budget: at most one idle wake per 25
-# waits. Linux only: the spin's network check is epoll's.
-if [ "$(uname -s)" = Linux ]; then
+# waits on Linux, and one per 10 on Darwin (where kqueue turns round
+# trips around faster in ~2000-4400 worker polls vs Linux's ~960).
+# Both epoll and kqueue spin with network checks.
+if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
     iw_line=$(SLANG_WORKERS=4 SLANG_SCHED_STAT=1 SLANG_REACTOR_STAT=1 \
               ./slangc tests/reactor_work_budget/main.sl --run 2>&1 >/dev/null |
               tr '\n' ' ')
     iw_wakes=$(echo "$iw_line" | sed -n 's/.* idle_wakes=\([0-9]*\).*/\1/p')
     iw_parks=$(echo "$iw_line" | sed -n 's/.*slang-reactor-stat parks=\([0-9]*\).*/\1/p')
+    iw_div=25
+    [ "$(uname -s)" = Darwin ] && iw_div=10
     if [ -z "$iw_wakes" ] || [ -z "$iw_parks" ]; then
         echo "FAIL idle wakes (no slang-sched-stat or slang-reactor-stat line: $iw_line)"
         fail=1
-    elif [ $((iw_wakes * 25)) -gt "$iw_parks" ]; then
+    elif [ $((iw_wakes * iw_div)) -gt "$iw_parks" ]; then
         echo "FAIL idle wakes: $iw_wakes sleeping workers woken for $iw_parks waits"
         fail=1
     else

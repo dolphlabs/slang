@@ -396,7 +396,7 @@ typedef struct sl_runq {
     sl_task *head, *tail;
     pthread_mutex_t mu;
     pthread_cond_t not_empty;
-    int shutdown;
+    _Atomic int shutdown;
 } sl_runq;
 static sl_runq sl_global_runq = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
@@ -415,12 +415,11 @@ static sl_runq sl_global_runq = {
 typedef struct sl_runq_stripe {
     sl_task *head, *tail;
     pthread_mutex_t mu;
-    pthread_cond_t not_empty;
+    _Atomic int count;
 } sl_runq_stripe;
 static sl_runq_stripe sl_runq_stripes[SL_RUNQ_STRIPES] = {
     [0 ... SL_RUNQ_STRIPES - 1] = {
         .mu = PTHREAD_MUTEX_INITIALIZER,
-        .not_empty = PTHREAD_COND_INITIALIZER,
     },
 };
 
@@ -1396,9 +1395,13 @@ static long long sl_preempt_tick_ns(void) {
  * of a direct call -- a program can use spawn/loops without importing
  * time at all. */
 SL_API_INLINE long long sl_rt_monotonic_ns(void) {
+#if defined(__APPLE__)
+    return (long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#endif
 }
 
 /* Tier 11 seventh slice (cooperative preemption v1): the one shared
@@ -2048,9 +2051,7 @@ typedef struct sl_link {
 /* SL_DEV_DECL_END */
 
 SL_API long long sl_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec;
+    return sl_rt_monotonic_ns();
 }
 
 SL_API sl_until sl_until_of(long long abs_ns) { return (sl_until)abs_ns; }

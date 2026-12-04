@@ -4,9 +4,7 @@
 /* ---- time: monotonic + wall clock; duration is nanoseconds ---- */
 
 SL_API long long sl_time_mono(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec;
+    return sl_rt_monotonic_ns();
 }
 
 SL_API long long sl_time_wall(void) {

@@ -93,22 +93,28 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
 static void sl_runq_wake_one(void);
 
 /* Striped push: hashed by task address, then one sleeping worker woken
-    to take it (sl_runq_wake_one). Takes no preempt bracket itself --
-    callers hold it (submit/resume) or run on the native stack already
-    vetoed (after_switch preempted branch). Queued linkage is runq_link
-    only; t->next is never touched here. */
-static void sl_runq_stripe_push(sl_task *t) {
+    to take it (sl_runq_wake_one) when wake is set. Takes no preempt
+    bracket itself -- callers hold it (submit/resume) or run on the
+    native stack already vetoed (after_switch preempted branch). Queued
+    linkage is runq_link only; t->next is never touched here. */
+static void sl_runq_stripe_push_to(sl_task *t, int wake) {
     sl_runq_stripe *q = &sl_runq_stripes[sl_runq_stripe_for(t)];
     pthread_mutex_lock(&q->mu);
     t->runq_link = NULL;
     if (q->tail) q->tail->runq_link = t; else q->head = t;
     q->tail = t;
+    atomic_fetch_add_explicit(&q->count, 1, memory_order_release);
     atomic_fetch_add_explicit(&sl_global_runq_count, 1, memory_order_relaxed);
-    pthread_cond_signal(&q->not_empty);
     pthread_mutex_unlock(&q->mu);
-    sl_runq_wake_one();
-    if (sl_rt_netpoll_break_hook)
-        sl_rt_netpoll_break_hook();
+    if (wake) {
+        sl_runq_wake_one();
+        if (sl_rt_netpoll_break_hook)
+            sl_rt_netpoll_break_hook();
+    }
+}
+
+static void sl_runq_stripe_push(sl_task *t) {
+    sl_runq_stripe_push_to(t, 1);
 }
 
 /* Where this worker's next scan of the stripes starts. It moves one
@@ -143,6 +149,8 @@ static sl_task *sl_runq_stripe_try_pop(void) {
     for (int k = 0; k < SL_RUNQ_STRIPES; k++) {
         unsigned i = (start + (unsigned)k) % (unsigned)SL_RUNQ_STRIPES;
         sl_runq_stripe *q = &sl_runq_stripes[i];
+        if (atomic_load_explicit(&q->count, memory_order_relaxed) == 0)
+            continue;
         if (pthread_mutex_trylock(&q->mu) != 0)
             continue;
         sl_task *t = q->head;
@@ -151,6 +159,7 @@ static sl_task *sl_runq_stripe_try_pop(void) {
             if (!q->head)
                 q->tail = NULL;
             t->runq_link = NULL;
+            atomic_fetch_sub_explicit(&q->count, 1, memory_order_relaxed);
             atomic_fetch_sub_explicit(&sl_global_runq_count, 1,
                                       memory_order_relaxed);
             pthread_mutex_unlock(&q->mu);
@@ -161,15 +170,15 @@ static sl_task *sl_runq_stripe_try_pop(void) {
     return NULL;
 }
 
-/* Striped pop for use while already holding the global doorbell mutex:
-    same rotating order as try_pop but with blocking locks, since the
-    caller already owns sl_global_runq.mu and short critical sections
-    cannot deadlock here. */
+/* Striped pop in rotating order with blocking locks, locking one stripe
+    at a time. */
 static sl_task *sl_runq_stripe_pop_locked(void) {
     unsigned start = sl_runq_scan_start();
     for (int k = 0; k < SL_RUNQ_STRIPES; k++) {
         unsigned i = (start + (unsigned)k) % (unsigned)SL_RUNQ_STRIPES;
         sl_runq_stripe *q = &sl_runq_stripes[i];
+        if (atomic_load_explicit(&q->count, memory_order_acquire) == 0)
+            continue;
         pthread_mutex_lock(&q->mu);
         sl_task *t = q->head;
         if (t) {
@@ -177,6 +186,7 @@ static sl_task *sl_runq_stripe_pop_locked(void) {
             if (!q->head)
                 q->tail = NULL;
             t->runq_link = NULL;
+            atomic_fetch_sub_explicit(&q->count, 1, memory_order_relaxed);
             atomic_fetch_sub_explicit(&sl_global_runq_count, 1,
                                       memory_order_relaxed);
             pthread_mutex_unlock(&q->mu);
@@ -235,7 +245,7 @@ static void sl_runq_wake_one(void) {
 static void sl_runq_ready_to(sl_task *t, int wake) {
     int idx = *sl_rt_tls_runnext_idx();
     if (idx < 0) {
-        sl_runq_stripe_push(t);
+        sl_runq_stripe_push_to(t, wake);
         return;
     }
     sl_task *old = atomic_exchange_explicit(&sl_runnext[idx], t,
@@ -378,31 +388,27 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
      * target), and correctly protects the lock-held dequeue at the
      * bottom either way. */
     sl_rt_preempt_disable();
-    pthread_mutex_lock(&q->mu);
     int spun = 0;
     for (;;) {
+        sl_rt_gc_checkin();
         sl_task *t = sl_runq_stripe_pop_locked();
         if (t) {
-            pthread_mutex_unlock(&q->mu);
             sl_runq_took();
             sl_rt_preempt_enable();
             return t;
         }
-        if (q->shutdown) {
-            pthread_mutex_unlock(&q->mu);
+        if (atomic_load_explicit(&q->shutdown, memory_order_acquire)) {
             sl_rt_preempt_enable();
             return NULL;
         }
         if (!spun) {
             spun = 1;
-            pthread_mutex_unlock(&q->mu);
             t = sl_runq_spin();
             if (t) {
                 sl_runq_took();
                 sl_rt_preempt_enable();
                 return t;
             }
-            pthread_mutex_lock(&q->mu);
             continue;
         }
         /* Nothing to run: poll the network in the reactor thread's place
@@ -417,22 +423,18 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
                went round again, for good. */
             t = sl_runnext_steal();
             if (t) {
-                pthread_mutex_unlock(&q->mu);
                 sl_rt_preempt_enable();
                 return t;
             }
-            pthread_mutex_unlock(&q->mu);
-            int polled = sl_rt_netpoll_hook(1);
-            pthread_mutex_lock(&q->mu);
-            if (polled)
+            if (sl_rt_netpoll_hook(1))
                 continue;
         }
-        /* An idle worker is the pool's own steady state -- it must
-         * tell the collector it's safe to scan around while parked
-         * here, exactly like sl_chan_send/recv already do (
-         * runtime_core.c), or a collection landing while the pool is
-         * idle hangs forever (sl_gc_collect's quiescence wait requires
-         * every registered thread to be either blocked or acked). */
+        pthread_mutex_lock(&q->mu);
+        if (atomic_load_explicit(&q->shutdown, memory_order_relaxed)) {
+            pthread_mutex_unlock(&q->mu);
+            sl_rt_preempt_enable();
+            return NULL;
+        }
         /* Announce the sleep, THEN look at the stripes and the runnext
          * slots one last time -- the order sl_runq_wake_one and
          * sl_runq_ready rely on (see sl_runq_sleepers). A task queued
@@ -448,6 +450,7 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
             atomic_fetch_sub_explicit(&sl_runq_sleepers, 1,
                                       memory_order_seq_cst);
             pthread_mutex_unlock(&q->mu);
+            sl_runq_took();
             sl_rt_preempt_enable();
             return t;
         }
@@ -458,26 +461,8 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
         if (sl_sched_stat_enabled())
             atomic_fetch_add_explicit(&sl_sched_stat_idle_wakes, 1,
                                       memory_order_relaxed);
-        /* Waking here (something was pushed, or shutdown) does NOT mean
-         * it's safe to act on q->head yet. This thread's OWN quiescence
-         * requirement was satisfied while it sat blocked=1, but a
-         * collector that already scanned this thread's (idle) task_slot
-         * during its per-task mark loop has no reason to scan it again
-         * this cycle -- reproduced directly (spike stress test, Tier 11
-         * plan) as: a worker wakes, dequeues, and assigns a task
-         * WITHOUT re-checking stop_requested, landing that task in a
-         * slot a collection's mark phase already passed, while the
-         * task is simultaneously no longer visible via the run-queue
-         * walk either (it was just pulled out from under it). Checking
-         * in HERE -- after waking, before touching q->head again, with
-         * q->mu released so this can't deadlock against a collection
-         * that needs it -- correctly acks (or ack-and-waits out a
-         * still-in-flight collection) before this thread may dequeue.
-         * The task stays safely queued (protected by the run-queue
-         * walk) for the entire time this might block. */
         pthread_mutex_unlock(&q->mu);
-        sl_rt_gc_checkin();
-        pthread_mutex_lock(&q->mu);
+        spun = 0;
     }
 }
 
@@ -492,7 +477,7 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
 __attribute__((unused))
 static void sl_runq_shutdown(sl_runq *q) {
     pthread_mutex_lock(&q->mu);
-    q->shutdown = 1;
+    atomic_store_explicit(&q->shutdown, 1, memory_order_release);
     /* broadcast, not signal -- a signal wakes exactly one worker, the
      * rest sleep forever and pthread_join hangs. Setting the flag
      * under the same lock pop_blocking checks it under closes the
