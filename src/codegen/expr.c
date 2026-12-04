@@ -2322,8 +2322,10 @@ char *gen_expr(CG *cg, Expr *e) {
         int ambient_mark = cg->ambient_count;
         sb_append(&prelude, xasprintf(
             "%s _sl_sa%d; "
-            "_sl_sa%d.join = sl_join_new(sizeof(%s), %d); ",
-            shape->sname, id, id, ctype_of(cg, sig->ret_slang),
+            "_sl_sa%d.join = %s(sizeof(%s), %d); ",
+            shape->sname, id, id,
+            e->as.spawn.joined ? "sl_join_new_inline" : "sl_join_new",
+            ctype_of(cg, sig->ret_slang),
             /* Same flag fix: join[ValueStruct] interior pointers. */
             elem_trace_flag(cg, sig->ret_slang)));
         if (sft)
