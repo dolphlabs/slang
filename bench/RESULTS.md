@@ -1,8 +1,138 @@
 # Cross-language suite — results
 
-Two runs are recorded here, newest first. They ran on different hosts, so
+Three runs are recorded here, newest first. They ran on different hosts, so
 compare languages **within** a run, never one run's numbers against the
 other's.
+
+# Run 2026-12-04: HTTP server & framework throughput and tail latency (16 vCPU)
+
+Directly follows up on the 2026-11-23 caveat where `http-static` hit
+`wrk`'s 1-core ceiling (~19k req/s) and left static and HTTP framework
+throughput unmeasured. This run uses a 16-vCPU host with disjoint
+physical-core isolation and `slang`'s exact keep-alive load generator
+([`bench/latgen`](https://github.com/dolphlabs/slang/tree/dev/bench/latgen),
+which records every request rather than sampling) across six real HTTP
+servers on three routes (`GET /`, `GET /users/42`, `POST /echo`) at 50
+and 256 concurrent connections:
+
+- **`plain slang`** (`zokor/bench/vs-slang/plain`): stdlib `http` + `json`, routing by hand.
+- **`zokor`** (`zokor/bench/vs-go/zokor-server`, `v0.3.2`): framework defaults with logging off (adds the five default security headers).
+- **`zokor-min`** (`BENCH_MINIMAL=1`): `zokor` with security headers disabled so wire bytes match `plain slang`.
+- **`Go net/http`** (`zokor/bench/vs-go/go-net-http`): Go stdlib HTTP server.
+- **`Go Fiber`** (`zokor/bench/vs-go/go-fiber`): Fiber v2 (`fasthttp`).
+- **`Rust Axum`** (`bench/results/20261204-hel1-16vcpu-http/rust-axum`): Axum 0.7 / Tokio matching the exact three endpoints.
+
+C# is not in this run (per its repeated harness/startup failures on this OS in earlier runs).
+
+## Machine
+
+| field | value |
+|---|---|
+| date (UTC) | 2026-12-04 12:29–12:42 |
+| host | Hetzner Cloud, Helsinki (`ubuntu-64gb-hel1-1`) |
+| OS / kernel | Ubuntu 26, `7.0.0-44-generic` |
+| CPU | AMD EPYC-Milan, 16 vCPU = 8 cores × 2 threads, KVM |
+| RAM | 61 GiB, no swap |
+| CPU split | server `0,2,4,6` (4 dedicated physical cores, `WORKERS=4` / `GOMAXPROCS=4` / `TOKIO_WORKER_THREADS=4`), load generator `8,9,10,11,12,13,14,15` (8 disjoint vCPUs) |
+| load generator | `bench/latgen` (exact per-request timing) |
+| rounds | 3 (server order rotated each round, reversed on even rounds), medians shown |
+| durations | `WARM=2s`, `DUR=5s` per sample (108 samples total, 0 timeouts/errors/bad statuses) |
+| slang / zokor | `slangc 0.3.2` (`7bb094e`), `zokor 0.3.2` (`9b1c32a`) |
+| gcc | 15.2.0 (`Ubuntu 15.2.0-16ubuntu1`) |
+| go / Fiber | `go1.26.8 linux/amd64`, `github.com/gofiber/fiber/v2 v2.52.15` |
+| rustc / Axum | `1.93.1`, `axum v0.7.9` / `tokio v1.54.1` |
+
+Raw TSV, full run log, runner script, and the Rust Axum server source are in
+[`bench/results/20261204-hel1-16vcpu-http/`](https://github.com/dolphlabs/slang/tree/dev/bench/results/20261204-hel1-16vcpu-http).
+
+## What this run shows
+
+- **Every run was genuinely server-bound.** Across all 108 samples, server
+  CPU utilization stayed at `0.89–1.00` while the 8-vCPU `latgen` client
+  stayed at `0.48–0.71` (`client_util`), with zero timeouts, zero socket
+  errors, and zero non-200 responses.
+- **Tail latency beats both Go servers everywhere.** Across every route
+  and both concurrencies (`c=50` and `c=256`), `plain slang`, `zokor`, and
+  `zokor-min` all beat both Go Fiber and Go `net/http` on `p99` and
+  `p99.9`. At 256 connections: `zokor` sits at `1.39–2.07 ms` p99 and
+  `2.42–3.26 ms` p99.9, vs Fiber at `2.67–3.60 ms` p99 and `5.19–6.54 ms`
+  p99.9, and `net/http` at `4.76–5.74 ms` p99 and `6.79–8.79 ms` p99.9.
+- **Static route (`GET /`): `zokor` matches Rust Axum and beats Fiber.**
+  At `c=256`, `zokor-min` (`319,133 req/s`) and `zokor` (`318,797 req/s`)
+  match `Axum` (`318,553 req/s`) and beat `Fiber` (`281,569 req/s`, +13%)
+  and `net/http` (`201,988 req/s`, +58%). At `c=50`, `zokor` leads every
+  server at `291,456 req/s`.
+- **Dynamic routes (`GET /users/42`, `POST /echo`): `plain slang` beats
+  Go Fiber; `zokor` trades some RPS for framework features.** At `c=256`,
+  `plain slang` reaches `287,197 req/s` on `/users/42` and `273,064 req/s`
+  on `/echo`, ahead of `Fiber` (`267,550` / `248,786`) and trailing only
+  `Rust Axum` (`303,354` / `315,644`). `zokor` (`223,698` / `208,702`) and
+  `zokor-min` (`235,525` / `215,967`) sit behind Fiber on dynamic RPS due
+  to ~2.5–3.2 µs/req of framework overhead in `zokor`'s dynamic routing
+  and JSON DTO path, while still delivering ~1.7–2× tighter p99/p99.9
+  than Fiber and ~30–35% lower RSS.
+- **Memory remains lower than Go across the board.** Up to 256 connections,
+  `plain slang` peaks at `5–8 MiB`, `zokor` / `zokor-min` at `9–14 MiB`,
+  `Rust Axum` at `6–12 MiB`, `Go Fiber` at `9–20 MiB`, and `Go net/http`
+  at `15–20 MiB`.
+- **Caveats.** Loopback on one host (`server` and `latgen` pinned to
+  disjoint physical cores), no database, no TLS, and request logging
+  disabled cleanly on every framework (`Fiber`'s logger is opt-in;
+  `zokor v0.3.2` disables access logs and request IDs by default). `zokor`
+  with its default five security headers is always shown next to `zokor-min`.
+
+## Results (`bench/latgen`, medians of 3)
+
+### `GET /` (static)
+
+| conns | server | req/s | p50 ms | p99 ms | p99.9 ms | max ms | peak RSS MiB | CPU µs/req | util | cutil |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50 | `plain slang` | 281,630 | 0.172 | 0.387 | 0.704 | 6.7 | 5 | 12.93 | 0.91 | 0.65 |
+| 50 | `zokor` | 291,456 | 0.167 | 0.387 | 0.716 | 5.4 | 10 | 12.36 | 0.90 | 0.67 |
+| 50 | `zokor-min` | 290,304 | 0.167 | 0.384 | 0.706 | 6.0 | 9 | 12.40 | 0.90 | 0.66 |
+| 50 | `Go net/http` | 213,030 | 0.193 | 1.003 | 1.579 | 6.3 | 15 | 17.90 | 0.95 | 0.56 |
+| 50 | `Go Fiber` | 269,099 | 0.160 | 0.517 | 2.166 | 5.2 | 9 | 13.64 | 0.92 | 0.64 |
+| 50 | `Rust Axum` | 270,174 | 0.180 | 0.347 | 0.590 | 4.2 | 6 | 13.24 | 0.90 | 0.62 |
+| 256 | `plain slang` | 308,246 | 0.818 | 1.358 | 2.553 | 17.5 | 8 | 12.38 | 0.95 | 0.68 |
+| 256 | `zokor` | 318,797 | 0.780 | 1.389 | 2.419 | 18.3 | 12 | 12.10 | 0.97 | 0.71 |
+| 256 | `zokor-min` | 319,133 | 0.772 | 1.428 | 2.335 | 11.4 | 12 | 12.11 | 0.96 | 0.70 |
+| 256 | `Go net/http` | 201,988 | 1.042 | 4.772 | 6.806 | 14.3 | 19 | 19.00 | 0.96 | 0.54 |
+| 256 | `Go Fiber` | 281,569 | 0.799 | 2.672 | 5.190 | 11.4 | 14 | 13.52 | 0.95 | 0.66 |
+| 256 | `Rust Axum` | 318,553 | 0.787 | 1.584 | 1.988 | 11.5 | 11 | 12.48 | 0.99 | 0.70 |
+
+### `GET /users/42` (path param + JSON encode)
+
+| conns | server | req/s | p50 ms | p99 ms | p99.9 ms | max ms | peak RSS MiB | CPU µs/req | util | cutil |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50 | `plain slang` | 272,279 | 0.177 | 0.413 | 0.745 | 5.3 | 5 | 13.40 | 0.91 | 0.63 |
+| 50 | `zokor` | 240,216 | 0.196 | 0.521 | 1.291 | 5.8 | 10 | 15.46 | 0.93 | 0.60 |
+| 50 | `zokor-min` | 248,277 | 0.190 | 0.499 | 1.045 | 5.6 | 10 | 14.84 | 0.92 | 0.60 |
+| 50 | `Go net/http` | 205,121 | 0.198 | 1.055 | 1.678 | 5.2 | 15 | 18.64 | 0.95 | 0.55 |
+| 50 | `Go Fiber` | 260,179 | 0.166 | 0.540 | 2.428 | 6.3 | 15 | 14.16 | 0.93 | 0.62 |
+| 50 | `Rust Axum` | 260,593 | 0.189 | 0.358 | 0.633 | 3.9 | 6 | 13.96 | 0.91 | 0.61 |
+| 256 | `plain slang` | 287,197 | 0.882 | 1.413 | 2.421 | 10.8 | 8 | 13.15 | 0.94 | 0.65 |
+| 256 | `zokor` | 223,698 | 1.144 | 1.790 | 2.841 | 9.4 | 13 | 16.54 | 0.92 | 0.57 |
+| 256 | `zokor-min` | 235,525 | 1.095 | 1.848 | 3.067 | 19.1 | 13 | 15.66 | 0.92 | 0.58 |
+| 256 | `Go net/http` | 197,033 | 1.082 | 4.762 | 6.793 | 11.8 | 19 | 19.50 | 0.96 | 0.53 |
+| 256 | `Go Fiber` | 267,550 | 0.828 | 3.601 | 5.657 | 10.4 | 19 | 13.95 | 0.93 | 0.64 |
+| 256 | `Rust Axum` | 303,354 | 0.829 | 1.676 | 2.190 | 7.5 | 11 | 13.12 | 1.00 | 0.68 |
+
+### `POST /echo` (JSON decode + JSON encode)
+
+| conns | server | req/s | p50 ms | p99 ms | p99.9 ms | max ms | peak RSS MiB | CPU µs/req | util | cutil |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50 | `plain slang` | 264,871 | 0.181 | 0.430 | 0.770 | 4.9 | 6 | 13.86 | 0.92 | 0.63 |
+| 50 | `zokor` | 228,220 | 0.204 | 0.563 | 1.470 | 6.3 | 10 | 16.25 | 0.93 | 0.59 |
+| 50 | `zokor-min` | 235,623 | 0.198 | 0.534 | 1.369 | 5.5 | 10 | 15.73 | 0.92 | 0.58 |
+| 50 | `Go net/http` | 181,647 | 0.215 | 1.244 | 1.941 | 7.2 | 16 | 20.76 | 0.94 | 0.50 |
+| 50 | `Go Fiber` | 240,269 | 0.179 | 0.613 | 2.295 | 6.4 | 15 | 15.71 | 0.94 | 0.60 |
+| 50 | `Rust Axum` | 263,186 | 0.188 | 0.359 | 0.542 | 4.0 | 6 | 14.40 | 0.95 | 0.62 |
+| 256 | `plain slang` | 273,064 | 0.926 | 1.430 | 2.515 | 9.3 | 8 | 13.71 | 0.93 | 0.63 |
+| 256 | `zokor` | 208,702 | 1.224 | 2.074 | 3.262 | 12.8 | 13 | 17.51 | 0.91 | 0.55 |
+| 256 | `zokor-min` | 215,967 | 1.183 | 1.936 | 3.092 | 12.0 | 14 | 16.92 | 0.91 | 0.55 |
+| 256 | `Go net/http` | 168,578 | 1.215 | 5.742 | 8.792 | 17.1 | 19 | 22.49 | 0.95 | 0.48 |
+| 256 | `Go Fiber` | 248,786 | 0.897 | 3.188 | 6.537 | 14.5 | 20 | 15.49 | 0.96 | 0.61 |
+| 256 | `Rust Axum` | 315,644 | 0.766 | 1.675 | 2.295 | 8.4 | 12 | 12.62 | 1.00 | 0.70 |
 
 # Run 2026-11-23: full suite, both tiers
 
