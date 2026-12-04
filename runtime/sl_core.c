@@ -17,6 +17,9 @@
 #include <unistd.h>
 #include <sys/socket.h> /* shutdown(), for a split link (sl_link_free) */
 #include <time.h>
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
 
 #if defined(__SANITIZE_THREAD__) || defined(SL_RACE_BUILD)
 #define SL_TSAN 1
@@ -1394,9 +1397,31 @@ static long long sl_preempt_tick_ns(void) {
  * the same reason sl_rt_shutdown_hook exists as an indirection instead
  * of a direct call -- a program can use spawn/loops without importing
  * time at all. */
+#if defined(__APPLE__)
+static _Atomic uint32_t sl_rt_tb_numer = 0;
+static uint32_t sl_rt_tb_denom = 1;
+static pthread_once_t sl_rt_tb_once = PTHREAD_ONCE_INIT;
+static void sl_rt_tb_init(void) {
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    sl_rt_tb_denom = tb.denom ? tb.denom : 1;
+    atomic_store_explicit(&sl_rt_tb_numer, tb.numer ? tb.numer : 1,
+                          memory_order_release);
+}
+#endif
+
 SL_API_INLINE long long sl_rt_monotonic_ns(void) {
 #if defined(__APPLE__)
-    return (long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint32_t numer = atomic_load_explicit(&sl_rt_tb_numer, memory_order_acquire);
+    if (__builtin_expect(numer == 0, 0)) {
+        pthread_once(&sl_rt_tb_once, sl_rt_tb_init);
+        numer = atomic_load_explicit(&sl_rt_tb_numer, memory_order_acquire);
+    }
+    uint64_t t = mach_absolute_time();
+    uint32_t denom = sl_rt_tb_denom;
+    if (__builtin_expect(numer == denom, 1))
+        return (long long)t;
+    return (long long)(((__uint128_t)t * (uint64_t)numer) / (uint64_t)denom);
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
