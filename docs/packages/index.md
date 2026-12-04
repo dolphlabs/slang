@@ -2515,9 +2515,10 @@ straight from the page cache.
 
 #### `httpc`
 
-An HTTP/1.1 **client** — the mirror of `http`, which serves. Speaks
-`http://` and `https://`, follows redirects, and decodes chunked
-responses.
+An HTTP/1.1 and HTTP/2 **client** — the mirror of `http`, which serves.
+Speaks `http://` and `https://` with automatic TLS ALPN HTTP/2 negotiation
+and connection pooling, streaming request/response bodies, redirects, and
+`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` (+ HTTPS `CONNECT`) proxy support.
 
 ```slang
 import "httpc";
@@ -2544,25 +2545,39 @@ let r2 = httpc.send(req, dl);
 | `httpc.head` | `(url: str, deadline: until) -> result[Response, str]` |
 | `httpc.post` | `(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.send` | `(req: Request, deadline: until) -> result[Response, str]` |
+| `httpc.open` | `(req: Request, deadline: until) -> result[StreamResponse, str]` |
 | `httpc.new_request` | `(method: str, url: str) -> Request` |
+| `httpc.set_body_stream` | `(req: Request, ch: chan[bytes], content_length: int)` |
 | `httpc.header` | `(r: Response, name: str) -> opt[str]` |
 | `httpc.parse_url` | `(url: str) -> result[Url, str]` |
 | `httpc.new_client` | `() -> Client` |
 | `httpc.client_get` / `client_head` | `(c: Client, url: str, deadline: until) -> result[Response, str]` |
 | `httpc.client_post` | `(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.client_send` | `(c: Client, req: Request, deadline: until) -> result[Response, str]` |
-| `httpc.idle_count` | `(c: Client) -> int` |
+| `httpc.client_open` | `(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]` |
+| `httpc.stream_read` | `(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]` |
+| `httpc.stream_read_all` | `(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]` |
+| `httpc.stream_close` | `(sr: StreamResponse)` |
+| `httpc.stream_header` | `(sr: StreamResponse, name: str) -> opt[str]` |
+| `httpc.idle_count` / `h2_count` | `(c: Client) -> int` |
+| `httpc.enable_http2` / `disable_http2` | `(c: Client)` |
+| `httpc.set_proxy` / `set_no_proxy` | `(c: Client, proxy_url: str)` / `(c: Client, no_proxy_list: str)` |
+| `httpc.disable_proxy` | `(c: Client)` |
 | `httpc.close_idle` | `(c: Client)` |
 | `httpc.enable_cookies` / `clear_cookies` | `(c: Client)` |
 | `httpc.set_cookie` | `(c: Client, url: str, set_cookie_line: str)` |
 | `httpc.cookies` | `(c: Client, url: str) -> [Cookie]` |
 | `httpc.parse_cookie_date` | `(s: str) -> int` (unix ns, or -1) |
 
-`Request` carries `method`, `url`, `headers`, `body`, `max_redirects`
+`Request` carries `method`, `url`, `headers`, `body`, `body_stream` (optional
+`chan[bytes]` set with `set_body_stream`), `content_length`, `max_redirects`
 (default 5, `0` disables following) and `ca_path` (`""` = the system
-trust store). `Response` carries `status`, `status_text`, `headers`,
-`body` and `url` — the last being the URL that actually answered, which
-after a redirect is not the one you asked for.
+trust store). `Response` carries `status`, `status_text`, `proto`
+(`"HTTP/1.1"` or `"HTTP/2"`), `headers`, `body` and `url` — the last being
+the URL that actually answered, which after a redirect is not the one you
+asked for. `StreamResponse` carries `status`, `status_text`, `proto`,
+`headers`, `url` and `set_cookies`, with `read`, `read_all`, `close` and
+`header` methods so large bodies and SSE streams never buffer in memory.
 
 The deadline covers the whole request, connecting included: a host that
 never answers the SYN fails at the deadline, over plain TCP and TLS
@@ -2721,8 +2736,7 @@ set a cookie for `Domain=co.uk`, and this jar will then send it to every
 copy goes stale. The bare-TLD rule stops `Domain=com`; it does not stop
 that case.
 
-**Not done, deliberately:** no HTTP/2 client, no multipart bodies, no
-proxy support, no public-suffix list.
+**Not done, deliberately:** no multipart bodies, no public-suffix list.
 
 #### `runtime`
 
@@ -5125,8 +5139,8 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [flags](packages/flags.md) -- source package, 23 public items
 - [fs](packages/fs.md) -- compiler-provided, 9 public items
 - [http](packages/http.md) -- source package, 61 public items
-- [http2](packages/http2.md) -- source package, 133 public items
-- [httpc](packages/httpc.md) -- source package, 35 public items
+- [http2](packages/http2.md) -- source package, 147 public items
+- [httpc](packages/httpc.md) -- source package, 61 public items
 - [idempotency](packages/idempotency.md) -- source package, 8 public items
 - [io](packages/io.md) -- compiler-provided, 12 public items
 - [json](packages/json.md) -- compiler-provided, 0 public items

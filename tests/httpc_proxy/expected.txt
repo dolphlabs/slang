@@ -1,0 +1,5 @@
+http env proxy ok
+no_proxy ok
+disable_proxy ok
+connect h2 tunnel ok
+connect 407 ok

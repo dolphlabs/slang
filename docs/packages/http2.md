@@ -312,11 +312,19 @@ Send our preface and SETTINGS, then wait for the server's. RFC 9113 §3.4: the s
 
 One request as a writer message: its HEADERS (END_STREAM when there is no body) and its body, which the writer frames under the peer's flow control windows. Stream ids are odd and must increase on a connection (RFC 9113 §5.1.1); this checks and records that.
 
+### `fn client_stream_open_msg(cn: Conn, stream: int, method: str, scheme: str, authority: str, path: str, headers: [Header], content_length: int) -> result[WMsg, str]`
+
+Streaming request opener: sends HEADERS without END_STREAM so chunks can follow incrementally via stream_data_msg.
+
 ### `fn client_read_response(cn: Conn, r: Reader, t: Transport, wch: chan[WMsg], stream: int, timeout_ns: int, max_body: int) -> result[Response, str]`
 
 Read frames until `stream`'s response is complete. For a connection carrying one stream at a time; use client_start/client_call for more. `timeout_ns` bounds the whole response, and `max_body` its DATA.
 
+### `gc struct Stream`
+
 ### `gc struct Client`
+
+### `fn client_is_closed(c: Client) -> bool`
 
 ### `fn client_start(t: Transport, lim: Limits) -> result[Client, str]`
 
@@ -324,9 +332,21 @@ Handshake on `t` and start the connection's writer and reader tasks. From here t
 
 ### `fn client_max_streams(c: Client) -> int`
 
+### `fn client_call_until(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, deadline: until, max_body: int) -> result[Response, str]`
+
 ### `fn client_call(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, timeout_ns: int, max_body: int) -> result[Response, str]`
 
 One request/response exchange on `c`, safe to call from many tasks at once. Waits for a free stream slot first. `timeout_ns` bounds the exchange from the moment its HEADERS are queued; `max_body` bounds the response DATA. Never retried: a transport error can arrive after the server acted, and only the caller knows whether that is safe to repeat.
+
+### `fn client_open_stream(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, body_stream: opt[chan[bytes]], content_length: int, deadline: until) -> result[Stream, str]`
+
+Open a streaming HTTP/2 call. Waits until response headers arrive (or `deadline`), then returns a Stream whose DATA frames flow incrementally with per-stream flow-control backpressure. When `body_stream` is `some(ch)`, chunks are streamed as outbound DATA frames until `ch` closes.
+
+### `fn stream_read(st: Stream, deadline: until) -> result[opt[bytes], str]`
+
+### `fn stream_close(st: Stream)`
+
+### `fn stream_trailers(st: Stream) -> [Header]`
 
 ### `fn client_close(c: Client)`
 
@@ -344,11 +364,23 @@ Stop taking calls, send GOAWAY and close the connection; calls in flight fail wi
 
 ### `let W_MAXFRAME = 4; // peer's SETTINGS_MAX_FRAME_SIZE is now `n``
 
+### `let W_STREAM_OPEN = 5; // open outbound streaming request (`head` without END_STREAM)`
+
+### `let W_STREAM_DATA = 6; // append outbound stream chunk (`body`; `n != 0` sets END_STREAM)`
+
+### `let W_STREAM_DROP = 7; // discard any unsent queued data for `stream``
+
 ### `gc struct WMsg`
 
 ### `fn raw_msg(b: bytes) -> WMsg`
 
 ### `fn grant_msg(stream: int, n: int) -> WMsg`
+
+### `fn stream_open_msg(stream: int, head: bytes) -> WMsg`
+
+### `fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg`
+
+### `fn stream_drop_msg(stream: int) -> WMsg`
 
 ### `fn response_msg(stream: int, status: str, extra: [Header], body: bytes) -> WMsg`
 
