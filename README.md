@@ -144,6 +144,7 @@ Every number on the page comes from somewhere you can check:
 | On the page | Source |
 |---|---|
 | 2.9 MB, 39,857 req/s, the memory bars, the CPU table | `bench/RESULTS.md` in the slang repo, light tier, run `20260917T203432Z` |
+| `319,133` req/s, `1.39 ms` p99, `8 MB` RSS, dynamic JSON route table (`/users/:id`) | `bench/RESULTS.md` in the slang repo, 16-vCPU Linux VPS, run `2026-12-04` |
 | 1.5x Go | the same table: 2,637 ms / 1,757 ms |
 | ~3k tokens | `docs/llms-small.txt`: 12,419 bytes, about 4 bytes a token |
 | 3M rows under 20 MB, ~0.8 ms minors | README, *Memory management* |
@@ -151,7 +152,7 @@ Every number on the page comes from somewhere you can check:
 | 10,000 tasks in ~0.5 s | `programs/tasks`, measured on an i5-8279U |
 | Compiler errors, test output | real `slangc` output, copied |
 | The runner's output | `programs/*/expected.txt`, checked in CI |
-| Agent token table (`5/5`, `705` LOC, `7,540` out / `765,111` total tokens, `46,154` req/s, `9.6 MB` RSS) | `bench/agent/RESULTS.md` in the slang repo, run `20261126T181431Z` (`claude-opus-5-5`, `--runs 1`) |
+| Agent token table (`5/5`, `705` LOC, `7,540` out / `765,111` total tokens, `9.6 MB` RSS) | `bench/agent/RESULTS.md` in the slang repo, run `20261126T181431Z` (`claude-opus-5-5`, `--runs 1`) |
 
 When any benchmark is rerun, update the page from `bench/RESULTS.md`
 and `bench/agent/RESULTS.md`, including where slang loses.
