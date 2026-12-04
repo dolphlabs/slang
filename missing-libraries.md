@@ -61,10 +61,11 @@ standalone repo under `slangpackages/`.
   `http` and `httpc`. PR #608 (open).
 - [x] **Runtime stats API** (stdlib): GC cycles and pauses, heap and RSS,
   task count, reactor queue depth. PR #627 (open).
-- [ ] **Profiler endpoint** (stdlib): sampled CPU profiles, allocation
-  sites and task dumps, readable by standard tools.
-  Status: not started. Needs a design first: sampling by signal next to
-  the preemption signals, and symbolising static functions in generated C.
+- [x] **Profiler endpoint** (stdlib): sampled CPU profiles (100 Hz),
+  allocation/heap hotspots, live task dumps (`SIGQUIT` + `runtime.task_dump`),
+  and `/debug/pprof/*` text endpoints (`runtime.pprof_text`). Landed in
+  commit `dffc40d1` (`stdlib/runtime/runtime.sl`, `runtime/sl_pool.c`).
+  Optional follow-up: binary `pprof.pb.gz` export for `go tool pprof`.
 
 ## 4. Compression and formats
 

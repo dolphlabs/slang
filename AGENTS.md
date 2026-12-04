@@ -32,9 +32,10 @@ The bar for every change:
 
 1. Read `CONTRIBUTING.md` (build, tests, workflow, runtime rules) and the
    README's *How it works* and *Memory management* sections.
-2. Check `missing-libraries.md` for open stdlib/package roadmap items, and
-   check `docs/internals/index.md` or git history before debugging anything
-   in `runtime/`.
+2. Pick the next open item from `next-steps.md` (top to bottom; also see
+   `missing-libraries.md` for broader stdlib/package backlog). Check
+   `docs/internals/index.md` or git history before debugging anything in
+   `runtime/`.
 3. **Ask, don't assume**, when any of these is unclear: the scope, a language
    design choice (syntax, semantics, a new type or keyword), anything that
    changes a public API or the on-disk formats (`slang.project`,
@@ -53,7 +54,7 @@ The bar for every change:
 | `tests/<name>/` | one package per test: `main.sl` + `expected.txt`; `fail_<name>/` must fail to compile; `tests/run_tests.sh` also runs the stress sections |
 | `www/` → `docs/` | the docs site; `docs/` is generated **and tracked** |
 | `bench/`, `stress_test/` | benchmarks and stress programs, with their own READMEs |
-| `missing-libraries.md` | open stdlib and package roadmap |
+| `next-steps.md`, `missing-libraries.md` | active work queue and open stdlib/package roadmap |
 
 ## 4. Workflow (every task)
 
@@ -98,8 +99,8 @@ A task is done only when **all** of these hold:
       behaviour or an API changes, then `make docs` has been run and `docs/`
       committed. If `docs/` conflicts between branches, regenerate it; never
       merge it by hand.
-- [ ] If the task closes an item in `missing-libraries.md`, tick it and add
-      the PR number.
+- [ ] If the task closes an item in `next-steps.md` or `missing-libraries.md`,
+      tick it and add the PR number (and before/after numbers if perf).
 
 ## 6. Hard constraints
 
