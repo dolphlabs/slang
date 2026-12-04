@@ -359,22 +359,24 @@ static void sl_reactor_wq_unlink(sl_reactor_wq *q, sl_task *t) {
  * an extra reactor wakeup that itself scanned again. */
 static _Atomic long long sl_reactor_wake_at = LLONG_MAX;
 
-#if defined(SL_REACTOR_EPOLL)
 /* An idle worker polls the reactor's set itself instead of sleeping
  * (sl_net_worker_poll), the way Go's scheduler polls its netpoller: what
  * it finds ready it runs next, with no reactor-thread wakeup and no
- * handoff in between. One poller at a time (sl_poller_active). It waits
- * on its own outer set holding the reactor's set and a break eventfd, so
- * work queued while it sleeps (sl_net_poll_break) wakes it and only it.
- * The reactor thread steps aside while a worker polls and takes the set
- * back, within SL_REACTOR_TICK_NS, once none does. */
+ * handoff in between. One poller at a time (sl_poller_active). On epoll
+ * it waits on its own outer set holding the reactor's set and a break
+ * eventfd; on kqueue it waits directly on sl_reactor_fd with an
+ * EVFILT_USER break ident, so work queued while it sleeps
+ * (sl_net_poll_break) wakes it and only it. The reactor thread steps
+ * aside while a worker polls and takes the set back, within
+ * SL_REACTOR_TICK_NS, once none does. */
 #define SL_REACTOR_TICK_NS 2000000L
-static int sl_poll_outer_fd = -1;
-static int sl_poll_break_efd = -1;
-static char sl_poll_break_token, sl_poll_inner_token;
 static _Atomic int sl_poller_active = 0;
 static _Atomic int sl_poller_sleeping = 0;
 static _Atomic int sl_poll_break_sent = 0;
+#if defined(SL_REACTOR_EPOLL)
+static int sl_poll_outer_fd = -1;
+static int sl_poll_break_efd = -1;
+static char sl_poll_break_token, sl_poll_inner_token;
 #endif
 static _Atomic unsigned long long sl_reactor_reg_gen = 0;
 
@@ -385,8 +387,9 @@ static _Atomic unsigned long long sl_reactor_reg_gen = 0;
  * waiter told this must not touch the fd again, because its number may
  * already belong to another connection. */
 #define SL_REACTOR_CLOSED (-4)
-#define SL_REACTOR_SHUTDOWN_IDENT 0xDEADBEEF
-#define SL_REACTOR_TIMER_IDENT    0xDEADBEEE
+#define SL_REACTOR_SHUTDOWN_IDENT   0xDEADBEEF
+#define SL_REACTOR_TIMER_IDENT      0xDEADBEEE
+#define SL_REACTOR_POLL_BREAK_IDENT 0xDEADBEED
 
 /* The reactor computes how long to sleep from the deadlines already on
  * the waiting lists, and only then blocks. A task that registers a
@@ -910,9 +913,11 @@ static void sl_reactor_take_events(struct epoll_event *events, int n, sl_task **
            data.ptr is not a task pointer on these events. */
 #if defined(SL_REACTOR_KQUEUE)
         if (events[i].filter == EVFILT_USER &&
-            events[i].ident == SL_REACTOR_TIMER_IDENT)
+            (events[i].ident == SL_REACTOR_TIMER_IDENT ||
+             events[i].ident == SL_REACTOR_POLL_BREAK_IDENT))
             continue;
-        int is_shutdown = events[i].filter == EVFILT_USER;
+        int is_shutdown = events[i].filter == EVFILT_USER &&
+                          events[i].ident == SL_REACTOR_SHUTDOWN_IDENT;
         int ev_fd = (int)events[i].ident;
         int ev_rw = events[i].filter == EVFILT_WRITE ? SL_REACTOR_WRITE : SL_REACTOR_READ;
         void *ev_udata = events[i].udata;
@@ -1019,7 +1024,6 @@ static void sl_reactor_expire_due(long long now) {
     sl_reactor_resume_all(expired);
 }
 
-#if defined(SL_REACTOR_EPOLL)
 /* Queued work for a worker sleeping in sl_net_worker_poll: wake it, once
  * per sleep. Called after every run-queue push (sl_rt_netpoll_break_hook);
  * the fence pairs with the poller's between announcing its sleep and
@@ -1030,8 +1034,14 @@ static void sl_net_poll_break(void) {
         return;
     if (atomic_exchange_explicit(&sl_poll_break_sent, 1, memory_order_acq_rel))
         return;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent kev;
+    EV_SET(&kev, SL_REACTOR_POLL_BREAK_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+#else
     uint64_t one = 1;
     sl_net_nudge(sl_poll_break_efd, &one, sizeof(one));
+#endif
 }
 
 /* An idle worker's turn at the reactor (sl_rt_netpoll_hook, from
@@ -1071,6 +1081,28 @@ static int sl_net_worker_poll(int block) {
         wait = 0;
     if (wait > SL_REACTOR_MAX_SLEEP_NS)
         wait = SL_REACTOR_MAX_SLEEP_NS;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent events[64];
+    int n = 0;
+    if (block) {
+        atomic_store_explicit(&sl_poller_sleeping, 1, memory_order_seq_cst);
+        atomic_thread_fence(memory_order_seq_cst);
+        if (atomic_load_explicit(&sl_global_runq_count, memory_order_relaxed) == 0) {
+            struct timespec ts;
+            ts.tv_sec = (time_t)(wait / 1000000000LL);
+            ts.tv_nsec = (long)(wait % 1000000000LL);
+            n = kevent(sl_reactor_fd, NULL, 0, events, 64, &ts);
+        } else {
+            struct timespec zero = {0, 0};
+            n = kevent(sl_reactor_fd, NULL, 0, events, 64, &zero);
+        }
+        atomic_store_explicit(&sl_poller_sleeping, 0, memory_order_seq_cst);
+        atomic_exchange_explicit(&sl_poll_break_sent, 0, memory_order_acq_rel);
+    } else {
+        struct timespec zero = {0, 0};
+        n = kevent(sl_reactor_fd, NULL, 0, events, 64, &zero);
+    }
+#else
     if (block) {
         atomic_store_explicit(&sl_poller_sleeping, 1, memory_order_seq_cst);
         atomic_thread_fence(memory_order_seq_cst);
@@ -1087,12 +1119,19 @@ static int sl_net_worker_poll(int block) {
     }
     struct epoll_event events[64];
     int n = epoll_wait(sl_reactor_fd, events, 64, 0);
+#endif
     sl_task *ready = NULL;
     if (n > 0)
         sl_reactor_take_events(events, n, &ready);
     if (sl_reactor_stat_enabled())
         atomic_fetch_add_explicit(&sl_reactor_stat_worker_polls, 1,
                                   memory_order_relaxed);
+    if (block && ready) {
+        sl_task *first = ready;
+        ready = first->next;
+        first->next = NULL;
+        sl_task_resume_local(first);
+    }
     sl_reactor_resume_all(ready);
     now = sl_now_ns();
     sl_reactor_expire_due(now);
@@ -1109,7 +1148,6 @@ static int sl_net_worker_poll(int block) {
     sl_rt_gc_checkin();
     return 1;
 }
-#endif
 
 static void *sl_reactor_thread(void *arg) {
     (void)arg;
@@ -1125,12 +1163,11 @@ static void *sl_reactor_thread(void *arg) {
             atomic_fetch_add_explicit(&sl_reactor_stat_loops, 1,
                                       memory_order_relaxed);
         sl_reactor_expire_due(now);
-#if defined(SL_REACTOR_EPOLL)
         /* A worker is polling in this thread's place (sl_net_worker_poll),
            or one did within the last tick -- workers between tasks poll
            every SL_NETPOLL_BUSY_NS: stay out of their way, and look again
-           in a moment. Blocked in epoll_wait instead, this thread woke for
-           every batch of events the workers would have found anyway.
+           in a moment. Blocked in epoll_wait/kevent instead, this thread
+           woke for every batch of events the workers would have found anyway.
            Deadlines come due on their watch, and when no worker has
            polled for a tick this thread takes the set back. */
         if (atomic_load_explicit(&sl_poller_active, memory_order_acquire) ||
@@ -1140,7 +1177,6 @@ static void *sl_reactor_thread(void *arg) {
             nanosleep(&tick, NULL);
             continue;
         }
-#endif
         now = sl_now_ns();
         soonest = atomic_load_explicit(&sl_reactor_wake_at,
                                        memory_order_seq_cst) - now;
@@ -1736,6 +1772,12 @@ SL_API void sl_reactor_start(void) {
     kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
     EV_SET(&kev, SL_REACTOR_TIMER_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
     kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+    EV_SET(&kev, SL_REACTOR_POLL_BREAK_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    if (kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL) == 0 &&
+        !getenv("SLANG_NO_WORKER_POLL")) {
+        sl_rt_netpoll_break_hook = sl_net_poll_break;
+        sl_rt_netpoll_hook = sl_net_worker_poll;
+    }
 #else
     sl_reactor_fd = epoll_create1(EPOLL_CLOEXEC);
     if (sl_reactor_fd < 0) {
