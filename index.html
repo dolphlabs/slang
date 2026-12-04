@@ -210,14 +210,14 @@
           <span class="card-sub">{{perf.api_sub}}</span>
         </figcaption>
         <table class="mini-table">
-          <thead><tr><th scope="col">{{perf.th_language}}</th><th scope="col">req/s</th><th scope="col">RSS</th></tr></thead>
+          <thead><tr><th scope="col">{{perf.th_language}}</th><th scope="col">req/s</th><th scope="col">p99</th><th scope="col">RSS</th></tr></thead>
           <tbody>
-            <tr class="is-slang"><td>slang</td><td>{{n:5592}}</td><td>{{n:38.2}} MB</td></tr>
-            <tr><td>Rust</td><td>{{n:5183}}</td><td>{{n:48.0}} MB</td></tr>
-            <tr><td>Go</td><td>{{n:4035}}</td><td>{{n:90.7}} MB</td></tr>
-            <tr><td>Bun</td><td>{{n:3914}}</td><td>{{n:312.7}} MB</td></tr>
-            <tr><td>Java</td><td>{{n:3601}}</td><td>{{n:713.2}} MB</td></tr>
-            <tr><td>Node.js</td><td>{{n:2850}}</td><td>{{n:366.2}} MB</td></tr>
+            <tr><td>Rust Axum</td><td>{{n:303354}}</td><td>{{n:1.68}} ms</td><td>{{n:11}} MB</td></tr>
+            <tr class="is-slang"><td>plain slang</td><td>{{n:287197}}</td><td>{{n:1.41}} ms</td><td>{{n:8}} MB</td></tr>
+            <tr><td>Go Fiber</td><td>{{n:267550}}</td><td>{{n:3.60}} ms</td><td>{{n:19}} MB</td></tr>
+            <tr class="is-slang"><td>zokor-min</td><td>{{n:235525}}</td><td>{{n:1.85}} ms</td><td>{{n:13}} MB</td></tr>
+            <tr class="is-slang"><td>zokor</td><td>{{n:223698}}</td><td>{{n:1.79}} ms</td><td>{{n:13}} MB</td></tr>
+            <tr><td>Go net/http</td><td>{{n:197033}}</td><td>{{n:4.76}} ms</td><td>{{n:19}} MB</td></tr>
           </tbody>
         </table>
       </figure>
@@ -350,7 +350,6 @@ fn find_at(rawptr, str, int) -> [int]</code></pre>
                 <th scope="col">{{agents.th_loc}}</th>
                 <th scope="col">{{agents.th_out}}</th>
                 <th scope="col">{{agents.th_tokens}}</th>
-                <th scope="col">req/s</th>
                 <th scope="col">RSS</th>
               </tr>
             </thead>
@@ -361,7 +360,6 @@ fn find_at(rawptr, str, int) -> [int]</code></pre>
                 <td>{{n:705}}</td>
                 <td>{{n:7540}}</td>
                 <td>{{n:765111}}</td>
-                <td>{{n:46154}}</td>
                 <td>{{n:9.6}} MB</td>
               </tr>
               <tr>
@@ -370,7 +368,6 @@ fn find_at(rawptr, str, int) -> [int]</code></pre>
                 <td>{{n:1032}}</td>
                 <td>{{n:6315}}</td>
                 <td>{{n:213960}}</td>
-                <td>{{n:115350}}</td>
                 <td>{{n:3.5}} MB</td>
               </tr>
               <tr>
@@ -379,7 +376,6 @@ fn find_at(rawptr, str, int) -> [int]</code></pre>
                 <td>{{n:922}}</td>
                 <td>{{n:8258}}</td>
                 <td>{{n:343121}}</td>
-                <td>{{n:107777}}</td>
                 <td>{{n:14.8}} MB</td>
               </tr>
               <tr>
@@ -388,7 +384,6 @@ fn find_at(rawptr, str, int) -> [int]</code></pre>
                 <td>{{n:1705}}</td>
                 <td>{{n:11659}}</td>
                 <td>{{n:460506}}</td>
-                <td>{{n:5424}}</td>
                 <td>{{n:170.0}} MB</td>
               </tr>
             </tbody>
