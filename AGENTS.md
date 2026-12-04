@@ -14,7 +14,7 @@ and **Rust** (speed, memory). It aims to beat Go and to be in Rust's league.
 
 It is also meant to be **the cheapest language for an LLM agent to build
 with**: few tokens to learn (`docs/llms-small.txt`), few retries (errors that
-say the fix), and terse tool output. See `next-steps.md` §13.
+say the fix), and terse tool output.
 
 The bar for every change:
 
@@ -32,10 +32,9 @@ The bar for every change:
 
 1. Read `CONTRIBUTING.md` (build, tests, workflow, runtime rules) and the
    README's *How it works* and *Memory management* sections.
-2. Find your item in `next-steps.md` (the work queue, top to bottom). Runtime
-   bugs and past investigations are in `todo.md`; search it before
-   debugging anything in `runtime/`, since the answer is often already there.
-   GC design: `runtime/GENERATIONAL_GC_HANDOFF.md`.
+2. Check `missing-libraries.md` for open stdlib/package roadmap items, and
+   check `docs/internals/index.md` or git history before debugging anything
+   in `runtime/`.
 3. **Ask, don't assume**, when any of these is unclear: the scope, a language
    design choice (syntax, semantics, a new type or keyword), anything that
    changes a public API or the on-disk formats (`slang.project`,
@@ -54,7 +53,7 @@ The bar for every change:
 | `tests/<name>/` | one package per test: `main.sl` + `expected.txt`; `fail_<name>/` must fail to compile; `tests/run_tests.sh` also runs the stress sections |
 | `www/` → `docs/` | the docs site; `docs/` is generated **and tracked** |
 | `bench/`, `stress_test/` | benchmarks and stress programs, with their own READMEs |
-| `next-steps.md`, `todo.md` | the queue, and the investigations log |
+| `missing-libraries.md` | open stdlib and package roadmap |
 
 ## 4. Workflow (every task)
 
@@ -99,8 +98,8 @@ A task is done only when **all** of these hold:
       behaviour or an API changes, then `make docs` has been run and `docs/`
       committed. If `docs/` conflicts between branches, regenerate it; never
       merge it by hand.
-- [ ] `next-steps.md` / `todo.md` are updated: tick what landed, record what
-      you found and did not fix.
+- [ ] If the task closes an item in `missing-libraries.md`, tick it and add
+      the PR number.
 
 ## 6. Hard constraints
 
@@ -161,10 +160,10 @@ bugs here are rare, platform-specific, and look like unrelated corruption.
 
 - **Never edit `bench/http/main.sl` for an experiment.** The raw-best
   variant is `bench/http_opt/main.sl` (`./bench/run_http_opt.sh`). The
-  one allowed edit is a recorded re-baseline under `fix-gc.md` Phase 8:
-  old and new ruler measured on the same host in one session, both kept.
-- **No LLVM backend code without `fix-gc.md` 7.1's measurement.** The
-  case for one is precise stack maps, not faster code; it is built only
+  one allowed edit is a recorded re-baseline: old and new ruler measured on
+  the same host in one session, both kept.
+- **No LLVM backend code without a safepoint/rooting cost measurement first.**
+  The case for one is precise stack maps, not faster code; it is built only
   if that measurement shows the safepoint and rooting cost is worth a
   second backend.
 - **A server-performance claim needs p99 and RSS against Go**, not RPS alone.
@@ -196,7 +195,7 @@ skipped a step, say which and why.
 ## 8. Communicating
 
 - **Flag, don't silently fix.** A bug you find outside your task goes in the
-  PR notes and `next-steps.md` / `todo.md`, unless it blocks the task. A
+  the PR notes, unless it blocks the task. A
   memory-safety bug is raised immediately.
 - **Match the surrounding code:** naming, comment density, idiom. Comments
   explain *why*; the code says what. When you introduce a new pattern, say so
