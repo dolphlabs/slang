@@ -5889,9 +5889,10 @@ straight from the page cache.
 
 #### `httpc`
 
-An HTTP/1.1 **client** — the mirror of `http`, which serves. Speaks
-`http://` and `https://`, follows redirects, and decodes chunked
-responses.
+An HTTP/1.1 and HTTP/2 **client** — the mirror of `http`, which serves.
+Speaks `http://` and `https://` with automatic TLS ALPN HTTP/2 negotiation
+and connection pooling, streaming request/response bodies, redirects, and
+`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` (+ HTTPS `CONNECT`) proxy support.
 
 ```slang
 import "httpc";
@@ -5918,25 +5919,39 @@ let r2 = httpc.send(req, dl);
 | `httpc.head` | `(url: str, deadline: until) -> result[Response, str]` |
 | `httpc.post` | `(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.send` | `(req: Request, deadline: until) -> result[Response, str]` |
+| `httpc.open` | `(req: Request, deadline: until) -> result[StreamResponse, str]` |
 | `httpc.new_request` | `(method: str, url: str) -> Request` |
+| `httpc.set_body_stream` | `(req: Request, ch: chan[bytes], content_length: int)` |
 | `httpc.header` | `(r: Response, name: str) -> opt[str]` |
 | `httpc.parse_url` | `(url: str) -> result[Url, str]` |
 | `httpc.new_client` | `() -> Client` |
 | `httpc.client_get` / `client_head` | `(c: Client, url: str, deadline: until) -> result[Response, str]` |
 | `httpc.client_post` | `(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.client_send` | `(c: Client, req: Request, deadline: until) -> result[Response, str]` |
-| `httpc.idle_count` | `(c: Client) -> int` |
+| `httpc.client_open` | `(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]` |
+| `httpc.stream_read` | `(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]` |
+| `httpc.stream_read_all` | `(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]` |
+| `httpc.stream_close` | `(sr: StreamResponse)` |
+| `httpc.stream_header` | `(sr: StreamResponse, name: str) -> opt[str]` |
+| `httpc.idle_count` / `h2_count` | `(c: Client) -> int` |
+| `httpc.enable_http2` / `disable_http2` | `(c: Client)` |
+| `httpc.set_proxy` / `set_no_proxy` | `(c: Client, proxy_url: str)` / `(c: Client, no_proxy_list: str)` |
+| `httpc.disable_proxy` | `(c: Client)` |
 | `httpc.close_idle` | `(c: Client)` |
 | `httpc.enable_cookies` / `clear_cookies` | `(c: Client)` |
 | `httpc.set_cookie` | `(c: Client, url: str, set_cookie_line: str)` |
 | `httpc.cookies` | `(c: Client, url: str) -> [Cookie]` |
 | `httpc.parse_cookie_date` | `(s: str) -> int` (unix ns, or -1) |
 
-`Request` carries `method`, `url`, `headers`, `body`, `max_redirects`
+`Request` carries `method`, `url`, `headers`, `body`, `body_stream` (optional
+`chan[bytes]` set with `set_body_stream`), `content_length`, `max_redirects`
 (default 5, `0` disables following) and `ca_path` (`""` = the system
-trust store). `Response` carries `status`, `status_text`, `headers`,
-`body` and `url` — the last being the URL that actually answered, which
-after a redirect is not the one you asked for.
+trust store). `Response` carries `status`, `status_text`, `proto`
+(`"HTTP/1.1"` or `"HTTP/2"`), `headers`, `body` and `url` — the last being
+the URL that actually answered, which after a redirect is not the one you
+asked for. `StreamResponse` carries `status`, `status_text`, `proto`,
+`headers`, `url` and `set_cookies`, with `read`, `read_all`, `close` and
+`header` methods so large bodies and SSE streams never buffer in memory.
 
 The deadline covers the whole request, connecting included: a host that
 never answers the SYN fails at the deadline, over plain TCP and TLS
@@ -6095,8 +6110,7 @@ set a cookie for `Domain=co.uk`, and this jar will then send it to every
 copy goes stale. The bare-TLD rule stops `Domain=com`; it does not stop
 that case.
 
-**Not done, deliberately:** no HTTP/2 client, no multipart bodies, no
-proxy support, no public-suffix list.
+**Not done, deliberately:** no multipart bodies, no public-suffix list.
 
 #### `runtime`
 
@@ -8499,8 +8513,8 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [flags](packages/flags.md) -- source package, 23 public items
 - [fs](packages/fs.md) -- compiler-provided, 9 public items
 - [http](packages/http.md) -- source package, 61 public items
-- [http2](packages/http2.md) -- source package, 133 public items
-- [httpc](packages/httpc.md) -- source package, 35 public items
+- [http2](packages/http2.md) -- source package, 147 public items
+- [httpc](packages/httpc.md) -- source package, 61 public items
 - [idempotency](packages/idempotency.md) -- source package, 8 public items
 - [io](packages/io.md) -- compiler-provided, 12 public items
 - [json](packages/json.md) -- compiler-provided, 0 public items
@@ -11939,11 +11953,19 @@ Send our preface and SETTINGS, then wait for the server's. RFC 9113 §3.4: the s
 
 One request as a writer message: its HEADERS (END_STREAM when there is no body) and its body, which the writer frames under the peer's flow control windows. Stream ids are odd and must increase on a connection (RFC 9113 §5.1.1); this checks and records that.
 
+### `fn client_stream_open_msg(cn: Conn, stream: int, method: str, scheme: str, authority: str, path: str, headers: [Header], content_length: int) -> result[WMsg, str]`
+
+Streaming request opener: sends HEADERS without END_STREAM so chunks can follow incrementally via stream_data_msg.
+
 ### `fn client_read_response(cn: Conn, r: Reader, t: Transport, wch: chan[WMsg], stream: int, timeout_ns: int, max_body: int) -> result[Response, str]`
 
 Read frames until `stream`'s response is complete. For a connection carrying one stream at a time; use client_start/client_call for more. `timeout_ns` bounds the whole response, and `max_body` its DATA.
 
+### `gc struct Stream`
+
 ### `gc struct Client`
+
+### `fn client_is_closed(c: Client) -> bool`
 
 ### `fn client_start(t: Transport, lim: Limits) -> result[Client, str]`
 
@@ -11951,9 +11973,21 @@ Handshake on `t` and start the connection's writer and reader tasks. From here t
 
 ### `fn client_max_streams(c: Client) -> int`
 
+### `fn client_call_until(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, deadline: until, max_body: int) -> result[Response, str]`
+
 ### `fn client_call(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, timeout_ns: int, max_body: int) -> result[Response, str]`
 
 One request/response exchange on `c`, safe to call from many tasks at once. Waits for a free stream slot first. `timeout_ns` bounds the exchange from the moment its HEADERS are queued; `max_body` bounds the response DATA. Never retried: a transport error can arrive after the server acted, and only the caller knows whether that is safe to repeat.
+
+### `fn client_open_stream(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, body_stream: opt[chan[bytes]], content_length: int, deadline: until) -> result[Stream, str]`
+
+Open a streaming HTTP/2 call. Waits until response headers arrive (or `deadline`), then returns a Stream whose DATA frames flow incrementally with per-stream flow-control backpressure. When `body_stream` is `some(ch)`, chunks are streamed as outbound DATA frames until `ch` closes.
+
+### `fn stream_read(st: Stream, deadline: until) -> result[opt[bytes], str]`
+
+### `fn stream_close(st: Stream)`
+
+### `fn stream_trailers(st: Stream) -> [Header]`
 
 ### `fn client_close(c: Client)`
 
@@ -11971,11 +12005,23 @@ Stop taking calls, send GOAWAY and close the connection; calls in flight fail wi
 
 ### `let W_MAXFRAME = 4; // peer's SETTINGS_MAX_FRAME_SIZE is now `n``
 
+### `let W_STREAM_OPEN = 5; // open outbound streaming request (`head` without END_STREAM)`
+
+### `let W_STREAM_DATA = 6; // append outbound stream chunk (`body`; `n != 0` sets END_STREAM)`
+
+### `let W_STREAM_DROP = 7; // discard any unsent queued data for `stream``
+
 ### `gc struct WMsg`
 
 ### `fn raw_msg(b: bytes) -> WMsg`
 
 ### `fn grant_msg(stream: int, n: int) -> WMsg`
+
+### `fn stream_open_msg(stream: int, head: bytes) -> WMsg`
+
+### `fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg`
+
+### `fn stream_drop_msg(stream: int) -> WMsg`
 
 ### `fn response_msg(stream: int, status: str, extra: [Header], body: bytes) -> WMsg`
 
@@ -12291,9 +12337,10 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
 
 > Package httpc.
 
-An HTTP/1.1 **client** — the mirror of `http`, which serves. Speaks
-`http://` and `https://`, follows redirects, and decodes chunked
-responses.
+An HTTP/1.1 and HTTP/2 **client** — the mirror of `http`, which serves.
+Speaks `http://` and `https://` with automatic TLS ALPN HTTP/2 negotiation
+and connection pooling, streaming request/response bodies, redirects, and
+`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` (+ HTTPS `CONNECT`) proxy support.
 
 ```slang
 import "httpc";
@@ -12320,25 +12367,39 @@ let r2 = httpc.send(req, dl);
 | `httpc.head` | `(url: str, deadline: until) -> result[Response, str]` |
 | `httpc.post` | `(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.send` | `(req: Request, deadline: until) -> result[Response, str]` |
+| `httpc.open` | `(req: Request, deadline: until) -> result[StreamResponse, str]` |
 | `httpc.new_request` | `(method: str, url: str) -> Request` |
+| `httpc.set_body_stream` | `(req: Request, ch: chan[bytes], content_length: int)` |
 | `httpc.header` | `(r: Response, name: str) -> opt[str]` |
 | `httpc.parse_url` | `(url: str) -> result[Url, str]` |
 | `httpc.new_client` | `() -> Client` |
 | `httpc.client_get` / `client_head` | `(c: Client, url: str, deadline: until) -> result[Response, str]` |
 | `httpc.client_post` | `(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]` |
 | `httpc.client_send` | `(c: Client, req: Request, deadline: until) -> result[Response, str]` |
-| `httpc.idle_count` | `(c: Client) -> int` |
+| `httpc.client_open` | `(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]` |
+| `httpc.stream_read` | `(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]` |
+| `httpc.stream_read_all` | `(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]` |
+| `httpc.stream_close` | `(sr: StreamResponse)` |
+| `httpc.stream_header` | `(sr: StreamResponse, name: str) -> opt[str]` |
+| `httpc.idle_count` / `h2_count` | `(c: Client) -> int` |
+| `httpc.enable_http2` / `disable_http2` | `(c: Client)` |
+| `httpc.set_proxy` / `set_no_proxy` | `(c: Client, proxy_url: str)` / `(c: Client, no_proxy_list: str)` |
+| `httpc.disable_proxy` | `(c: Client)` |
 | `httpc.close_idle` | `(c: Client)` |
 | `httpc.enable_cookies` / `clear_cookies` | `(c: Client)` |
 | `httpc.set_cookie` | `(c: Client, url: str, set_cookie_line: str)` |
 | `httpc.cookies` | `(c: Client, url: str) -> [Cookie]` |
 | `httpc.parse_cookie_date` | `(s: str) -> int` (unix ns, or -1) |
 
-`Request` carries `method`, `url`, `headers`, `body`, `max_redirects`
+`Request` carries `method`, `url`, `headers`, `body`, `body_stream` (optional
+`chan[bytes]` set with `set_body_stream`), `content_length`, `max_redirects`
 (default 5, `0` disables following) and `ca_path` (`""` = the system
-trust store). `Response` carries `status`, `status_text`, `headers`,
-`body` and `url` — the last being the URL that actually answered, which
-after a redirect is not the one you asked for.
+trust store). `Response` carries `status`, `status_text`, `proto`
+(`"HTTP/1.1"` or `"HTTP/2"`), `headers`, `body` and `url` — the last being
+the URL that actually answered, which after a redirect is not the one you
+asked for. `StreamResponse` carries `status`, `status_text`, `proto`,
+`headers`, `url` and `set_cookies`, with `read`, `read_all`, `close` and
+`header` methods so large bodies and SSE streams never buffer in memory.
 
 The deadline covers the whole request, connecting included: a host that
 never answers the SYN fails at the deadline, over plain TCP and TLS
@@ -12497,8 +12558,7 @@ set a cookie for `Domain=co.uk`, and this jar will then send it to every
 copy goes stale. The bare-TLD rule stops `Domain=com`; it does not stop
 that case.
 
-**Not done, deliberately:** no HTTP/2 client, no multipart bodies, no
-proxy support, no public-suffix list.
+**Not done, deliberately:** no multipart bodies, no public-suffix list.
 
 ## API
 
@@ -12515,6 +12575,28 @@ proxy support, no public-suffix list.
 ### `gc struct Client`
 
 ### `fn new_client() -> Client`
+
+### `fn enable_http2(c: Client)`
+
+### `fn disable_http2(c: Client)`
+
+### `fn set_proxy(c: Client, proxy_url: str)`
+
+### `fn set_no_proxy(c: Client, no_proxy_list: str)`
+
+### `fn disable_proxy(c: Client)`
+
+### `fn h2_count(c: Client) -> int`
+
+### `gc struct StreamResponse`
+
+### `fn stream_header(sr: StreamResponse, name: str) -> opt[str]`
+
+### `fn stream_close(sr: StreamResponse)`
+
+### `fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]`
+
+### `fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]`
 
 ### `gc struct Cookie`
 
@@ -12536,11 +12618,15 @@ What the jar would send to `url` right now. For inspection and tests; a request 
 
 ### `fn new_request(method: str, url: str) -> Request`
 
+### `fn set_body_stream(req: Request, ch: chan[bytes], content_length: int)`
+
 ### `fn client_send(c: Client, req: Request, deadline: until) -> result[Response, str]`
 
 ### `fn client_get(c: Client, url: str, deadline: until) -> result[Response, str]`
 
 ### `fn client_head(c: Client, url: str, deadline: until) -> result[Response, str]`
+
+### `fn client_open(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]`
 
 ### `fn client_post(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]`
 
@@ -12552,6 +12638,8 @@ How many connections are idle in the pool right now. With dials and reuses, the 
 
 Close every idle connection now. A long-lived service does not need this -- idle_timeout reaps them -- but a program about to exit, or a test counting connections, does.
 
+### `fn open(req: Request, deadline: until) -> result[StreamResponse, str]`
+
 ### `fn send(req: Request, deadline: until) -> result[Response, str]`
 
 ### `fn get(url: str, deadline: until) -> result[Response, str]`
@@ -12560,7 +12648,11 @@ Close every idle connection now. A long-lived service does not need this -- idle
 
 ### `fn post(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]`
 
+### `fn set_body_stream(self: Request, ch: chan[bytes], content_length: int)`
+
 ### `fn send(self: Client, req: Request, deadline: until) -> result[Response, str]`
+
+### `fn open(self: Client, req: Request, deadline: until) -> result[StreamResponse, str]`
 
 ### `fn get(self: Client, url: str, deadline: until) -> result[Response, str]`
 
@@ -12569,6 +12661,18 @@ Close every idle connection now. A long-lived service does not need this -- idle
 ### `fn post(self: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]`
 
 ### `fn idle_count(self: Client) -> int`
+
+### `fn h2_count(self: Client) -> int`
+
+### `fn enable_http2(self: Client)`
+
+### `fn disable_http2(self: Client)`
+
+### `fn set_proxy(self: Client, proxy_url: str)`
+
+### `fn set_no_proxy(self: Client, no_proxy_list: str)`
+
+### `fn disable_proxy(self: Client)`
 
 ### `fn close_idle(self: Client)`
 
@@ -12581,6 +12685,14 @@ Close every idle connection now. A long-lived service does not need this -- idle
 ### `fn cookies(self: Client, url: str) -> [Cookie]`
 
 ### `fn header(self: Response, name: str) -> opt[str]`
+
+### `fn read(self: StreamResponse, deadline: until) -> result[opt[bytes], str]`
+
+### `fn read_all(self: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]`
+
+### `fn close(self: StreamResponse)`
+
+### `fn header(self: StreamResponse, name: str) -> opt[str]`
 
 ---
 

@@ -4082,7 +4082,15 @@
           "sig": "fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes) -> result[WMsg, str]",
           "doc": "One request as a writer message: its HEADERS (END_STREAM when there is no body) and its body, which the writer frames under the peer's flow control windows. Stream ids are odd and must increase on a connection (RFC 9113 \u00a75.1.1); this checks and records that.",
           "file": "stdlib/http2/client.sl",
-          "line": 112
+          "line": 160
+        },
+        {
+          "name": "client_stream_open_msg",
+          "decl": "fn",
+          "sig": "fn client_stream_open_msg(cn: Conn, stream: int, method: str, scheme: str, authority: str, path: str, headers: [Header], content_length: int) -> result[WMsg, str]",
+          "doc": "Streaming request opener: sends HEADERS without END_STREAM so chunks can follow incrementally via stream_data_msg.",
+          "file": "stdlib/http2/client.sl",
+          "line": 184
         },
         {
           "name": "client_read_response",
@@ -4090,7 +4098,15 @@
           "sig": "fn client_read_response(cn: Conn, r: Reader, t: Transport, wch: chan[WMsg], stream: int, timeout_ns: int, max_body: int) -> result[Response, str]",
           "doc": "Read frames until `stream`'s response is complete. For a connection carrying one stream at a time; use client_start/client_call for more. `timeout_ns` bounds the whole response, and `max_body` its DATA.",
           "file": "stdlib/http2/client.sl",
-          "line": 374
+          "line": 444
+        },
+        {
+          "name": "Stream",
+          "decl": "struct",
+          "sig": "gc struct Stream",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 509
         },
         {
           "name": "Client",
@@ -4098,7 +4114,15 @@
           "sig": "gc struct Client",
           "doc": "",
           "file": "stdlib/http2/client.sl",
-          "line": 445
+          "line": 573
+        },
+        {
+          "name": "client_is_closed",
+          "decl": "fn",
+          "sig": "fn client_is_closed(c: Client) -> bool",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 605
         },
         {
           "name": "client_start",
@@ -4106,7 +4130,7 @@
           "sig": "fn client_start(t: Transport, lim: Limits) -> result[Client, str]",
           "doc": "Handshake on `t` and start the connection's writer and reader tasks. From here the Client owns `t`: its reader closes it, once, after both tasks have stopped (client_close waits for that). If the handshake fails, the writer has stopped before this returns and the caller still owns `t`.",
           "file": "stdlib/http2/client.sl",
-          "line": 484
+          "line": 630
         },
         {
           "name": "client_max_streams",
@@ -4114,7 +4138,15 @@
           "sig": "fn client_max_streams(c: Client) -> int",
           "doc": "",
           "file": "stdlib/http2/client.sl",
-          "line": 522
+          "line": 668
+        },
+        {
+          "name": "client_call_until",
+          "decl": "fn",
+          "sig": "fn client_call_until(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, deadline: until, max_body: int) -> result[Response, str]",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 672
         },
         {
           "name": "client_call",
@@ -4122,7 +4154,39 @@
           "sig": "fn client_call(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, timeout_ns: int, max_body: int) -> result[Response, str]",
           "doc": "One request/response exchange on `c`, safe to call from many tasks at once. Waits for a free stream slot first. `timeout_ns` bounds the exchange from the moment its HEADERS are queued; `max_body` bounds the response DATA. Never retried: a transport error can arrive after the server acted, and only the caller knows whether that is safe to repeat.",
           "file": "stdlib/http2/client.sl",
-          "line": 531
+          "line": 727
+        },
+        {
+          "name": "client_open_stream",
+          "decl": "fn",
+          "sig": "fn client_open_stream(c: Client, method: str, scheme: str, authority: str, path: str, headers: [Header], body: bytes, body_stream: opt[chan[bytes]], content_length: int, deadline: until) -> result[Stream, str]",
+          "doc": "Open a streaming HTTP/2 call. Waits until response headers arrive (or `deadline`), then returns a Stream whose DATA frames flow incrementally with per-stream flow-control backpressure. When `body_stream` is `some(ch)`, chunks are streamed as outbound DATA frames until `ch` closes.",
+          "file": "stdlib/http2/client.sl",
+          "line": 756
+        },
+        {
+          "name": "stream_read",
+          "decl": "fn",
+          "sig": "fn stream_read(st: Stream, deadline: until) -> result[opt[bytes], str]",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 815
+        },
+        {
+          "name": "stream_close",
+          "decl": "fn",
+          "sig": "fn stream_close(st: Stream)",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 868
+        },
+        {
+          "name": "stream_trailers",
+          "decl": "fn",
+          "sig": "fn stream_trailers(st: Stream) -> [Header]",
+          "doc": "",
+          "file": "stdlib/http2/client.sl",
+          "line": 897
         },
         {
           "name": "client_close",
@@ -4130,7 +4194,7 @@
           "sig": "fn client_close(c: Client)",
           "doc": "Stop taking calls, send GOAWAY and close the connection; calls in flight fail with \"closed by the client\". Returns once the connection is fully closed -- its reader and writer stopped and the transport closed -- so the fd number is free for reuse only then. Closing the fd while the reader was still parked on it let a new connection reuse the number under a waiter that was not its own, and that connection's reads stopped waking. Safe to call more than once, and after the connection failed on its own.",
           "file": "stdlib/http2/client.sl",
-          "line": 582
+          "line": 911
         },
         {
           "name": "W_RAW",
@@ -4173,12 +4237,36 @@
           "line": 69
         },
         {
+          "name": "W_STREAM_OPEN",
+          "decl": "let",
+          "sig": "let W_STREAM_OPEN = 5; // open outbound streaming request (`head` without END_STREAM)",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 70
+        },
+        {
+          "name": "W_STREAM_DATA",
+          "decl": "let",
+          "sig": "let W_STREAM_DATA = 6; // append outbound stream chunk (`body`; `n != 0` sets END_STREAM)",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 71
+        },
+        {
+          "name": "W_STREAM_DROP",
+          "decl": "let",
+          "sig": "let W_STREAM_DROP = 7; // discard any unsent queued data for `stream`",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 72
+        },
+        {
           "name": "WMsg",
           "decl": "struct",
           "sig": "gc struct WMsg",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 71
+          "line": 74
         },
         {
           "name": "raw_msg",
@@ -4186,7 +4274,7 @@
           "sig": "fn raw_msg(b: bytes) -> WMsg",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 82
+          "line": 85
         },
         {
           "name": "grant_msg",
@@ -4194,7 +4282,31 @@
           "sig": "fn grant_msg(stream: int, n: int) -> WMsg",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 86
+          "line": 89
+        },
+        {
+          "name": "stream_open_msg",
+          "decl": "fn",
+          "sig": "fn stream_open_msg(stream: int, head: bytes) -> WMsg",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 97
+        },
+        {
+          "name": "stream_data_msg",
+          "decl": "fn",
+          "sig": "fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 101
+        },
+        {
+          "name": "stream_drop_msg",
+          "decl": "fn",
+          "sig": "fn stream_drop_msg(stream: int) -> WMsg",
+          "doc": "",
+          "file": "stdlib/http2/conn.sl",
+          "line": 109
         },
         {
           "name": "response_msg",
@@ -4202,7 +4314,7 @@
           "sig": "fn response_msg(stream: int, status: str, extra: [Header], body: bytes) -> WMsg",
           "doc": "Build a response. The body is handed over UNFRAMED: the writer owns the peer's window and its max frame size, so it -- not the handler -- decides how the body is cut into DATA frames and when each may go.  Like HTTP/1.1's writer: a date unless the handler set one (RFC 9110 6.6.1), and for 1xx, 204 and 304 -- which have no content -- neither content-length nor body.",
           "file": "stdlib/http2/conn.sl",
-          "line": 101
+          "line": 120
         },
         {
           "name": "response_trailers_msg",
@@ -4210,7 +4322,7 @@
           "sig": "fn response_trailers_msg(stream: int, status: str, extra: [Header], body: bytes, trailers: [Header]) -> result[WMsg, str]",
           "doc": "A response that ends in trailers, as gRPC's do (its status travels in them). The body goes out as DATA without END_STREAM and the trailers follow as a final HEADERS frame that carries it. No content-length: with trailers the message is delimited by END_STREAM, and gRPC peers do not expect one. Trailers may not carry pseudo-headers (RFC 9113 \u00a78.1), and each block must fit one frame at the smallest maximum a peer may advertise, since this layer does not split header blocks.",
           "file": "stdlib/http2/conn.sl",
-          "line": 143
+          "line": 162
         },
         {
           "name": "Limits",
@@ -4218,7 +4330,7 @@
           "sig": "gc struct Limits",
           "doc": "---- deadlines -------------------------------------------------------  Four separate budgets, in nanoseconds, because they defend against four different peers and want wildly different numbers.  `idle` is the generous one on purpose: an HTTP/2 connection sitting open with no streams is completely normal -- that is the whole point of connection reuse -- so timing it out aggressively breaks correct clients. `request` is the strict one: once a client has started a request it must finish it, and dribbling DATA forever is exactly the slowloris shape.",
           "file": "stdlib/http2/conn.sl",
-          "line": 192
+          "line": 211
         },
         {
           "name": "default_limits",
@@ -4226,7 +4338,7 @@
           "sig": "fn default_limits() -> Limits",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 204
+          "line": 223
         },
         {
           "name": "is_timeout",
@@ -4234,7 +4346,7 @@
           "sig": "fn is_timeout(e: str) -> bool",
           "doc": "The reserved error string net.recv_until / net.send_until return when a deadline passes. Exposed as a predicate so callers can react to a slow peer (GOAWAY with ENHANCE_YOUR_CALM) differently from a broken one, without hardcoding the text.",
           "file": "stdlib/http2/conn.sl",
-          "line": 221
+          "line": 240
         },
         {
           "name": "DEFAULT_MAX_FRAME",
@@ -4242,7 +4354,7 @@
           "sig": "let DEFAULT_MAX_FRAME = 16384;",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 225
+          "line": 244
         },
         {
           "name": "DEFAULT_WINDOW",
@@ -4250,7 +4362,7 @@
           "sig": "let DEFAULT_WINDOW = 65535;",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 226
+          "line": 245
         },
         {
           "name": "MAX_HEADER_FIELDS",
@@ -4258,7 +4370,7 @@
           "sig": "let MAX_HEADER_FIELDS = 128;",
           "doc": "Our own limits, advertised in SETTINGS and enforced on receipt.",
           "file": "stdlib/http2/conn.sl",
-          "line": 228
+          "line": 247
         },
         {
           "name": "MAX_BODY",
@@ -4266,7 +4378,7 @@
           "sig": "let MAX_BODY = 1048576;",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 229
+          "line": 248
         },
         {
           "name": "RESET_BURST",
@@ -4274,7 +4386,7 @@
           "sig": "let RESET_BURST = 100;",
           "doc": "---- Rapid Reset (CVE-2023-44487) ------------------------------------  A peer opens a stream and immediately RST_STREAMs it. From its side the stream is closed the instant it opens, so a concurrency limit never sees it -- while the server has already done the HPACK decode and, in most designs, started the work. Repeat and the server is driven at whatever rate the attacker can write frames.  Cancelling a request IS legitimate: a browser navigating away resets its in-flight streams, and a client that gives up on a slow endpoint should. So a flat \"no resets\" rule would break correct clients. What is not legitimate is resetting nearly everything you open, forever.  Hence a burst plus a ratio: RESET_BURST cancellations are free, and after that a peer whose resets outnumber half of what it opened is ending the connection. A browser that abandons a page load trips neither; a Rapid Reset flood resets every stream it opens, so it trips both the moment the burst is spent.",
           "file": "stdlib/http2/conn.sl",
-          "line": 249
+          "line": 268
         },
         {
           "name": "Conn",
@@ -4282,7 +4394,7 @@
           "sig": "gc struct Conn",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 251
+          "line": 270
         },
         {
           "name": "Req",
@@ -4290,7 +4402,7 @@
           "sig": "gc struct Req",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 269
+          "line": 288
         },
         {
           "name": "conn_new",
@@ -4298,7 +4410,7 @@
           "sig": "fn conn_new() -> Conn",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 279
+          "line": 298
         },
         {
           "name": "our_settings",
@@ -4306,7 +4418,7 @@
           "sig": "fn our_settings() -> bytes",
           "doc": "Our SETTINGS: a modest frame size, and push disabled because server push is deprecated and no current client wants it.",
           "file": "stdlib/http2/conn.sl",
-          "line": 295
+          "line": 314
         },
         {
           "name": "gate",
@@ -4314,7 +4426,7 @@
           "sig": "fn gate(n: int) -> chan[bool]",
           "doc": "---- the stream gate -------------------------------------------------  The connection layer cannot cap concurrency on its own: it does not spawn the handlers, the CALLER does. (slang has function values now, so handing it a callback would compile -- but that only moves the same question inside, and the answer would still be this.) So the bound lives in a token channel the caller holds, and this is the mechanism plus the vocabulary for it.  A gate is a chan[bool] holding `n` tokens. gate_enter takes one and blocks when none are left; gate_leave puts one back. That blocking IS the backpressure -- the reader stops pulling frames while every slot is busy, which is the correct answer to \"more work than I can do\", and far better than the alternative measured before this existed: 3002 concurrent handler tasks from a peer we had told our limit was 100.  It also solves shutdown. Closing the writer channel while handlers are still in flight panics them with \"send on closed channel\", and nothing else could tell whether any were left. gate_drain waits for every token to come home, so the close is safe by construction.  The one rule: gate_leave must run on EVERY path out of a handler, including error returns. A lost token permanently shrinks the connection's capacity, and losing all of them wedges that connection (only that one -- the failure is bounded and visible, not a crash).",
           "file": "stdlib/http2/conn.sl",
-          "line": 328
+          "line": 347
         },
         {
           "name": "gate_enter",
@@ -4322,7 +4434,7 @@
           "sig": "fn gate_enter(g: chan[bool])",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 342
+          "line": 361
         },
         {
           "name": "gate_leave",
@@ -4330,7 +4442,7 @@
           "sig": "fn gate_leave(g: chan[bool])",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 349
+          "line": 368
         },
         {
           "name": "gate_drain",
@@ -4338,7 +4450,7 @@
           "sig": "fn gate_drain(g: chan[bool], n: int)",
           "doc": "Wait until every handler has finished, by collecting all `n` tokens. Call before chan_close on the writer channel.",
           "file": "stdlib/http2/conn.sl",
-          "line": 355
+          "line": 374
         },
         {
           "name": "Transport",
@@ -4346,7 +4458,7 @@
           "sig": "gc struct Transport",
           "doc": "---- transport -------------------------------------------------------  h2 runs over cleartext TCP (h2c, prior knowledge) or over TLS, and the two are reached through different runtime calls: net.recv_until on an fd, net.tls_recv_until on an SSL handle. Everything above this point is identical either way, so the difference is confined to one struct and two functions rather than duplicated through the whole layer.  This matters beyond tidiness: browsers speak HTTP/2 ONLY over TLS with ALPN, so a connection layer that can only do fds cannot serve a browser at all, however conformant the rest of it is.",
           "file": "stdlib/http2/conn.sl",
-          "line": 377
+          "line": 396
         },
         {
           "name": "transport_fd",
@@ -4354,7 +4466,7 @@
           "sig": "fn transport_fd(fd: i32) -> Transport",
           "doc": "h2c: cleartext, prior knowledge. curl --http2-prior-knowledge, and Go's http2.Transport with AllowHTTP.",
           "file": "stdlib/http2/conn.sl",
-          "line": 384
+          "line": 403
         },
         {
           "name": "transport_tls",
@@ -4362,7 +4474,7 @@
           "sig": "fn transport_tls(ssl: rawptr) -> Transport",
           "doc": "h2 over TLS. The handle comes from net.tls_accept, and the caller is responsible for having negotiated \"h2\" via ALPN first -- see alpn_is_h2 below.",
           "file": "stdlib/http2/conn.sl",
-          "line": 391
+          "line": 410
         },
         {
           "name": "tr_close",
@@ -4370,7 +4482,7 @@
           "sig": "fn tr_close(t: Transport)",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 409
+          "line": 428
         },
         {
           "name": "alpn_is_h2",
@@ -4378,7 +4490,7 @@
           "sig": "fn alpn_is_h2(proto: str) -> bool",
           "doc": "RFC 7301 \u00a73.1: the peer either selected \"h2\" or it did not. A server that advertised h2 and http/1.1 must look, because a browser offered both and may well have picked http/1.1 -- feeding an HTTP/1.1 client into this layer produces \"bad connection preface\", which is true but unhelpful.",
           "file": "stdlib/http2/conn.sl",
-          "line": 422
+          "line": 441
         },
         {
           "name": "Reader",
@@ -4386,7 +4498,7 @@
           "sig": "gc struct Reader",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 431
+          "line": 450
         },
         {
           "name": "reader_new",
@@ -4394,7 +4506,7 @@
           "sig": "fn reader_new() -> Reader",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 435
+          "line": 454
         },
         {
           "name": "read_frame",
@@ -4402,7 +4514,7 @@
           "sig": "fn read_frame(r: Reader, t: Transport, max_frame: int, u: until) -> result[Frame, str]",
           "doc": "Pull bytes until at least one complete frame is buffered, then return it and keep the remainder. Note the `&mut *c` at every site below that forwards this borrow: passing `c` directly MOVES it, so the second call would fail with \"use of moved value\". Reborrowing keeps the caller's borrow usable.  `u` bounds the WHOLE call, not each recv: a peer that sends one octet every second must still finish the frame inside the budget, which is what makes this a slowloris defence rather than a keepalive check. Pass until_never() only where blocking forever is genuinely intended.",
           "file": "stdlib/http2/conn.sl",
-          "line": 449
+          "line": 468
         },
         {
           "name": "accept_preface",
@@ -4410,7 +4522,7 @@
           "sig": "fn accept_preface(r: Reader, t: Transport, wch: chan[WMsg], u: until) -> result[bool, str]",
           "doc": "Verify the 24-byte client connection preface and send ours.",
           "file": "stdlib/http2/conn.sl",
-          "line": 486
+          "line": 505
         },
         {
           "name": "read_request",
@@ -4418,7 +4530,7 @@
           "sig": "fn read_request(cn: Conn, r: Reader, t: Transport, wch: chan[WMsg], lim: Limits) -> result[Req, str]",
           "doc": "Read frames until one complete request has arrived.  Two clocks, switched at the first HEADERS. Before it the connection is idle and gets the generous `idle` budget, refreshed by each control frame that arrives -- a client PINGing a kept-alive connection is behaving correctly and must not be disconnected. After it the strict `request` budget applies to the request as a WHOLE and is never refreshed, so no amount of dribbled DATA or CONTINUATION can extend it.",
           "file": "stdlib/http2/conn.sl",
-          "line": 664
+          "line": 694
         },
         {
           "name": "writer_task",
@@ -4426,7 +4538,7 @@
           "sig": "fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int)",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 1022
+          "line": 1062
         },
         {
           "name": "respond",
@@ -4434,7 +4546,7 @@
           "sig": "fn respond(cn: Conn, wch: chan[WMsg], stream: int, status: str, extra: [Header], body: bytes)",
           "doc": "Enqueue a response for `stream`. Every write on the connection goes through the writer task, so there is deliberately no direct-write variant: one would be able to interleave with a handler mid-frame.",
           "file": "stdlib/http2/conn.sl",
-          "line": 1132
+          "line": 1217
         },
         {
           "name": "send_reset",
@@ -4442,7 +4554,7 @@
           "sig": "fn send_reset(wch: chan[WMsg], stream: int, code: int)",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 1137
+          "line": 1222
         },
         {
           "name": "send_goaway",
@@ -4450,7 +4562,7 @@
           "sig": "fn send_goaway(wch: chan[WMsg], last_stream: int, code: int, msg: str)",
           "doc": "",
           "file": "stdlib/http2/conn.sl",
-          "line": 1141
+          "line": 1226
         },
         {
           "name": "FRAME_HEADER_LEN",
@@ -5128,7 +5240,7 @@
           "sig": "gc struct Url",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 43
+          "line": 46
         },
         {
           "name": "Request",
@@ -5136,7 +5248,7 @@
           "sig": "gc struct Request",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 50
+          "line": 53
         },
         {
           "name": "Response",
@@ -5144,7 +5256,7 @@
           "sig": "gc struct Response",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 67
+          "line": 75
         },
         {
           "name": "parse_url",
@@ -5152,7 +5264,7 @@
           "sig": "fn parse_url(u: str) -> result[Url, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 104
+          "line": 164
         },
         {
           "name": "header",
@@ -5160,7 +5272,7 @@
           "sig": "fn header(r: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 418
+          "line": 836
         },
         {
           "name": "Client",
@@ -5168,7 +5280,7 @@
           "sig": "gc struct Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 786
+          "line": 1263
         },
         {
           "name": "new_client",
@@ -5176,7 +5288,95 @@
           "sig": "fn new_client() -> Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 806
+          "line": 1289
+        },
+        {
+          "name": "enable_http2",
+          "decl": "fn",
+          "sig": "fn enable_http2(c: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1301
+        },
+        {
+          "name": "disable_http2",
+          "decl": "fn",
+          "sig": "fn disable_http2(c: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1307
+        },
+        {
+          "name": "set_proxy",
+          "decl": "fn",
+          "sig": "fn set_proxy(c: Client, proxy_url: str)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1313
+        },
+        {
+          "name": "set_no_proxy",
+          "decl": "fn",
+          "sig": "fn set_no_proxy(c: Client, no_proxy_list: str)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1326
+        },
+        {
+          "name": "disable_proxy",
+          "decl": "fn",
+          "sig": "fn disable_proxy(c: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1332
+        },
+        {
+          "name": "h2_count",
+          "decl": "fn",
+          "sig": "fn h2_count(c: Client) -> int",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1339
+        },
+        {
+          "name": "StreamResponse",
+          "decl": "struct",
+          "sig": "gc struct StreamResponse",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1608
+        },
+        {
+          "name": "stream_header",
+          "decl": "fn",
+          "sig": "fn stream_header(sr: StreamResponse, name: str) -> opt[str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1653
+        },
+        {
+          "name": "stream_close",
+          "decl": "fn",
+          "sig": "fn stream_close(sr: StreamResponse)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1661
+        },
+        {
+          "name": "stream_read",
+          "decl": "fn",
+          "sig": "fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1680
+        },
+        {
+          "name": "stream_read_all",
+          "decl": "fn",
+          "sig": "fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 1860
         },
         {
           "name": "Cookie",
@@ -5184,7 +5384,7 @@
           "sig": "gc struct Cookie",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 993
+          "line": 2263
         },
         {
           "name": "enable_cookies",
@@ -5192,7 +5392,7 @@
           "sig": "fn enable_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1012
+          "line": 2282
         },
         {
           "name": "clear_cookies",
@@ -5200,7 +5400,7 @@
           "sig": "fn clear_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1018
+          "line": 2288
         },
         {
           "name": "parse_cookie_date",
@@ -5208,7 +5408,7 @@
           "sig": "fn parse_cookie_date(s: str) -> int",
           "doc": "Unix nanoseconds, or -1 when the string is not a cookie date.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1224
+          "line": 2494
         },
         {
           "name": "set_cookie",
@@ -5216,7 +5416,7 @@
           "sig": "fn set_cookie(c: Client, url: str, line: str)",
           "doc": "Record a Set-Cookie line as if `url` had sent it, under exactly the rules a real response gets -- the same function does both. For a program restoring a session it saved, or seeding a jar for a test. Has no effect unless enable_cookies was called, the same as a response would not.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1512
+          "line": 2782
         },
         {
           "name": "cookies",
@@ -5224,7 +5424,7 @@
           "sig": "fn cookies(c: Client, url: str) -> [Cookie]",
           "doc": "What the jar would send to `url` right now. For inspection and tests; a request does this itself.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1587
+          "line": 2857
         },
         {
           "name": "new_request",
@@ -5232,7 +5432,15 @@
           "sig": "fn new_request(method: str, url: str) -> Request",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1612
+          "line": 2882
+        },
+        {
+          "name": "set_body_stream",
+          "decl": "fn",
+          "sig": "fn set_body_stream(req: Request, ch: chan[bytes], content_length: int)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 2889
         },
         {
           "name": "client_send",
@@ -5240,7 +5448,7 @@
           "sig": "fn client_send(c: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1726
+          "line": 3087
         },
         {
           "name": "client_get",
@@ -5248,7 +5456,7 @@
           "sig": "fn client_get(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1731
+          "line": 3092
         },
         {
           "name": "client_head",
@@ -5256,7 +5464,15 @@
           "sig": "fn client_head(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1736
+          "line": 3097
+        },
+        {
+          "name": "client_open",
+          "decl": "fn",
+          "sig": "fn client_open(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3102
         },
         {
           "name": "client_post",
@@ -5264,7 +5480,7 @@
           "sig": "fn client_post(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1741
+          "line": 3107
         },
         {
           "name": "idle_count",
@@ -5272,7 +5488,7 @@
           "sig": "fn idle_count(c: Client) -> int",
           "doc": "How many connections are idle in the pool right now. With dials and reuses, the third number that makes the pool's behaviour checkable rather than asserted -- and the only one that shows a reuse DECISION before the server's own close can mask it.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1753
+          "line": 3119
         },
         {
           "name": "close_idle",
@@ -5280,7 +5496,15 @@
           "sig": "fn close_idle(c: Client)",
           "doc": "Close every idle connection now. A long-lived service does not need this -- idle_timeout reaps them -- but a program about to exit, or a test counting connections, does.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1763
+          "line": 3129
+        },
+        {
+          "name": "open",
+          "decl": "fn",
+          "sig": "fn open(req: Request, deadline: until) -> result[StreamResponse, str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3157
         },
         {
           "name": "send",
@@ -5288,7 +5512,7 @@
           "sig": "fn send(req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1784
+          "line": 3161
         },
         {
           "name": "get",
@@ -5296,7 +5520,7 @@
           "sig": "fn get(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1788
+          "line": 3165
         },
         {
           "name": "head",
@@ -5304,7 +5528,7 @@
           "sig": "fn head(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1792
+          "line": 3169
         },
         {
           "name": "post",
@@ -5312,7 +5536,15 @@
           "sig": "fn post(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1796
+          "line": 3173
+        },
+        {
+          "name": "Request.set_body_stream",
+          "decl": "fn",
+          "sig": "fn set_body_stream(self: Request, ch: chan[bytes], content_length: int)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3190
         },
         {
           "name": "Client.send",
@@ -5320,7 +5552,15 @@
           "sig": "fn send(self: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1813
+          "line": 3196
+        },
+        {
+          "name": "Client.open",
+          "decl": "fn",
+          "sig": "fn open(self: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3201
         },
         {
           "name": "Client.get",
@@ -5328,7 +5568,7 @@
           "sig": "fn get(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1818
+          "line": 3206
         },
         {
           "name": "Client.head",
@@ -5336,7 +5576,7 @@
           "sig": "fn head(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1823
+          "line": 3211
         },
         {
           "name": "Client.post",
@@ -5344,7 +5584,7 @@
           "sig": "fn post(self: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1828
+          "line": 3216
         },
         {
           "name": "Client.idle_count",
@@ -5352,7 +5592,55 @@
           "sig": "fn idle_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1833
+          "line": 3221
+        },
+        {
+          "name": "Client.h2_count",
+          "decl": "fn",
+          "sig": "fn h2_count(self: Client) -> int",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3225
+        },
+        {
+          "name": "Client.enable_http2",
+          "decl": "fn",
+          "sig": "fn enable_http2(self: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3229
+        },
+        {
+          "name": "Client.disable_http2",
+          "decl": "fn",
+          "sig": "fn disable_http2(self: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3233
+        },
+        {
+          "name": "Client.set_proxy",
+          "decl": "fn",
+          "sig": "fn set_proxy(self: Client, proxy_url: str)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3237
+        },
+        {
+          "name": "Client.set_no_proxy",
+          "decl": "fn",
+          "sig": "fn set_no_proxy(self: Client, no_proxy_list: str)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3241
+        },
+        {
+          "name": "Client.disable_proxy",
+          "decl": "fn",
+          "sig": "fn disable_proxy(self: Client)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3245
         },
         {
           "name": "Client.close_idle",
@@ -5360,7 +5648,7 @@
           "sig": "fn close_idle(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1837
+          "line": 3249
         },
         {
           "name": "Client.enable_cookies",
@@ -5368,7 +5656,7 @@
           "sig": "fn enable_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1841
+          "line": 3253
         },
         {
           "name": "Client.clear_cookies",
@@ -5376,7 +5664,7 @@
           "sig": "fn clear_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1845
+          "line": 3257
         },
         {
           "name": "Client.set_cookie",
@@ -5384,7 +5672,7 @@
           "sig": "fn set_cookie(self: Client, url: str, line: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1849
+          "line": 3261
         },
         {
           "name": "Client.cookies",
@@ -5392,7 +5680,7 @@
           "sig": "fn cookies(self: Client, url: str) -> [Cookie]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1853
+          "line": 3265
         },
         {
           "name": "Response.header",
@@ -5400,7 +5688,39 @@
           "sig": "fn header(self: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1859
+          "line": 3271
+        },
+        {
+          "name": "StreamResponse.read",
+          "decl": "fn",
+          "sig": "fn read(self: StreamResponse, deadline: until) -> result[opt[bytes], str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3277
+        },
+        {
+          "name": "StreamResponse.read_all",
+          "decl": "fn",
+          "sig": "fn read_all(self: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3282
+        },
+        {
+          "name": "StreamResponse.close",
+          "decl": "fn",
+          "sig": "fn close(self: StreamResponse)",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3287
+        },
+        {
+          "name": "StreamResponse.header",
+          "decl": "fn",
+          "sig": "fn header(self: StreamResponse, name: str) -> opt[str]",
+          "doc": "",
+          "file": "stdlib/httpc/httpc.sl",
+          "line": 3291
         }
       ]
     },

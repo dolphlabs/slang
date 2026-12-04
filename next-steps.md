@@ -7,8 +7,8 @@ Follow `AGENTS.md` on every item: one branch off an up-to-date `dev` per item, n
 
 Work top to bottom:
 
-- [ ] **1. `httpc` streaming bodies, ALPN HTTP/2 pooling, and proxy support** (`stdlib/httpc/httpc.sl`, `stdlib/http2/`, `docs/packages/httpc.md`):
-  Add a streaming request/response body API so large payloads and SSE streams do not buffer entire bodies in memory via `read_body`; negotiate `h2` vs `http/1.1` automatically over TLS ALPN with multiplexed `http2` connection reuse; add `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` and HTTP `CONNECT` tunneling; add tests and run `make docs`.
+- [x] **1. `httpc` streaming bodies, ALPN HTTP/2 pooling, and proxy support** (`stdlib/httpc/httpc.sl`, `stdlib/http2/`, `docs/packages/httpc.md`, landed on `feat/httpc-stream-h2-proxy`):
+  Added streaming request/response bodies (`open`, `client_open`, `StreamResponse`, `set_body_stream`), automatic TLS ALPN `h2` vs `http/1.1` negotiation with multiplexed `http2` connection pooling, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` and HTTPS `CONNECT` tunneling, tests, and `make docs`.
 
 - [ ] **2. Non-blocking `stdlib/dns` + Happy Eyeballs (RFC 8305) inside `net.dial` and `tls_dial`** (`runtime/sl_net.c`, `runtime/sl_tls.c`, `stdlib/dns/`, `stdlib/httpc/`):
   Replace blocking `getaddrinfo()` resolver-thread calls on standard dials with deadline-cancellable `stdlib/dns` resolution (TTL + negative cache, UDP/TCP fallback, RFC 8305 Happy Eyeballs IPv4/IPv6 racing), keeping a clean fallback for `/etc/hosts` and OS nsswitch edge cases. Measure dial timeout cancellation and dual-stack tail latency before/after.

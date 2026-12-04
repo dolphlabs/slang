@@ -2,6 +2,9 @@ import "net";
 import "time";
 import "strings";
 import "compress";
+import "http2";
+import "proc";
+import "encoding";
 
 // HTTP/1.1 client.
 //
@@ -24,8 +27,8 @@ import "compress";
 // redirects, decompression and every security rule below cannot drift
 // between the two.
 //
-// WHAT THIS DOES NOT DO, deliberately: no HTTP/2, no multipart bodies,
-// no proxy support, no public-suffix list for cookies (see there).
+// WHAT THIS DOES NOT DO, deliberately: no multipart bodies, no
+// public-suffix list for cookies (see there).
 
 // ---- limits ----------------------------------------------------------
 //
@@ -62,11 +65,17 @@ pub gc struct Request {
     // private CA the system store has never heard of. Verification is
     // NOT optional either way -- there is no field that turns it off.
     ca_path: str,
+    // Optional streaming request body. When set, chunked transfer encoding is
+    // used on HTTP/1.1 if `content_length < 0`, or fixed Content-Length if
+    // `content_length >= 0`.
+    body_stream: opt[chan[bytes]],
+    content_length: int,
 }
 
 pub gc struct Response {
     status: int,
     status_text: str,
+    proto: str,
     headers: map[str]str,
     body: bytes,
     // The URL this body actually came from. After a redirect chain that
@@ -79,6 +88,57 @@ pub gc struct Response {
     // so two joined Set-Cookie lines cannot be split apart again. RFC
     // 9110 exempts Set-Cookie from joining for exactly that reason.
     set_cookies: [str],
+}
+
+gc struct HostPort {
+    host: str,
+    port: int,
+}
+
+// Parse `host`, `[ipv6]`, `host:port` or `[ipv6]:port`. Unwraps IPv6 brackets.
+fn parse_host_port(authority: str, default_port: int, what: str, full: str)
+        -> result[HostPort, str] {
+    if authority == "" {
+        return err(what + " has no host: " + full);
+    }
+    let host = authority;
+    let port = default_port;
+    if strings.has_prefix(authority, "[") {
+        let close = strings.find(authority, "]");
+        if close < 0 {
+            return err("unterminated IPv6 literal in " + what + ": " + full);
+        }
+        host = strings.slice(authority, 1, close);
+        let tail = strings.slice(authority, close + 1, len(authority));
+        if tail != "" {
+            if !strings.has_prefix(tail, ":") {
+                return err("junk after IPv6 literal in " + what + ": " + full);
+            }
+            let pr = to_int(strings.slice(tail, 1, len(tail)));
+            guard let p = pr else let e = err_of(pr) {
+                return err("bad port in " + what + ": " + e);
+            }
+            port = p;
+        }
+    } else {
+        let colon = strings.rfind(authority, ":");
+        if colon >= 0 {
+            let pr = to_int(strings.slice(authority, colon + 1,
+                                          len(authority)));
+            guard let p = pr else let e = err_of(pr) {
+                return err("bad port in " + what + ": " + e);
+            }
+            port = p;
+            host = strings.slice(authority, 0, colon);
+        }
+    }
+    if host == "" {
+        return err(what + " has no host: " + full);
+    }
+    if port <= 0 || port > 65535 {
+        return err("port out of range in " + what + ": " + full);
+    }
+    return ok(HostPort { host: host, port: port });
 }
 
 // ---- URL parsing -----------------------------------------------------
@@ -114,6 +174,7 @@ pub fn parse_url(u: str) -> result[Url, str] {
     } else {
         return err("url must begin with http:// or https://: " + u);
     }
+    let def_port = default_port_for(scheme);
 
     let rest = strings.slice(u, after, len(u));
     let aend = authority_end(rest);
@@ -135,52 +196,18 @@ pub fn parse_url(u: str) -> result[Url, str] {
                    "builds a Basic one): " + u);
     }
 
-    let host = authority;
-    let port = 80;
+    let hpr = parse_host_port(authority, def_port, "url", u);
+    guard let hp = hpr else let e = err_of(hpr) {
+        return err(e);
+    }
+    return ok(Url { scheme: scheme, host: hp.host, port: hp.port, path: path });
+}
+
+fn default_port_for(scheme: str) -> int {
     if scheme == "https" {
-        port = 443;
+        return 443;
     }
-
-    // An IPv6 literal is bracketed precisely so its colons cannot be
-    // read as a port separator, so it has to be unwrapped before the
-    // port split rather than after.
-    if strings.has_prefix(authority, "[") {
-        let close = strings.find(authority, "]");
-        if close < 0 {
-            return err("unterminated IPv6 literal in url: " + u);
-        }
-        host = strings.slice(authority, 1, close);
-        let tail = strings.slice(authority, close + 1, len(authority));
-        if tail != "" {
-            if !strings.has_prefix(tail, ":") {
-                return err("junk after IPv6 literal in url: " + u);
-            }
-            let pr = to_int(strings.slice(tail, 1, len(tail)));
-            guard let p = pr else let e = err_of(pr) {
-                return err("bad port in url: " + e);
-            }
-            port = p;
-        }
-    } else {
-        let colon = strings.rfind(authority, ":");
-        if colon >= 0 {
-            let pr = to_int(strings.slice(authority, colon + 1,
-                                          len(authority)));
-            guard let p = pr else let e = err_of(pr) {
-                return err("bad port in url: " + e);
-            }
-            port = p;
-            host = strings.slice(authority, 0, colon);
-        }
-    }
-
-    if host == "" {
-        return err("url has no host: " + u);
-    }
-    if port <= 0 || port > 65535 {
-        return err("port out of range in url: " + u);
-    }
-    return ok(Url { scheme: scheme, host: host, port: port, path: path });
+    return 80;
 }
 
 // The origin, for comparing two URLs across a redirect. Scheme and port
@@ -190,11 +217,208 @@ fn origin_of(u: Url) -> str {
     return u.scheme + "://" + u.host + ":" + to_str(u.port);
 }
 
+// ---- proxy resolution & tunneling ------------------------------------
+
+let PROXY_ENV = 0;
+let PROXY_NONE = 1;
+let PROXY_EXPLICIT = 2;
+
+gc struct ProxySpec {
+    active: bool,
+    scheme: str,
+    host: str,
+    port: int,
+    auth: str,   // "Basic <b64>" or ""
+    key: str,    // pool isolation key (does not expose plaintext credentials)
+}
+
+fn no_proxy() -> ProxySpec {
+    return ProxySpec { active: false, scheme: "", host: "", port: 0,
+                       auth: "", key: "direct" };
+}
+
+fn bracketed_host(host: str) -> str {
+    if strings.contains(host, ":") {
+        return "[" + host + "]";
+    }
+    return host;
+}
+
+fn parse_proxy_url(raw: str) -> result[ProxySpec, str] {
+    let trimmed = strings.trim(raw);
+    if trimmed == "" {
+        return ok(no_proxy());
+    }
+    let low = strings.to_lower(trimmed);
+    let scheme = "";
+    let after = 0;
+    if strings.has_prefix(low, "http://") {
+        scheme = "http";
+        after = 7;
+    } else if strings.has_prefix(low, "https://") {
+        scheme = "https";
+        after = 8;
+    } else {
+        return err("proxy url must begin with http:// or https://: " + trimmed);
+    }
+    let rest = strings.slice(trimmed, after, len(trimmed));
+    let aend = authority_end(rest);
+    let authority = strings.slice(rest, 0, aend);
+    let tail = strings.slice(rest, aend, len(rest));
+    if tail != "" && tail != "/" {
+        return err("proxy url must not carry a path: " + trimmed);
+    }
+
+    let auth = "";
+    let hostport = authority;
+    let at = strings.rfind(authority, "@");
+    if at >= 0 {
+        let userinfo = strings.slice(authority, 0, at);
+        hostport = strings.slice(authority, at + 1, len(authority));
+        let col = strings.find(userinfo, ":");
+        let raw_user = userinfo;
+        let raw_pass = "";
+        if col >= 0 {
+            raw_user = strings.slice(userinfo, 0, col);
+            raw_pass = strings.slice(userinfo, col + 1, len(userinfo));
+        }
+        let ud = encoding.url_decode(raw_user);
+        guard let user = ud else let e = err_of(ud) {
+            return err("bad proxy username: " + e);
+        }
+        let pd = encoding.url_decode(raw_pass);
+        guard let pass = pd else let e = err_of(pd) {
+            return err("bad proxy password: " + e);
+        }
+        if strings.contains(user, "\r") || strings.contains(user, "\n") ||
+           strings.contains(pass, "\r") || strings.contains(pass, "\n") {
+            return err("proxy credentials contain CR or LF");
+        }
+        auth = "Basic " + encoding.base64_encode(to_bytes(user + ":" + pass));
+    }
+
+    let hpr = parse_host_port(hostport, default_port_for(scheme), "proxy url", trimmed);
+    guard let hp = hpr else let e = err_of(hpr) {
+        return err(e);
+    }
+    let key = scheme + "://" + strings.to_lower(hp.host) + ":" + to_str(hp.port) + "|" + auth;
+    return ok(ProxySpec {
+        active: true, scheme: scheme, host: hp.host, port: hp.port,
+        auth: auth, key: key
+    });
+}
+
+fn no_proxy_matches(host: str, port: int, list_str: str) -> bool {
+    if list_str == "" {
+        return false;
+    }
+    let h = strings.to_lower(host);
+    if strings.has_prefix(h, "[") && strings.has_suffix(h, "]") {
+        h = strings.slice(h, 1, len(h) - 1);
+    }
+    let parts = strings.split(list_str, ",");
+    for raw in parts {
+        let rule = strings.to_lower(strings.trim(raw));
+        if rule == "" {
+            continue;
+        }
+        if rule == "*" {
+            return true;
+        }
+        let rule_host = rule;
+        let rule_port = 0;
+        if strings.has_prefix(rule, "[") {
+            let close = strings.find(rule, "]");
+            if close < 0 {
+                continue;
+            }
+            rule_host = strings.slice(rule, 1, close);
+            let tail = strings.slice(rule, close + 1, len(rule));
+            if strings.has_prefix(tail, ":") {
+                let pr = to_int(strings.slice(tail, 1, len(tail)));
+                guard let p = pr else { continue; }
+                rule_port = p;
+            } else if tail != "" {
+                continue;
+            }
+        } else {
+            let first_c = strings.find(rule, ":");
+            let last_c = strings.rfind(rule, ":");
+            if first_c >= 0 && first_c == last_c {
+                let pr = to_int(strings.slice(rule, first_c + 1, len(rule)));
+                guard let p = pr else { continue; }
+                rule_port = p;
+                rule_host = strings.slice(rule, 0, first_c);
+            }
+        }
+        if rule_port > 0 && rule_port != port {
+            continue;
+        }
+        if strings.has_prefix(rule_host, ".") {
+            rule_host = strings.slice(rule_host, 1, len(rule_host));
+        }
+        if rule_host == "" {
+            continue;
+        }
+        if h == rule_host {
+            return true;
+        }
+        if !is_ip_host(h) && strings.has_suffix(h, "." + rule_host) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn env_first(a: str, b: str) -> str {
+    if let v = proc.getenv(a) {
+        if strings.trim(v) != "" {
+            return v;
+        }
+    }
+    if let v2 = proc.getenv(b) {
+        if strings.trim(v2) != "" {
+            return v2;
+        }
+    }
+    return "";
+}
+
+fn resolve_proxy(c: Client, u: Url) -> result[ProxySpec, str] {
+    if c.proxy_mode == PROXY_NONE {
+        return ok(no_proxy());
+    }
+    let np = c.no_proxy;
+    if np == "" && c.proxy_mode == PROXY_ENV {
+        np = env_first("no_proxy", "NO_PROXY");
+    }
+    if np != "" && no_proxy_matches(u.host, u.port, np) {
+        return ok(no_proxy());
+    }
+    let raw = "";
+    if c.proxy_mode == PROXY_EXPLICIT {
+        raw = c.proxy_url;
+    } else if u.scheme == "http" {
+        raw = env_first("http_proxy", "HTTP_PROXY");
+    } else {
+        raw = env_first("https_proxy", "HTTPS_PROXY");
+    }
+    if raw == "" {
+        return ok(no_proxy());
+    }
+    return parse_proxy_url(raw);
+}
+
 // ---- transport -------------------------------------------------------
 
 gc struct Transport {
     fd: i32,        // the socket; 0 and unused when ssl is set
     ssl: rawptr,    // nullptr for cleartext
+}
+
+gc struct Dialed {
+    t: Transport,
+    is_h2: bool,
 }
 
 fn tr_send(t: Transport, b: bytes, u: until) -> result[i32, str] {
@@ -219,27 +443,107 @@ fn tr_close(t: Transport) {
     net.tls_close(t.ssl);
 }
 
-fn connect(u: Url, ca_path: str, deadline: until) -> result[Transport, str] {
-    if u.scheme == "http" {
-        let dr = net.dial_until(u.host, u.port, deadline);
-        guard let fd = dr else let e = err_of(dr) {
-            return err("dial " + u.host + ": " + e);
-        }
-        return ok(Transport { fd: fd, ssl: nullptr });
-    }
-    // The argument is a CA bundle PATH, not a hostname: "" selects
-    // OpenSSL's default verify paths. SNI and hostname verification are
-    // net.tls_dial's job -- it calls SSL_set_tlsext_host_name and
-    // SSL_set1_host with the host below -- so neither is set here.
+fn connect_tls_direct(host: str, port: int, ca_path: str, offer_h2: bool,
+                      deadline: until) -> result[Dialed, str] {
     let cr = net.tls_client_ctx(ca_path);
     guard let ctx = cr else let e = err_of(cr) {
         return err("tls context: " + e);
     }
-    let tr = net.tls_dial_until(u.host, u.port, ctx, deadline);
-    guard let ssl = tr else let e = err_of(tr) {
-        return err("tls dial " + u.host + ": " + e);
+    if offer_h2 {
+        let ar = net.tls_ctx_alpn(ctx, "h2,http/1.1");
+        guard let _a = ar else let e = err_of(ar) {
+            return err("tls alpn: " + e);
+        }
     }
-    return ok(Transport { fd: 0, ssl: ssl });
+    let tr = net.tls_dial_until(host, port, ctx, deadline);
+    guard let ssl = tr else let e = err_of(tr) {
+        return err("tls dial " + host + ": " + e);
+    }
+    let is_h2 = offer_h2 && http2.alpn_is_h2(net.tls_alpn(ssl));
+    return ok(Dialed { t: Transport { fd: 0, ssl: ssl }, is_h2: is_h2 });
+}
+
+fn connect_tunnel(proxy: ProxySpec, u: Url, ca_path: str, offer_h2: bool,
+                  deadline: until) -> result[Dialed, str] {
+    if proxy.scheme == "https" {
+        return err("https proxy for https targets is not supported");
+    }
+    let dr = net.dial_until(proxy.host, proxy.port, deadline);
+    guard let fd = dr else let e = err_of(dr) {
+        return err("proxy dial " + proxy.host + ": " + e);
+    }
+    let target_auth = bracketed_host(u.host) + ":" + to_str(u.port);
+    let head = "CONNECT " + target_auth + " HTTP/1.1\r\n" +
+               "Host: " + target_auth + "\r\n";
+    if proxy.auth != "" {
+        head = head + "Proxy-Authorization: " + proxy.auth + "\r\n";
+    }
+    head = head + "\r\n";
+    let pt = Transport { fd: fd, ssl: nullptr };
+    let sr = tr_send(pt, to_bytes(head), deadline);
+    guard let _s = sr else let e = err_of(sr) {
+        net.close(fd);
+        return err("proxy CONNECT send: " + e);
+    }
+    let r = Reader { t: pt, buf: b"", eof: false, got_any: false,
+                     http11: false };
+    let hr = read_response_head(r, deadline);
+    guard let resp = hr else let e = err_of(hr) {
+        net.close(fd);
+        return err("proxy CONNECT response: " + e);
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        net.close(fd);
+        return err("proxy CONNECT failed: HTTP " + to_str(resp.status));
+    }
+    if len(r.buf) > 0 {
+        net.close(fd);
+        return err("proxy sent unexpected trailing data after CONNECT");
+    }
+    let cr = net.tls_client_ctx(ca_path);
+    guard let ctx = cr else let e = err_of(cr) {
+        net.close(fd);
+        return err("tls context: " + e);
+    }
+    if offer_h2 {
+        let ar = net.tls_ctx_alpn(ctx, "h2,http/1.1");
+        guard let _a = ar else let e = err_of(ar) {
+            net.close(fd);
+            return err("tls alpn: " + e);
+        }
+    }
+    let ur = net.tls_upgrade_until(fd, u.host, ctx, deadline);
+    guard let ssl = ur else let e = err_of(ur) {
+        net.close(fd);
+        return err("tls upgrade via proxy: " + e);
+    }
+    let is_h2 = offer_h2 && http2.alpn_is_h2(net.tls_alpn(ssl));
+    return ok(Dialed { t: Transport { fd: 0, ssl: ssl }, is_h2: is_h2 });
+}
+
+fn connect_with_proxy(u: Url, proxy: ProxySpec, ca_path: str, offer_h2: bool,
+                      deadline: until) -> result[Dialed, str] {
+    if !proxy.active {
+        if u.scheme == "http" {
+            let dr = net.dial_until(u.host, u.port, deadline);
+            guard let fd = dr else let e = err_of(dr) {
+                return err("dial " + u.host + ": " + e);
+            }
+            return ok(Dialed { t: Transport { fd: fd, ssl: nullptr }, is_h2: false });
+        }
+        return connect_tls_direct(u.host, u.port, ca_path, offer_h2, deadline);
+    }
+    if u.scheme == "http" {
+        if proxy.scheme == "http" {
+            let dr = net.dial_until(proxy.host, proxy.port, deadline);
+            guard let fd = dr else let e = err_of(dr) {
+                return err("proxy dial " + proxy.host + ": " + e);
+            }
+            return ok(Dialed { t: Transport { fd: fd, ssl: nullptr }, is_h2: false });
+        }
+        return connect_tls_direct(proxy.host, proxy.port, ca_path, false, deadline);
+    }
+    return connect_tunnel(proxy, u, ca_path, offer_h2, deadline);
 }
 
 // ---- request serialisation -------------------------------------------
@@ -267,6 +571,116 @@ fn host_header(u: Url) -> str {
 fn is_reserved(name: str) -> bool {
     return name == "host" || name == "content-length" ||
            name == "connection" || name == "transfer-encoding";
+}
+
+fn request_target(u: Url, http_proxy_active: bool) -> str {
+    let p = clean_target(u.path);
+    if http_proxy_active && u.scheme == "http" {
+        return u.scheme + "://" + clean_field(host_header(u)) + p;
+    }
+    return p;
+}
+
+fn serialize_head(method: str, u: Url, headers: map[str]str,
+                  content_length: int, chunked: bool, keep_alive: bool,
+                  proxy: ProxySpec) -> bytes {
+    let via_http_proxy = proxy.active && u.scheme == "http";
+    let head = clean_field(method) + " " + request_target(u, via_http_proxy) + " HTTP/1.1\r\n";
+    head = head + "Host: " + clean_field(host_header(u)) + "\r\n";
+    // A client that will not keep the connection says so. The server
+    // can then close as soon as it has answered instead of holding an
+    // idle socket open for a reuse that is never coming. Keep-alive is
+    // HTTP/1.1's default, so the pooled case sends nothing.
+    if !keep_alive {
+        head = head + "Connection: close\r\n";
+    }
+    if chunked {
+        head = head + "Transfer-Encoding: chunked\r\n";
+    } else if content_length >= 0 {
+        head = head + "Content-Length: " + to_str(content_length) + "\r\n";
+    }
+    if via_http_proxy && proxy.auth != "" && !caller_set(headers, "proxy-authorization") {
+        head = head + "Proxy-Authorization: " + clean_field(proxy.auth) + "\r\n";
+    }
+    for k, v in headers {
+        if !is_reserved(strings.to_lower(k)) {
+            head = head + clean_field(k) + ": " + clean_field(v) + "\r\n";
+        }
+    }
+    head = head + "\r\n";
+    return to_bytes(head);
+}
+
+fn hex_str(n: int) -> str {
+    if n == 0 {
+        return "0";
+    }
+    let digits = "0123456789abcdef";
+    let out = "";
+    let v = n;
+    while v > 0 {
+        let d = v % 16;
+        out = strings.slice(digits, d, d + 1) + out;
+        v = v / 16;
+    }
+    return out;
+}
+
+fn send_h1_request(t: Transport, method: str, u: Url, headers: map[str]str,
+                   body: bytes, body_stream: opt[chan[bytes]],
+                   content_length: int, keep_alive: bool,
+                   proxy: ProxySpec, deadline: until) -> result[bool, str] {
+    if let ch = body_stream {
+        let chunked = content_length < 0;
+        let head = serialize_head(method, u, headers, content_length,
+                                  chunked, keep_alive, proxy);
+        let sr = tr_send(t, head, deadline);
+        guard let _n = sr else let e = err_of(sr) {
+            return err(e);
+        }
+        let sent = 0;
+        while true {
+            let item = chan_recv(ch);
+            guard let chunk = item else {
+                break;
+            }
+            if len(chunk) == 0 {
+                continue;
+            }
+            if chunked {
+                let frame = to_bytes(hex_str(len(chunk)) + "\r\n") + chunk + b"\r\n";
+                let csr = tr_send(t, frame, deadline);
+                guard let _cn = csr else let e = err_of(csr) {
+                    return err(e);
+                }
+            } else {
+                if sent + len(chunk) > content_length {
+                    return err("streaming body exceeded declared Content-Length");
+                }
+                let csr = tr_send(t, chunk, deadline);
+                guard let _cn = csr else let e = err_of(csr) {
+                    return err(e);
+                }
+                sent = sent + len(chunk);
+            }
+        }
+        if chunked {
+            let er = tr_send(t, b"0\r\n\r\n", deadline);
+            guard let _en = er else let e = err_of(er) {
+                return err(e);
+            }
+        } else if sent != content_length {
+            return err("streaming body shorter than declared Content-Length");
+        }
+        return ok(true);
+    }
+    let head = serialize_head(method, u, headers, len(body), false, keep_alive, proxy);
+    let raw = head + body;
+    let sr = tr_send(t, raw, deadline);
+    guard let _n = sr else let e = err_of(sr) {
+        return err(e);
+    }
+    return ok(true);
 }
 
 // A request field as it may be written: CR and LF become spaces, so a
@@ -369,8 +783,12 @@ fn parse_status(line: str) -> result[Response, str] {
     }
     let h: map[str]str = {};
     let sc: [str] = [];
-    return ok(Response { status: code, status_text: reason, headers: h,
-                         body: b"", url: "", set_cookies: sc });
+    let proto = "HTTP/1.0";
+    if strings.has_prefix(line, "HTTP/1.1 ") {
+        proto = "HTTP/1.1";
+    }
+    return ok(Response { status: code, status_text: reason, proto: proto,
+                         headers: h, body: b"", url: "", set_cookies: sc });
 }
 
 fn parse_headers(raw: bytes, start: int, stop: int, resp: Response)
@@ -473,24 +891,62 @@ gc struct Reader {
     http11: bool,
 }
 
+// Pull one chunk from the socket into `r.buf`. No total-body ceiling so
+// streaming reads can consume arbitrarily large payloads.
+fn fill_more(r: Reader, deadline: until) -> result[bool, str] {
+    if r.eof {
+        return ok(false);
+    }
+    let rr = tr_recv(r.t, READ_CHUNK, deadline);
+    guard let got = rr else let e = err_of(rr) {
+        return err("recv: " + e);
+    }
+    if len(got) == 0 {
+        r.eof = true;
+        return ok(false);
+    }
+    r.got_any = true;
+    r.buf = r.buf + got;
+    return ok(true);
+}
+
 // Pull until the reader holds at least `want` bytes, or the peer closes.
 fn fill_to(r: Reader, want: int, deadline: until) -> result[bool, str] {
     while len(r.buf) < want {
-        if r.eof {
+        let fr = fill_more(r, deadline);
+        guard let more = fr else let e = err_of(fr) {
+            return err(e);
+        }
+        if !more {
             return ok(false);
         }
-        let rr = tr_recv(r.t, READ_CHUNK, deadline);
-        guard let got = rr else let e = err_of(rr) {
-            return err("recv: " + e);
-        }
-        if len(got) == 0 {
-            r.eof = true;
-            return ok(false);
-        }
-        r.got_any = true;
-        r.buf = r.buf + got;
         if len(r.buf) > MAX_BODY {
             return err("response body exceeds the 32 MiB limit");
+        }
+    }
+    return ok(true);
+}
+
+fn discard_chunk_trailers(r: Reader, deadline: until) -> result[bool, str] {
+    while true {
+        let te = find_crlf(r.buf, 0);
+        while te < 0 {
+            if len(r.buf) > MAX_HEAD {
+                return err("chunked trailers exceed 64 KiB");
+            }
+            let fr2 = fill_more(r, deadline);
+            guard let more2 = fr2 else let e = err_of(fr2) {
+                return err(e);
+            }
+            if !more2 {
+                return ok(true);   // server closed after the 0 chunk
+            }
+            te = find_crlf(r.buf, 0);
+        }
+        let done = te == 0;
+        r.buf = r.buf[te + 2..];
+        if done {
+            return ok(true);
         }
     }
     return ok(true);
@@ -521,27 +977,11 @@ fn read_chunked(r: Reader, deadline: until) -> result[bytes, str] {
         r.buf = r.buf[eol + 2..];
 
         if size == 0 {
-            // Trailers, then a blank line. They are read and discarded:
-            // keeping them would mean merging a second header block
-            // into one already handed to the caller.
-            while true {
-                let te = find_crlf(r.buf, 0);
-                while te < 0 {
-                    let fr2 = fill_to(r, len(r.buf) + 1, deadline);
-                    guard let more2 = fr2 else let e = err_of(fr2) {
-                        return err(e);
-                    }
-                    if !more2 {
-                        return ok(out);   // server closed after the 0 chunk
-                    }
-                    te = find_crlf(r.buf, 0);
-                }
-                let done = te == 0;
-                r.buf = r.buf[te + 2..];
-                if done {
-                    return ok(out);
-                }
+            let dt = discard_chunk_trailers(r, deadline);
+            guard let _ok = dt else let e = err_of(dt) {
+                return err(e);
             }
+            return ok(out);
         }
 
         if len(out) + size > MAX_BODY {
@@ -619,14 +1059,14 @@ fn read_body(r: Reader, headers: map[str]str, status: int, method: str,
     return ok(r.buf);
 }
 
-fn read_response(r: Reader, method: str, deadline: until)
+fn read_response_head(r: Reader, deadline: until)
         -> result[Response, str] {
     let sep = find_head_end(r.buf, 0);
     while sep < 0 {
         if len(r.buf) > MAX_HEAD {
             return err("response headers exceed 64 KiB");
         }
-        let fr = fill_to(r, len(r.buf) + 1, deadline);
+        let fr = fill_more(r, deadline);
         guard let more = fr else let e = err_of(fr) {
             return err(e);
         }
@@ -655,8 +1095,16 @@ fn read_response(r: Reader, method: str, deadline: until)
     }
     resp.headers = headers;
     r.buf = r.buf[sep + 4..];
+    return ok(resp);
+}
 
-    let br = read_body(r, headers, resp.status, method, deadline);
+fn read_response(r: Reader, method: str, deadline: until)
+        -> result[Response, str] {
+    let hr = read_response_head(r, deadline);
+    guard let resp = hr else let e = err_of(hr) {
+        return err(e);
+    }
+    let br = read_body(r, resp.headers, resp.status, method, deadline);
     guard let body = br else let e = err_of(br) {
         return err(e);
     }
@@ -779,6 +1227,35 @@ gc struct Lease {
     t: Transport,
 }
 
+gc struct H2Entry {
+    id: int,
+    key: str,
+    h2: http2.Client,
+}
+
+gc struct H2Lease {
+    found: bool,
+    id: int,
+    h2: http2.Client,
+}
+
+fn no_h2_client() -> http2.Client {
+    let t = Transport { fd: 0, ssl: nullptr };
+    let wch: chan[http2.WMsg] = make_chan(1);
+    let wd: chan[bool] = make_chan(1);
+    let rd: chan[bool] = make_chan(1);
+    chan_close(wch);
+    chan_close(wd);
+    chan_close(rd);
+    return http2.Client {
+        cn: http2.conn_new(), r: http2.reader_new(), t: http2.transport_fd(0),
+        wch: wch, lim: http2.default_limits(), lock: make_mutex(),
+        send_lock: make_mutex(), stopping: true, writer_done: wd,
+        reader_done: rd, calls: {}, slots: http2.gate(1), max_streams: 0,
+        closed: true, wch_closed: true, failure: "uninitialized"
+    };
+}
+
 // Bounds the pool across ALL hosts, so a client that talks to many
 // origins cannot accumulate file descriptors without limit.
 let MAX_IDLE_TOTAL = 64;
@@ -791,6 +1268,12 @@ pub gc struct Client {
     // than reused.
     idle_timeout: int,
     idle: [Idle],
+    h2_pool: [H2Entry],
+    h2_seq: int,
+    enable_http2: bool,
+    proxy_mode: int,
+    proxy_url: str,
+    no_proxy: str,
     lock: mutex,
     // How many connections were opened, and how many requests rode an
     // existing one. Kept because "the pool works" is otherwise a claim
@@ -805,11 +1288,64 @@ pub gc struct Client {
 
 pub fn new_client() -> Client {
     let none_idle: [Idle] = [];
+    let none_h2: [H2Entry] = [];
     let no_cookies: [Cookie] = [];
     return Client { max_idle_per_host: 4, idle_timeout: 30000000000,
-                    idle: none_idle, lock: make_mutex(), dials: 0,
-                    reuses: 0, cookies_on: false, jar: no_cookies,
+                    idle: none_idle, h2_pool: none_h2, h2_seq: 1,
+                    enable_http2: true, proxy_mode: PROXY_ENV,
+                    proxy_url: "", no_proxy: "", lock: make_mutex(),
+                    dials: 0, reuses: 0, cookies_on: false, jar: no_cookies,
                     cookie_seq: 0 };
+}
+
+pub fn enable_http2(c: Client) {
+    mutex_lock(c.lock);
+    c.enable_http2 = true;
+    mutex_unlock(c.lock);
+}
+
+pub fn disable_http2(c: Client) {
+    mutex_lock(c.lock);
+    c.enable_http2 = false;
+    mutex_unlock(c.lock);
+}
+
+pub fn set_proxy(c: Client, proxy_url: str) {
+    let trimmed = strings.trim(proxy_url);
+    mutex_lock(c.lock);
+    if trimmed == "" {
+        c.proxy_mode = PROXY_NONE;
+        c.proxy_url = "";
+    } else {
+        c.proxy_mode = PROXY_EXPLICIT;
+        c.proxy_url = trimmed;
+    }
+    mutex_unlock(c.lock);
+}
+
+pub fn set_no_proxy(c: Client, no_proxy_list: str) {
+    mutex_lock(c.lock);
+    c.no_proxy = no_proxy_list;
+    mutex_unlock(c.lock);
+}
+
+pub fn disable_proxy(c: Client) {
+    mutex_lock(c.lock);
+    c.proxy_mode = PROXY_NONE;
+    c.proxy_url = "";
+    mutex_unlock(c.lock);
+}
+
+pub fn h2_count(c: Client) -> int {
+    mutex_lock(c.lock);
+    let n = 0;
+    for e in c.h2_pool {
+        if !http2.client_is_closed(e.h2) {
+            n = n + 1;
+        }
+    }
+    mutex_unlock(c.lock);
+    return n;
 }
 
 fn tr_alive(t: Transport) -> bool {
@@ -881,6 +1417,84 @@ fn put_idle(c: Client, key: str, t: Transport) {
     mutex_unlock(c.lock);
 }
 
+fn take_h2(c: Client, key: str) -> H2Lease {
+    let found = false;
+    let got_id = 0;
+    let got = no_h2_client();
+    let keep: [H2Entry] = [];
+    mutex_lock(c.lock);
+    for e in c.h2_pool {
+        if http2.client_is_closed(e.h2) {
+            continue;
+        }
+        if !found && e.key == key {
+            found = true;
+            got_id = e.id;
+            got = e.h2;
+        }
+        push(keep, e);
+    }
+    c.h2_pool = keep;
+    if found {
+        c.reuses = c.reuses + 1;
+    }
+    mutex_unlock(c.lock);
+    return H2Lease { found: found, id: got_id, h2: got };
+}
+
+// Store `h2` under `key`, or return an already-pooled live connection if
+// a concurrent dial beat us to it (closing the duplicate outside `c.lock`).
+fn put_h2(c: Client, key: str, h2: http2.Client) -> H2Lease {
+    let to_close: [http2.Client] = [];
+    let win_id = 0;
+    let win_h2 = h2;
+    mutex_lock(c.lock);
+    let keep: [H2Entry] = [];
+    let existing_found = false;
+    for e in c.h2_pool {
+        if http2.client_is_closed(e.h2) {
+            continue;
+        }
+        if e.key == key && !existing_found {
+            existing_found = true;
+            win_id = e.id;
+            win_h2 = e.h2;
+        }
+        push(keep, e);
+    }
+    if existing_found {
+        c.h2_pool = keep;
+        c.reuses = c.reuses + 1;
+        push(to_close, h2);
+    } else {
+        win_id = c.h2_seq;
+        c.h2_seq = c.h2_seq + 1;
+        push(keep, H2Entry { id: win_id, key: key, h2: h2 });
+        if len(keep) > MAX_IDLE_TOTAL {
+            push(to_close, keep[0].h2);
+            keep = keep[1..];
+        }
+        c.h2_pool = keep;
+    }
+    mutex_unlock(c.lock);
+    for dead in to_close {
+        http2.client_close(dead);
+    }
+    return H2Lease { found: true, id: win_id, h2: win_h2 };
+}
+
+fn evict_h2(c: Client, id: int) {
+    mutex_lock(c.lock);
+    let keep: [H2Entry] = [];
+    for e in c.h2_pool {
+        if e.id != id {
+            push(keep, e);
+        }
+    }
+    c.h2_pool = keep;
+    mutex_unlock(c.lock);
+}
+
 fn count_dial(c: Client) {
     mutex_lock(c.lock);
     c.dials = c.dials + 1;
@@ -905,17 +1519,498 @@ fn conn_close_requested(headers: map[str]str) -> bool {
     return strings.contains(strings.to_lower(headers["connection"]), "close");
 }
 
+fn map_to_h2_headers(headers: map[str]str, drop_proxy_auth: bool)
+        -> [http2.Header] {
+    let out: [http2.Header] = [];
+    for k, v in headers {
+        let lk = strings.to_lower(k);
+        if lk == "host" || lk == "content-length" || lk == "connection" ||
+           lk == "keep-alive" || lk == "proxy-connection" ||
+           lk == "transfer-encoding" || lk == "upgrade" {
+            continue;
+        }
+        if drop_proxy_auth && lk == "proxy-authorization" {
+            continue;
+        }
+        if lk == "te" {
+            if strings.to_lower(trim_ows(v)) != "trailers" {
+                continue;
+            }
+            push(out, http2.Header { name: "te", value: "trailers" });
+            continue;
+        }
+        push(out, http2.Header { name: lk, value: clean_field(v) });
+    }
+    return out;
+}
+
+gc struct H2ParsedHeaders {
+    headers: map[str]str,
+    set_cookies: [str],
+}
+
+fn parse_h2_headers(hs: [http2.Header]) -> H2ParsedHeaders {
+    let out: map[str]str = {};
+    let sc: [str] = [];
+    for h in hs {
+        let name = strings.to_lower(h.name);
+        if name == "set-cookie" {
+            push(sc, h.value);
+        }
+        if has(out, name) {
+            out[name] = out[name] + ", " + h.value;
+        } else {
+            out[name] = h.value;
+        }
+    }
+    return H2ParsedHeaders { headers: out, set_cookies: sc };
+}
+
+fn h2_response_to_httpc(r: http2.Response) -> result[Response, str] {
+    let sr = to_int(r.status);
+    guard let code = sr else {
+        return err("malformed http2 status: " + r.status);
+    }
+    let parsed = parse_h2_headers(r.headers);
+    return ok(Response {
+        status: code, status_text: "", proto: "HTTP/2",
+        headers: parsed.headers, body: r.body, url: "",
+        set_cookies: parsed.set_cookies
+    });
+}
+
+fn h2_limits_for_client() -> http2.Limits {
+    return http2.default_limits();
+}
+
+fn should_retry_h2_err(err_msg: str, reused: bool, method: str,
+                       deadline: until) -> bool {
+    if until_hit(deadline) {
+        return false;
+    }
+    if err_msg == "http2 call: refused by GOAWAY; retry on a new connection" {
+        return true;
+    }
+    if reused && idempotent(method) && err_msg != "timeout" {
+        return true;
+    }
+    return false;
+}
+
+// ---- streaming response ----------------------------------------------
+
+let BODY_NONE = 0;
+let BODY_CL = 1;
+let BODY_CHUNKED = 2;
+let BODY_EOF = 3;
+let BODY_H2 = 4;
+
+pub gc struct StreamResponse {
+    status: int,
+    status_text: str,
+    proto: str,
+    headers: map[str]str,
+    url: str,
+    set_cookies: [str],
+    mode: int,
+    r: Reader,
+    remaining: int,
+    chunk_rem: int,
+    need_chunk_crlf: bool,
+    client: Client,
+    pool_key: str,
+    can_reuse: bool,
+    returned: bool,
+    eof: bool,
+    closed: bool,
+    h2_stream: opt[http2.Stream],
+    h2_oneshot: opt[http2.Client],
+}
+
+fn stream_finish_h1(sr: StreamResponse) {
+    sr.eof = true;
+    if sr.returned {
+        return;
+    }
+    sr.returned = true;
+    let reusable = sr.can_reuse && !sr.r.eof && len(sr.r.buf) == 0;
+    if reusable {
+        put_idle(sr.client, sr.pool_key, sr.r.t);
+    } else {
+        tr_close(sr.r.t);
+    }
+}
+
+fn stream_abort_h1(sr: StreamResponse) {
+    sr.closed = true;
+    if sr.returned {
+        return;
+    }
+    sr.returned = true;
+    tr_close(sr.r.t);
+}
+
+pub fn stream_header(sr: StreamResponse, name: str) -> opt[str] {
+    let k = strings.to_lower(name);
+    if has(sr.headers, k) {
+        return some(sr.headers[k]);
+    }
+    return none;
+}
+
+pub fn stream_close(sr: StreamResponse) {
+    if sr.mode == BODY_H2 {
+        if let st = sr.h2_stream {
+            http2.stream_close(st);
+        }
+        if let h2o = sr.h2_oneshot {
+            http2.client_close(h2o);
+            sr.h2_oneshot = none;
+        }
+        sr.closed = true;
+        return;
+    }
+    if !sr.eof && !sr.returned {
+        stream_abort_h1(sr);
+        return;
+    }
+    sr.closed = true;
+}
+
+pub fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str] {
+    if sr.closed {
+        return err("stream closed");
+    }
+    if sr.eof {
+        return ok(none);
+    }
+    if sr.mode == BODY_H2 {
+        if let st = sr.h2_stream {
+            let rr = http2.stream_read(st, deadline);
+            guard let opt_chunk = rr else let e = err_of(rr) {
+                if !http2.is_timeout(e) {
+                    sr.closed = true;
+                    if let h2o = sr.h2_oneshot {
+                        http2.client_close(h2o);
+                        sr.h2_oneshot = none;
+                    }
+                }
+                return err(e);
+            }
+            guard let chunk = opt_chunk else {
+                sr.eof = true;
+                if let h2o = sr.h2_oneshot {
+                    http2.client_close(h2o);
+                    sr.h2_oneshot = none;
+                }
+                return ok(none);
+            }
+            return ok(some(chunk));
+        }
+        sr.eof = true;
+        return ok(none);
+    }
+    if sr.mode == BODY_CL {
+        while len(sr.r.buf) == 0 {
+            let fr = fill_more(sr.r, deadline);
+            guard let more = fr else let e = err_of(fr) {
+                if !http2.is_timeout(e) {
+                    stream_abort_h1(sr);
+                }
+                return err(e);
+            }
+            if !more {
+                stream_abort_h1(sr);
+                return err("connection closed with " + to_str(sr.remaining) +
+                           " body bytes outstanding");
+            }
+        }
+        let n = len(sr.r.buf);
+        if n > sr.remaining {
+            n = sr.remaining;
+        }
+        let out = sr.r.buf[0..n];
+        sr.r.buf = sr.r.buf[n..];
+        sr.remaining = sr.remaining - n;
+        if sr.remaining == 0 {
+            stream_finish_h1(sr);
+        }
+        return ok(some(out));
+    }
+    if sr.mode == BODY_EOF {
+        while len(sr.r.buf) == 0 {
+            if sr.r.eof {
+                stream_finish_h1(sr);
+                return ok(none);
+            }
+            let fr = fill_more(sr.r, deadline);
+            guard let more = fr else let e = err_of(fr) {
+                if !http2.is_timeout(e) {
+                    stream_abort_h1(sr);
+                }
+                return err(e);
+            }
+            if !more {
+                stream_finish_h1(sr);
+                return ok(none);
+            }
+        }
+        let out = sr.r.buf;
+        sr.r.buf = b"";
+        return ok(some(out));
+    }
+    // BODY_CHUNKED
+    while true {
+        if sr.need_chunk_crlf {
+            while len(sr.r.buf) < 2 {
+                let fr = fill_more(sr.r, deadline);
+                guard let more = fr else let e = err_of(fr) {
+                    if !http2.is_timeout(e) {
+                        stream_abort_h1(sr);
+                    }
+                    return err(e);
+                }
+                if !more {
+                    stream_abort_h1(sr);
+                    return err("connection closed inside a chunk body");
+                }
+            }
+            if sr.r.buf[0] != 13 || sr.r.buf[1] != 10 {
+                stream_abort_h1(sr);
+                return err("malformed chunk terminator");
+            }
+            sr.r.buf = sr.r.buf[2..];
+            sr.need_chunk_crlf = false;
+        }
+        if sr.chunk_rem == 0 {
+            let eol = find_crlf(sr.r.buf, 0);
+            while eol < 0 {
+                if len(sr.r.buf) > MAX_CHUNK_LINE {
+                    stream_abort_h1(sr);
+                    return err("chunk size line too long");
+                }
+                let fr = fill_more(sr.r, deadline);
+                guard let more = fr else let e = err_of(fr) {
+                    if !http2.is_timeout(e) {
+                        stream_abort_h1(sr);
+                    }
+                    return err(e);
+                }
+                if !more {
+                    stream_abort_h1(sr);
+                    return err("connection closed inside a chunk header");
+                }
+                eol = find_crlf(sr.r.buf, 0);
+            }
+            let size = parse_chunk_size(to_str(sr.r.buf[0..eol]));
+            if size < 0 {
+                stream_abort_h1(sr);
+                return err("malformed chunk size");
+            }
+            sr.r.buf = sr.r.buf[eol + 2..];
+            if size == 0 {
+                let dt = discard_chunk_trailers(sr.r, deadline);
+                guard let _ok = dt else let e = err_of(dt) {
+                    if !http2.is_timeout(e) {
+                        stream_abort_h1(sr);
+                    }
+                    return err(e);
+                }
+                stream_finish_h1(sr);
+                return ok(none);
+            }
+            sr.chunk_rem = size;
+        }
+        if len(sr.r.buf) == 0 {
+            let fr = fill_more(sr.r, deadline);
+            guard let more = fr else let e = err_of(fr) {
+                if !http2.is_timeout(e) {
+                    stream_abort_h1(sr);
+                }
+                return err(e);
+            }
+            if !more {
+                stream_abort_h1(sr);
+                return err("connection closed inside a chunk body");
+            }
+        }
+        let n = len(sr.r.buf);
+        if n > sr.chunk_rem {
+            n = sr.chunk_rem;
+        }
+        let out = sr.r.buf[0..n];
+        sr.r.buf = sr.r.buf[n..];
+        sr.chunk_rem = sr.chunk_rem - n;
+        if sr.chunk_rem == 0 {
+            if len(sr.r.buf) >= 2 {
+                if sr.r.buf[0] != 13 || sr.r.buf[1] != 10 {
+                    stream_abort_h1(sr);
+                    return err("malformed chunk terminator");
+                }
+                sr.r.buf = sr.r.buf[2..];
+            } else {
+                sr.need_chunk_crlf = true;
+            }
+        }
+        return ok(some(out));
+    }
+    return ok(none);
+}
+
+pub fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until)
+        -> result[bytes, str] {
+    if max_bytes < 0 {
+        stream_close(sr);
+        return err("max_bytes must be non-negative");
+    }
+    let out = b"";
+    while true {
+        let rr = stream_read(sr, deadline);
+        guard let opt_chunk = rr else let e = err_of(rr) {
+            stream_close(sr);
+            return err(e);
+        }
+        guard let chunk = opt_chunk else {
+            stream_close(sr);
+            return ok(out);
+        }
+        if len(out) + len(chunk) > max_bytes {
+            stream_close(sr);
+            return err("response body exceeds limit");
+        }
+        out = out + chunk;
+    }
+    return ok(out);
+}
+
+// ---- connection acquisition & protocol dispatch ----------------------
+
+fn open_h1_stream_from_head(c: Client, key: str, method: str, r: Reader,
+                            resp: Response, pooled: bool)
+        -> result[StreamResponse, str] {
+    let can_reuse = pooled && r.http11 && !conn_close_requested(resp.headers);
+    let mode = BODY_EOF;
+    let remaining = 0;
+
+    if method == "HEAD" || resp.status == 204 || resp.status == 304 ||
+       (resp.status >= 100 && resp.status < 200) {
+        mode = BODY_NONE;
+    } else if has(resp.headers, "transfer-encoding") {
+        let te = strings.to_lower(resp.headers["transfer-encoding"]);
+        if !strings.contains(te, "chunked") {
+            tr_close(r.t);
+            return err("unsupported Transfer-Encoding: " + te);
+        }
+        mode = BODY_CHUNKED;
+    } else if has(resp.headers, "content-length") {
+        let cr = to_int(trim_ows(resp.headers["content-length"]));
+        guard let n = cr else let e = err_of(cr) {
+            tr_close(r.t);
+            return err("bad Content-Length: " + e);
+        }
+        if n < 0 {
+            tr_close(r.t);
+            return err("negative Content-Length");
+        }
+        mode = BODY_CL;
+        remaining = n;
+    } else {
+        mode = BODY_EOF;
+        can_reuse = false;
+    }
+
+    let sr = StreamResponse {
+        status: resp.status, status_text: resp.status_text, proto: resp.proto,
+        headers: resp.headers, url: "", set_cookies: resp.set_cookies,
+        mode: mode, r: r, remaining: remaining, chunk_rem: 0,
+        need_chunk_crlf: false, client: c, pool_key: key,
+        can_reuse: can_reuse, returned: false, eof: false, closed: false,
+        h2_stream: none, h2_oneshot: none
+    };
+    if mode == BODY_NONE || (mode == BODY_CL && remaining == 0) {
+        stream_finish_h1(sr);
+    }
+    return ok(sr);
+}
+
+fn call_h2_buffered(h2: http2.Client, method: str, u: Url, headers: map[str]str,
+                    body: bytes, body_stream: opt[chan[bytes]],
+                    content_length: int, deadline: until)
+        -> result[http2.Response, str] {
+    let auth = host_header(u);
+    let path = clean_target(u.path);
+    let h2_hs = map_to_h2_headers(headers, true);
+    if let _bs = body_stream {
+        let or = http2.client_open_stream(h2, method, u.scheme, auth, path,
+                                          h2_hs, body, body_stream,
+                                          content_length, deadline);
+        guard let st = or else let e = err_of(or) {
+            return err(e);
+        }
+        let out = b"";
+        while true {
+            let rr = http2.stream_read(st, deadline);
+            guard let opt_chunk = rr else let e = err_of(rr) {
+                http2.stream_close(st);
+                return err(e);
+            }
+            guard let chunk = opt_chunk else {
+                break;
+            }
+            if len(out) + len(chunk) > MAX_BODY {
+                http2.stream_close(st);
+                return err("response body exceeds the 32 MiB limit");
+            }
+            out = out + chunk;
+        }
+        let trailers = http2.stream_trailers(st);
+        http2.stream_close(st);
+        return ok(http2.Response {
+            status: st.status, headers: st.headers, body: out, trailers: trailers
+        });
+    }
+    return http2.client_call_until(h2, method, u.scheme, auth, path, h2_hs,
+                                   body, deadline, MAX_BODY);
+}
+
 fn exchange(c: Client, method: str, u: Url, headers: map[str]str,
-            body: bytes, ca_path: str, deadline: until)
-        -> result[Response, str] {
-    // The key includes the CA bundle: a connection verified against one
-    // trust anchor must never be handed to a request that asked for
-    // another.
-    let key = origin_of(u) + "|" + ca_path;
+            body: bytes, body_stream: opt[chan[bytes]], content_length: int,
+            ca_path: str, deadline: until) -> result[Response, str] {
+    let prx = resolve_proxy(c, u);
+    guard let proxy = prx else let e = err_of(prx) {
+        return err(e);
+    }
+    // The key includes the CA bundle and proxy configuration: a connection
+    // verified against one trust anchor or dialed through one proxy must
+    // never be handed to a request that asked for another.
+    let key = origin_of(u) + "|" + ca_path + "|" + proxy.key;
     let pooled = c.max_idle_per_host > 0;
+    let h2_enabled = c.enable_http2 && u.scheme == "https";
     let force_fresh = false;
+    let has_req_stream = false;
+    if let _bs = body_stream {
+        has_req_stream = true;
+    }
 
     while true {
+        if h2_enabled && pooled && !force_fresh {
+            let h2l = take_h2(c, key);
+            if h2l.found {
+                let res = call_h2_buffered(h2l.h2, method, u, headers, body,
+                                           body_stream, content_length, deadline);
+                if let h2r = res {
+                    return h2_response_to_httpc(h2r);
+                }
+                let e = err_of(res);
+                evict_h2(c, h2l.id);
+                if !has_req_stream && should_retry_h2_err(e, true, method, deadline) {
+                    force_fresh = true;
+                    continue;
+                }
+                return err(e);
+            }
+        }
+
         let reused = false;
         let t = Transport { fd: 0, ssl: nullptr };
         if pooled && !force_fresh {
@@ -925,20 +2020,52 @@ fn exchange(c: Client, method: str, u: Url, headers: map[str]str,
                 t = lease.t;
             }
         }
+        let negotiated_h2 = false;
         if !reused {
-            let cr = connect(u, ca_path, deadline);
-            guard let fresh = cr else let e = err_of(cr) {
+            let offer_h2 = h2_enabled;
+            let cr = connect_with_proxy(u, proxy, ca_path, offer_h2, deadline);
+            guard let dialed = cr else let e = err_of(cr) {
                 return err(e);
             }
-            t = fresh;
+            t = dialed.t;
+            negotiated_h2 = dialed.is_h2;
             count_dial(c);
         }
 
-        let can_retry = reused && idempotent(method);
+        if negotiated_h2 {
+            let sr = http2.client_start(http2.transport_tls(t.ssl),
+                                        h2_limits_for_client());
+            guard let fresh_h2 = sr else let e = err_of(sr) {
+                tr_close(t);
+                return err(e);
+            }
+            let active_h2 = fresh_h2;
+            let active_id = 0;
+            if pooled {
+                let leased = put_h2(c, key, fresh_h2);
+                active_h2 = leased.h2;
+                active_id = leased.id;
+            }
+            let res = call_h2_buffered(active_h2, method, u, headers, body,
+                                       body_stream, content_length, deadline);
+            if !pooled {
+                http2.client_close(active_h2);
+            }
+            if let h2r = res {
+                return h2_response_to_httpc(h2r);
+            }
+            let e = err_of(res);
+            if pooled {
+                evict_h2(c, active_id);
+            }
+            return err(e);
+        }
 
-        let raw = serialize(method, u, headers, body, pooled);
-        let sr = tr_send(t, raw, deadline);
-        guard let _n = sr else let e = err_of(sr) {
+        let can_retry = reused && idempotent(method) && !has_req_stream;
+
+        let sr = send_h1_request(t, method, u, headers, body, body_stream,
+                                 content_length, pooled, proxy, deadline);
+        guard let _ok = sr else let e = err_of(sr) {
             tr_close(t);
             if can_retry && !until_hit(deadline) {
                 force_fresh = true;
@@ -967,6 +2094,149 @@ fn exchange(c: Client, method: str, u: Url, headers: map[str]str,
             tr_close(t);
         }
         return ok(resp);
+    }
+    return err("unreachable");
+}
+
+fn h2_stream_to_httpc(c: Client, key: str, st: http2.Stream,
+                       oneshot_h2: opt[http2.Client]) -> StreamResponse {
+    let sc_int = 0;
+    if let n = to_int(st.status) {
+        sc_int = n;
+    }
+    let parsed = parse_h2_headers(st.headers);
+    let empty_r = Reader { t: Transport { fd: 0, ssl: nullptr },
+                           buf: b"", eof: true, got_any: true,
+                           http11: false };
+    return StreamResponse {
+        status: sc_int, status_text: "", proto: "HTTP/2",
+        headers: parsed.headers, url: "",
+        set_cookies: parsed.set_cookies, mode: BODY_H2,
+        r: empty_r, remaining: 0, chunk_rem: 0,
+        need_chunk_crlf: false, client: c, pool_key: key,
+        can_reuse: false, returned: true, eof: false,
+        closed: false, h2_stream: some(st), h2_oneshot: oneshot_h2
+    };
+}
+
+fn open_exchange(c: Client, method: str, u: Url, headers: map[str]str,
+                 body: bytes, body_stream: opt[chan[bytes]],
+                 content_length: int, ca_path: str, deadline: until)
+        -> result[StreamResponse, str] {
+    let prx = resolve_proxy(c, u);
+    guard let proxy = prx else let e = err_of(prx) {
+        return err(e);
+    }
+    let key = origin_of(u) + "|" + ca_path + "|" + proxy.key;
+    let pooled = c.max_idle_per_host > 0;
+    let h2_enabled = c.enable_http2 && u.scheme == "https";
+    let force_fresh = false;
+    let auth = host_header(u);
+    let has_req_stream = false;
+    if let _bs = body_stream {
+        has_req_stream = true;
+    }
+
+    while true {
+        if h2_enabled && pooled && !force_fresh {
+            let h2l = take_h2(c, key);
+            if h2l.found {
+                let h2_hs = map_to_h2_headers(headers, true);
+                let sr = http2.client_open_stream(h2l.h2, method, u.scheme, auth,
+                                                  clean_target(u.path), h2_hs,
+                                                  body, body_stream,
+                                                  content_length, deadline);
+                if let st = sr {
+                    return ok(h2_stream_to_httpc(c, key, st, none));
+                }
+                let e = err_of(sr);
+                evict_h2(c, h2l.id);
+                if !has_req_stream && should_retry_h2_err(e, true, method, deadline) {
+                    force_fresh = true;
+                    continue;
+                }
+                return err(e);
+            }
+        }
+
+        let reused = false;
+        let t = Transport { fd: 0, ssl: nullptr };
+        if pooled && !force_fresh {
+            let lease = take_idle(c, key);
+            if lease.found {
+                reused = true;
+                t = lease.t;
+            }
+        }
+        let negotiated_h2 = false;
+        if !reused {
+            let offer_h2 = h2_enabled;
+            let cr = connect_with_proxy(u, proxy, ca_path, offer_h2, deadline);
+            guard let dialed = cr else let e = err_of(cr) {
+                return err(e);
+            }
+            t = dialed.t;
+            negotiated_h2 = dialed.is_h2;
+            count_dial(c);
+        }
+
+        if negotiated_h2 {
+            let sr = http2.client_start(http2.transport_tls(t.ssl),
+                                        h2_limits_for_client());
+            guard let fresh_h2 = sr else let e = err_of(sr) {
+                tr_close(t);
+                return err(e);
+            }
+            let active_h2 = fresh_h2;
+            let active_id = 0;
+            let oneshot_h2: opt[http2.Client] = some(active_h2);
+            if pooled {
+                let leased = put_h2(c, key, fresh_h2);
+                active_h2 = leased.h2;
+                active_id = leased.id;
+                oneshot_h2 = none;
+            }
+            let h2_hs = map_to_h2_headers(headers, true);
+            let or = http2.client_open_stream(active_h2, method, u.scheme, auth,
+                                              clean_target(u.path), h2_hs,
+                                              body, body_stream,
+                                              content_length, deadline);
+            guard let st = or else let e = err_of(or) {
+                if pooled {
+                    evict_h2(c, active_id);
+                } else {
+                    http2.client_close(active_h2);
+                }
+                return err(e);
+            }
+            return ok(h2_stream_to_httpc(c, key, st, oneshot_h2));
+        }
+
+        let can_retry = reused && idempotent(method) && !has_req_stream;
+
+        let sr = send_h1_request(t, method, u, headers, body, body_stream,
+                                 content_length, pooled, proxy, deadline);
+        guard let _ok = sr else let e = err_of(sr) {
+            tr_close(t);
+            if can_retry && !until_hit(deadline) {
+                force_fresh = true;
+                continue;
+            }
+            return err("send: " + e);
+        }
+
+        let r = Reader { t: t, buf: b"", eof: false, got_any: false,
+                         http11: false };
+        let hr = read_response_head(r, deadline);
+        guard let head_resp = hr else let e = err_of(hr) {
+            tr_close(t);
+            if can_retry && !r.got_any && !until_hit(deadline) {
+                force_fresh = true;
+                continue;
+            }
+            return err(e);
+        }
+        return open_h1_stream_from_head(c, key, method, r, head_resp, pooled);
     }
     return err("unreachable");
 }
@@ -1612,22 +2882,69 @@ fn cookie_header(c: Client, u: Url) -> str {
 pub fn new_request(method: str, url: str) -> Request {
     let h: map[str]str = {};
     return Request { method: method, url: url, headers: h, body: b"",
-                     max_redirects: 5, ca_path: "" };
+                     max_redirects: 5, ca_path: "", body_stream: none,
+                     content_length: -1 };
+}
+
+pub fn set_body_stream(req: Request, ch: chan[bytes], content_length: int) {
+    req.body_stream = some(ch);
+    req.content_length = content_length;
+}
+
+fn clone_headers(src: map[str]str) -> map[str]str {
+    let dst: map[str]str = {};
+    for k, v in src {
+        dst[k] = v;
+    }
+    return dst;
+}
+
+fn hop_headers(c: Client, u: Url, headers: map[str]str) -> map[str]str {
+    let hop = headers;
+    let jar_cookies = cookie_header(c, u);
+    if jar_cookies != "" {
+        let merged: map[str]str = {};
+        let placed = false;
+        for k, v in headers {
+            if strings.to_lower(k) == "cookie" {
+                merged[k] = v + "; " + jar_cookies;
+                placed = true;
+            } else {
+                merged[k] = v;
+            }
+        }
+        if !placed {
+            merged["Cookie"] = jar_cookies;
+        }
+        hop = merged;
+    }
+    return hop;
+}
+
+fn strip_cross_origin_headers(headers: map[str]str) -> map[str]str {
+    let clean: map[str]str = {};
+    for k, v in headers {
+        let lk = strings.to_lower(k);
+        if lk != "authorization" && lk != "cookie" &&
+           lk != "proxy-authorization" {
+            clean[k] = v;
+        }
+    }
+    return clean;
 }
 
 fn run(c: Client, req: Request, deadline: until) -> result[Response, str] {
     let url = req.url;
     let method = req.method;
     let body = req.body;
+    let body_stream = req.body_stream;
+    let content_length = req.content_length;
     let left = req.max_redirects;
     let ca_path = req.ca_path;
 
     // A private copy: adding Accept-Encoding, or stripping credentials on
     // a redirect, must not reach back into the caller's Request.
-    let headers: map[str]str = {};
-    for k, v in req.headers {
-        headers[k] = v;
-    }
+    let headers = clone_headers(req.headers);
     let we_decode = !caller_set(headers, "accept-encoding");
     if we_decode {
         headers["Accept-Encoding"] = "gzip, deflate";
@@ -1638,31 +2955,10 @@ fn run(c: Client, req: Request, deadline: until) -> result[Response, str] {
         guard let u = ur else let e = err_of(ur) {
             return err(e);
         }
+        let hop = hop_headers(c, u, headers);
 
-        // Cookies are computed per HOP, not once per request: a redirect
-        // to another host must carry that host's cookies, not the first
-        // one's, and a cookie set by a 302 must reach the page it
-        // redirects to -- which is how nearly every login flow works.
-        let hop = headers;
-        let jar_cookies = cookie_header(c, u);
-        if jar_cookies != "" {
-            let merged: map[str]str = {};
-            let placed = false;
-            for k, v in headers {
-                if strings.to_lower(k) == "cookie" {
-                    merged[k] = v + "; " + jar_cookies;
-                    placed = true;
-                } else {
-                    merged[k] = v;
-                }
-            }
-            if !placed {
-                merged["Cookie"] = jar_cookies;
-            }
-            hop = merged;
-        }
-
-        let rr = exchange(c, method, u, hop, body, ca_path, deadline);
+        let rr = exchange(c, method, u, hop, body, body_stream, content_length,
+                          ca_path, deadline);
         guard let resp = rr else let e = err_of(rr) {
             return err(e);
         }
@@ -1671,8 +2967,6 @@ fn run(c: Client, req: Request, deadline: until) -> result[Response, str] {
 
         if !is_redirect(resp.status) || left <= 0 ||
            !has(resp.headers, "location") {
-            // A 3xx with nowhere to go is the server's answer, not an
-            // error of ours -- hand it back rather than inventing one.
             if we_decode {
                 let dr = decode_body(resp);
                 guard let _d = dr else let e = err_of(dr) {
@@ -1690,25 +2984,92 @@ fn run(c: Client, req: Request, deadline: until) -> result[Response, str] {
         guard let nu = nr else let e = err_of(nr) {
             return err("redirect: " + e);
         }
-
-        // Credentials must not cross an origin. A redirect to another
-        // host is exactly how a token gets exfiltrated, and the server
-        // that sent the Location chose where it points.
         if origin_of(nu) != origin_of(u) {
-            let clean: map[str]str = {};
-            for k, v in headers {
-                let lk = strings.to_lower(k);
-                if lk != "authorization" && lk != "cookie" &&
-                   lk != "proxy-authorization" {
-                    clean[k] = v;
-                }
-            }
-            headers = clean;
+            headers = strip_cross_origin_headers(headers);
         }
 
         let nm = method_after(resp.status, method);
         if nm != method {
             body = b"";
+            body_stream = none;
+            content_length = -1;
+        } else if let _bs = body_stream {
+            return err("cannot replay streaming request body on redirect");
+        }
+        method = nm;
+        url = next;
+        left = left - 1;
+    }
+    return err("unreachable");
+}
+
+fn drain_redirect_stream(sr: StreamResponse, deadline: until) {
+    if sr.mode != BODY_H2 && sr.mode != BODY_EOF {
+        let skipped = 0;
+        while skipped <= 65536 {
+            let rr = stream_read(sr, deadline);
+            guard let opt_chunk = rr else { break; }
+            guard let chunk = opt_chunk else { break; }
+            skipped = skipped + len(chunk);
+        }
+    }
+    stream_close(sr);
+}
+
+fn run_open(c: Client, req: Request, deadline: until)
+        -> result[StreamResponse, str] {
+    let url = req.url;
+    let method = req.method;
+    let body = req.body;
+    let body_stream = req.body_stream;
+    let content_length = req.content_length;
+    let left = req.max_redirects;
+    let ca_path = req.ca_path;
+    let headers = clone_headers(req.headers);
+
+    while true {
+        let ur = parse_url(url);
+        guard let u = ur else let e = err_of(ur) {
+            return err(e);
+        }
+        let hop = hop_headers(c, u, headers);
+
+        let or = open_exchange(c, method, u, hop, body, body_stream,
+                               content_length, ca_path, deadline);
+        guard let sr = or else let e = err_of(or) {
+            return err(e);
+        }
+        sr.url = url;
+        store_cookies(c, u, sr.set_cookies);
+
+        if !is_redirect(sr.status) || left <= 0 ||
+           !has(sr.headers, "location") {
+            return ok(sr);
+        }
+
+        let loc = sr.headers["location"];
+        let status = sr.status;
+        drain_redirect_stream(sr, deadline);
+
+        let lr = resolve_location(u, loc);
+        guard let next = lr else let e = err_of(lr) {
+            return err(e);
+        }
+        let nr = parse_url(next);
+        guard let nu = nr else let e = err_of(nr) {
+            return err("redirect: " + e);
+        }
+        if origin_of(nu) != origin_of(u) {
+            headers = strip_cross_origin_headers(headers);
+        }
+
+        let nm = method_after(status, method);
+        if nm != method {
+            body = b"";
+            body_stream = none;
+            content_length = -1;
+        } else if let _bs = body_stream {
+            return err("cannot replay streaming request body on redirect");
         }
         method = nm;
         url = next;
@@ -1738,6 +3099,11 @@ pub fn client_head(c: Client, url: str, deadline: until)
     return run(c, new_request("HEAD", url), deadline);
 }
 
+pub fn client_open(c: Client, req: Request, deadline: until)
+        -> result[StreamResponse, str] {
+    return run_open(c, req, deadline);
+}
+
 pub fn client_post(c: Client, url: str, content_type: str, body: bytes,
                    deadline: until) -> result[Response, str] {
     let r = new_request("POST", url);
@@ -1762,12 +3128,19 @@ pub fn idle_count(c: Client) -> int {
 // test counting connections, does.
 pub fn close_idle(c: Client) {
     mutex_lock(c.lock);
-    for it in c.idle {
+    let h1 = c.idle;
+    let h2s = c.h2_pool;
+    let none_idle: [Idle] = [];
+    let none_h2: [H2Entry] = [];
+    c.idle = none_idle;
+    c.h2_pool = none_h2;
+    mutex_unlock(c.lock);
+    for it in h1 {
         tr_close(it.t);
     }
-    let none_idle: [Idle] = [];
-    c.idle = none_idle;
-    mutex_unlock(c.lock);
+    for e in h2s {
+        http2.client_close(e.h2);
+    }
 }
 
 // ---- one-shot -----------------------------------------------------------
@@ -1779,6 +3152,10 @@ fn oneshot() -> Client {
     let c = new_client();
     c.max_idle_per_host = 0;
     return c;
+}
+
+pub fn open(req: Request, deadline: until) -> result[StreamResponse, str] {
+    return run_open(oneshot(), req, deadline);
 }
 
 pub fn send(req: Request, deadline: until) -> result[Response, str] {
@@ -1809,10 +3186,21 @@ pub fn post(url: str, content_type: str, body: bytes,
 // they are thin wrappers over the client_ functions rather than calls to
 // the same-named ones.
 
+impl Request {
+    pub fn set_body_stream(self: Request, ch: chan[bytes], content_length: int) {
+        set_body_stream(self, ch, content_length);
+    }
+}
+
 impl Client {
     pub fn send(self: Client, req: Request, deadline: until)
                 -> result[Response, str] {
         return run(self, req, deadline);
+    }
+
+    pub fn open(self: Client, req: Request, deadline: until)
+                -> result[StreamResponse, str] {
+        return client_open(self, req, deadline);
     }
 
     pub fn get(self: Client, url: str, deadline: until)
@@ -1832,6 +3220,30 @@ impl Client {
 
     pub fn idle_count(self: Client) -> int {
         return idle_count(self);
+    }
+
+    pub fn h2_count(self: Client) -> int {
+        return h2_count(self);
+    }
+
+    pub fn enable_http2(self: Client) {
+        enable_http2(self);
+    }
+
+    pub fn disable_http2(self: Client) {
+        disable_http2(self);
+    }
+
+    pub fn set_proxy(self: Client, proxy_url: str) {
+        set_proxy(self, proxy_url);
+    }
+
+    pub fn set_no_proxy(self: Client, no_proxy_list: str) {
+        set_no_proxy(self, no_proxy_list);
+    }
+
+    pub fn disable_proxy(self: Client) {
+        disable_proxy(self);
     }
 
     pub fn close_idle(self: Client) {
@@ -1858,5 +3270,25 @@ impl Client {
 impl Response {
     pub fn header(self: Response, name: str) -> opt[str] {
         return header(self, name);
+    }
+}
+
+impl StreamResponse {
+    pub fn read(self: StreamResponse, deadline: until)
+                -> result[opt[bytes], str] {
+        return stream_read(self, deadline);
+    }
+
+    pub fn read_all(self: StreamResponse, max_bytes: int, deadline: until)
+                    -> result[bytes, str] {
+        return stream_read_all(self, max_bytes, deadline);
+    }
+
+    pub fn close(self: StreamResponse) {
+        stream_close(self);
+    }
+
+    pub fn header(self: StreamResponse, name: str) -> opt[str] {
+        return stream_header(self, name);
     }
 }
