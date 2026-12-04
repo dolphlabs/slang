@@ -1966,6 +1966,7 @@ SL_API void sl_fault_print(sl_fault f, int newline) {
 typedef struct {
     int done;
     int panicked;
+    int inline_only;
     char *err;
     unsigned char *val;
     size_t valsz;
@@ -1978,7 +1979,8 @@ typedef struct {
 static void sl_gc_trace_join(void *p, void (*mark)(void *)) {
     sl_join *j = (sl_join *)p;
     mark(j->err);
-    mark(j->val);
+    if (!j->inline_only)
+        mark(j->val);
     if (!j->done || j->panicked) return;
     sl_gc_mark_slot(j->val, j->valsz, j->val_is_ptr, mark);
 }
@@ -1989,6 +1991,20 @@ SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
     j->val_is_ptr = val_is_ptr;
     j->val = (unsigned char *)sl_gc_alloc_owned(valsz > 0 ? valsz : 1, j);
     pthread_mutex_init(&j->mu, NULL);
+    return j;
+}
+
+/* Lock-free single-object join for joined spawns executed in place via
+ * sl_protect_run on the caller's own task: embeds the return slot
+ * directly after the mutex-free prefix and skips pthread_mutex_init. */
+SL_API sl_join *sl_join_new_inline(size_t valsz, int val_is_ptr) {
+    size_t base = (offsetof(sl_join, mu) + 15) & ~(size_t)15;
+    sl_join *j = (sl_join *)sl_gc_alloc(base + (valsz > 0 ? valsz : 1),
+                                        sl_gc_trace_join);
+    j->inline_only = 1;
+    j->valsz = valsz;
+    j->val_is_ptr = val_is_ptr;
+    j->val = (unsigned char *)j + base;
     return j;
 }
 
@@ -2013,6 +2029,19 @@ static void sl_join_wake(sl_join *j) {
  * barrier runs after the unlock -- remembering can malloc -- and inside
  * the same preempt bracket, so no collection comes between. */
 SL_API void sl_join_finish(sl_join *j, const void *val) {
+    if (j->inline_only) {
+        if (!j->done) {
+            int stored = 0;
+            if (val && j->valsz) {
+                memcpy(j->val, val, j->valsz);
+                stored = 1;
+            }
+            j->done = 1;
+            if (stored)
+                sl_gc_remember_obj((sl_gc_obj *)j - 1);
+        }
+        return;
+    }
     sl_rt_preempt_disable();
     pthread_mutex_lock(&j->mu);
     int stored = 0;
@@ -2032,6 +2061,18 @@ SL_API void sl_join_finish(sl_join *j, const void *val) {
 
 static void sl_join_fail(void *jp, const char *msg) {
     sl_join *j = (sl_join *)jp;
+    if (j->inline_only) {
+        char *err = sl_strdup(msg);
+        if (!j->done) {
+            j->panicked = 1;
+            j->err = err;
+            j->done = 1;
+            sl_gc_remember_obj((sl_gc_obj *)j - 1);
+        } else {
+            free(err);
+        }
+        return;
+    }
     sl_rt_preempt_disable();
     /* Allocated before the lock: never allocate GC memory holding one. */
     char *err = sl_strdup(msg);
@@ -2051,6 +2092,12 @@ static void sl_join_fail(void *jp, const char *msg) {
 }
 
 SL_API int sl_join_wait(sl_join *j, void *out) {
+    if (j->inline_only) {
+        int ok = !j->panicked;
+        if (ok && out && j->valsz)
+            memcpy(out, j->val, j->valsz);
+        return ok;
+    }
     sl_rt_preempt_disable();
     pthread_mutex_lock(&j->mu);
     while (!j->done) {
