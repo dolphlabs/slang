@@ -120,8 +120,8 @@
   <div class="hero-shade" aria-hidden="true"></div>
 
   <div class="hero-inner">
-    <a class="pill" href="https://github.com/dolphlabs/slang/releases/tag/v0.3.1">
-      <span class="pill-tag">v0.3.1 rex</span>
+    <a class="pill" href="https://github.com/dolphlabs/slang/releases/tag/v0.3.2">
+      <span class="pill-tag">v0.3.2 rex</span>
       <span class="pill-long">{{hero.pill_long}}</span>
       <span class="pill-short">{{hero.pill_short}}</span>
       <span aria-hidden="true">→</span>
@@ -155,11 +155,11 @@
         <dd>{{stats.tokens_desc}}</dd>
       </div>
       <div class="stat">
-        <dt><span class="stat-num">{{n:2.9}}</span> MB</dt>
+        <dt><span class="stat-num">{{n:8}}</span> MB</dt>
         <dd>{{stats.mem_desc}}</dd>
       </div>
       <div class="stat">
-        <dt><span class="stat-num">{{n:1.5}}×</span> Go</dt>
+        <dt><span class="stat-num">{{n:1.39}}</span> ms</dt>
         <dd>{{stats.cpu_desc}}</dd>
       </div>
     </dl>
@@ -224,7 +224,7 @@
 
       <div class="card perf-rps">
         <span class="card-kicker">{{perf.rps_kicker}}</span>
-        <p class="big-num">{{n:38065}} <small>req/s</small></p>
+        <p class="big-num">{{n:319133}} <small>req/s</small></p>
         <p class="card-text">{{perf.rps_text}}</p>
       </div>
 
@@ -666,7 +666,7 @@ println(sqlite3_libversion());</code></pre>
     </div>
     <div class="code-card install-code">
       <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>{{install.terminal}}</span><button type="button" class="copy" data-copy="install-cmds" data-copied="{{text:install.copied}}" data-failed="{{text:install.copy_failed}}">{{install.copy}}</button></div>
-      <pre id="install-cmds"><code data-lang="shell">~$ git clone -b v0.3.1 https://github.com/dolphlabs/slang && cd slang
+      <pre id="install-cmds"><code data-lang="shell">~$ git clone -b v0.3.2 https://github.com/dolphlabs/slang && cd slang
 ~/slang$ sudo make install
 ~/slang$ slangc new hello && cd hello
 ~/hello$ slangc main.sl --run
