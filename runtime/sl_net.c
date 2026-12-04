@@ -213,37 +213,29 @@ typedef struct sl_reactor_slot {
        slot's padding on both reactors; a false match needs 32768 closes of
        one number inside one op. */
     uint16_t closes;
-#if defined(SL_REACTOR_EPOLL)
     /* A persistent fd's edge arrived with nobody waiting in this
        direction: the next wait returns at once, for its caller to retry,
        instead of parking for an edge that has already passed. */
     uint8_t ready;
     /* The READ slot only: SL_REACTOR_PERSIST_*, the fd's registration. */
     uint8_t persist;
-#endif
 } sl_reactor_slot;
 
-#if defined(SL_REACTOR_EPOLL)
 /* A connected socket (accept, dial) is registered once, edge-triggered for
  * both directions, the way Go's netpoller registers every fd, instead of
- * one-shot and re-armed with an epoll_ctl on every wait: 1.8 of those a
- * request on the PG routes (todo.md R3). An edge with no waiter sets the
+ * one-shot and re-armed on every wait. An edge with no waiter sets the
  * slot's `ready`, and an edge with one wakes it without a generation
  * check, since any wake there is at worst spurious: every wait on such a
  * fd is its caller's retry loop around a non-blocking call.
  *
  * Opt-in, because it needs every close of the fd to drop the registration
  * first (sl_reactor_forget) -- else a reused number looks registered and
- * its first wait parks for an edge that is never asked for. The runtime
- * closes connected sockets in a handful of places that all do; pipes,
- * eventfds, stdin, a listener and a socket still connecting are closed
- * raw in many more, so they keep the one-shot registration. The forget is
- * an EPOLL_CTL_DEL, not left to close(2): sockets are not close-on-exec,
- * and while a spawned child holds the file open the registration outlives
- * the parent's fd. */
+ * its first wait parks for an edge that is never asked for. */
 #define SL_REACTOR_PERSIST_NONE   0
 #define SL_REACTOR_PERSIST_MARKED 1  /* registered at its first wait */
 #define SL_REACTOR_PERSIST_ADDED  2
+#if defined(SL_REACTOR_KQUEUE)
+#define SL_REACTOR_KQUEUE_PERSIST_UDATA ((void *)(uintptr_t)0x8000000000000000ULL)
 #endif
 /* Set from the waiters' take until close(2) has returned: the fd is still
  * open then, so an op that starts in between reads the new count, gets
@@ -367,22 +359,24 @@ static void sl_reactor_wq_unlink(sl_reactor_wq *q, sl_task *t) {
  * an extra reactor wakeup that itself scanned again. */
 static _Atomic long long sl_reactor_wake_at = LLONG_MAX;
 
-#if defined(SL_REACTOR_EPOLL)
 /* An idle worker polls the reactor's set itself instead of sleeping
  * (sl_net_worker_poll), the way Go's scheduler polls its netpoller: what
  * it finds ready it runs next, with no reactor-thread wakeup and no
- * handoff in between. One poller at a time (sl_poller_active). It waits
- * on its own outer set holding the reactor's set and a break eventfd, so
- * work queued while it sleeps (sl_net_poll_break) wakes it and only it.
- * The reactor thread steps aside while a worker polls and takes the set
- * back, within SL_REACTOR_TICK_NS, once none does. */
+ * handoff in between. One poller at a time (sl_poller_active). On epoll
+ * it waits on its own outer set holding the reactor's set and a break
+ * eventfd; on kqueue it waits directly on sl_reactor_fd with an
+ * EVFILT_USER break ident, so work queued while it sleeps
+ * (sl_net_poll_break) wakes it and only it. The reactor thread steps
+ * aside while a worker polls and takes the set back, within
+ * SL_REACTOR_TICK_NS, once none does. */
 #define SL_REACTOR_TICK_NS 2000000L
-static int sl_poll_outer_fd = -1;
-static int sl_poll_break_efd = -1;
-static char sl_poll_break_token, sl_poll_inner_token;
 static _Atomic int sl_poller_active = 0;
 static _Atomic int sl_poller_sleeping = 0;
 static _Atomic int sl_poll_break_sent = 0;
+#if defined(SL_REACTOR_EPOLL)
+static int sl_poll_outer_fd = -1;
+static int sl_poll_break_efd = -1;
+static char sl_poll_break_token, sl_poll_inner_token;
 #endif
 static _Atomic unsigned long long sl_reactor_reg_gen = 0;
 
@@ -393,8 +387,9 @@ static _Atomic unsigned long long sl_reactor_reg_gen = 0;
  * waiter told this must not touch the fd again, because its number may
  * already belong to another connection. */
 #define SL_REACTOR_CLOSED (-4)
-#define SL_REACTOR_SHUTDOWN_IDENT 0xDEADBEEF
-#define SL_REACTOR_TIMER_IDENT    0xDEADBEEE
+#define SL_REACTOR_SHUTDOWN_IDENT   0xDEADBEEF
+#define SL_REACTOR_TIMER_IDENT      0xDEADBEEE
+#define SL_REACTOR_POLL_BREAK_IDENT 0xDEADBEED
 
 /* The reactor computes how long to sleep from the deadlines already on
  * the waiting lists, and only then blocks. A task that registers a
@@ -630,15 +625,25 @@ static void sl_reactor_register_persistent(int fd, sl_reactor_slot *rs) {
     rs->persist = SL_REACTOR_PERSIST_NONE;
     sl_reactor_arm(fd);
 }
+#else
+static void sl_reactor_register_persistent_kq(int fd, int rw,
+                                              sl_reactor_slot *slot) {
+    struct kevent kev;
+    EV_SET(&kev, fd, rw == SL_REACTOR_READ ? EVFILT_READ : EVFILT_WRITE,
+           EV_ADD | EV_CLEAR, 0, 0, SL_REACTOR_KQUEUE_PERSIST_UDATA);
+    int rc = kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+    if (sl_reactor_stat_enabled())
+        atomic_fetch_add_explicit(&sl_reactor_stat_regs, 1,
+                                  memory_order_relaxed);
+    slot->persist = (rc == 0) ? SL_REACTOR_PERSIST_ADDED : SL_REACTOR_PERSIST_NONE;
+}
 #endif
 
 /* fd is a connected socket whose every close goes through
- * sl_reactor_forget: register it persistently at its first wait. A no-op
- * on kqueue, which keeps one-shot knotes. */
+ * sl_reactor_forget: register it persistently at its first wait. */
 static void sl_reactor_mark_persistent(int fd) {
     if (fd < 0)
         return;
-#if defined(SL_REACTOR_EPOLL)
     sl_rt_preempt_disable();
     sl_reactor_wq *q = &sl_reactor_wqs[sl_reactor_wq_for(fd)];
     pthread_mutex_lock(&q->mu);
@@ -647,18 +652,14 @@ static void sl_reactor_mark_persistent(int fd) {
     sl_reactor_slot *wr = sl_reactor_slot_at(fd, SL_REACTOR_WRITE, 1);
     if (rd && wr) {
         rd->persist = SL_REACTOR_PERSIST_MARKED;
+#if defined(SL_REACTOR_KQUEUE)
+        wr->persist = SL_REACTOR_PERSIST_MARKED;
+#endif
         rd->ready = 0;
         wr->ready = 0;
     }
     pthread_mutex_unlock(&q->mu);
     sl_rt_preempt_enable();
-#else
-    /* A connected socket's number may still carry a close of its previous
-       owner's that is finishing on another thread. */
-    sl_rt_preempt_disable();
-    sl_reactor_clear_closing(fd);
-    sl_rt_preempt_enable();
-#endif
 }
 
 /* Before close(2) of any fd that may have been marked: drops its
@@ -667,7 +668,6 @@ static void sl_reactor_mark_persistent(int fd) {
  * registration finds the fd no longer ADDED and is ignored. Cheap for a
  * fd never marked: one lock, no syscall. */
 static void sl_reactor_forget(int fd) {
-#if defined(SL_REACTOR_EPOLL)
     if (fd < 0)
         return;
     sl_rt_preempt_disable();
@@ -675,6 +675,7 @@ static void sl_reactor_forget(int fd) {
     pthread_mutex_lock(&q->mu);
     sl_reactor_slot *rd = sl_reactor_slot_at(fd, SL_REACTOR_READ, 0);
     sl_reactor_slot *wr = sl_reactor_slot_at(fd, SL_REACTOR_WRITE, 0);
+#if defined(SL_REACTOR_EPOLL)
     if (rd) {
         if (rd->persist == SL_REACTOR_PERSIST_ADDED)
             epoll_ctl(sl_reactor_fd, EPOLL_CTL_DEL, fd, NULL);
@@ -683,11 +684,26 @@ static void sl_reactor_forget(int fd) {
     }
     if (wr)
         wr->ready = 0;
+#else
+    struct kevent kevs[2];
+    int nk = 0;
+    if (rd && rd->persist == SL_REACTOR_PERSIST_ADDED)
+        EV_SET(&kevs[nk++], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    if (wr && wr->persist == SL_REACTOR_PERSIST_ADDED)
+        EV_SET(&kevs[nk++], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    if (nk > 0)
+        kevent(sl_reactor_fd, kevs, nk, NULL, 0, NULL);
+    if (rd) {
+        rd->persist = SL_REACTOR_PERSIST_NONE;
+        rd->ready = 0;
+    }
+    if (wr) {
+        wr->persist = SL_REACTOR_PERSIST_NONE;
+        wr->ready = 0;
+    }
+#endif
     pthread_mutex_unlock(&q->mu);
     sl_rt_preempt_enable();
-#else
-    (void)fd;
-#endif
 }
 
 /* fd's close count, for sl_reactor_wait_epoch: read once per op, before
@@ -736,12 +752,13 @@ static int sl_reactor_wait_epoch(int fd, int rw, int abort_on_shutdown,
         return -1;
     }
 #if defined(SL_REACTOR_KQUEUE)
-    uint32_t gen = ++slot->gen;
+    int persist = slot->persist != SL_REACTOR_PERSIST_NONE;
 #else
     sl_reactor_slot *rs = rw == SL_REACTOR_READ
                               ? slot
                               : sl_reactor_slot_at(fd, SL_REACTOR_READ, 1);
     int persist = rs && rs->persist != SL_REACTOR_PERSIST_NONE;
+#endif
     if (persist && slot->ready) {
         /* An edge came since the caller's last try: no park, no syscall;
            the caller tries again. */
@@ -750,8 +767,7 @@ static int sl_reactor_wait_epoch(int fd, int rw, int abort_on_shutdown,
         sl_rt_preempt_enable();
         return 0;
     }
-    ++slot->gen;
-#endif
+    uint32_t gen = ++slot->gen;
     slot->task = sl_reactor_self;
     sl_reactor_self->wait_fd = fd;
     sl_reactor_self->wait_rw = rw;
@@ -765,14 +781,19 @@ static int sl_reactor_wait_epoch(int fd, int rw, int abort_on_shutdown,
     sl_reactor_self->on_wq = 1;
     sl_reactor_shard_count(sl_reactor_shard_for(fd), 0);
 #if defined(SL_REACTOR_KQUEUE)
-    struct kevent kev;
-    EV_SET(&kev, fd, rw == SL_REACTOR_READ ? EVFILT_READ : EVFILT_WRITE,
-           EV_ADD | EV_ONESHOT, 0, 0, (void *)(uintptr_t)gen);
-    kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
-    if (sl_reactor_stat_enabled())
-        atomic_fetch_add_explicit(&sl_reactor_stat_regs, 1,
-                                  memory_order_relaxed);
+    if (slot->persist == SL_REACTOR_PERSIST_MARKED)
+        sl_reactor_register_persistent_kq(fd, rw, slot);
+    if (slot->persist == SL_REACTOR_PERSIST_NONE) {
+        struct kevent kev;
+        EV_SET(&kev, fd, rw == SL_REACTOR_READ ? EVFILT_READ : EVFILT_WRITE,
+               EV_ADD | EV_ONESHOT, 0, 0, (void *)(uintptr_t)gen);
+        kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+        if (sl_reactor_stat_enabled())
+            atomic_fetch_add_explicit(&sl_reactor_stat_regs, 1,
+                                      memory_order_relaxed);
+    }
 #else
+    (void)gen;
     if (!persist)
         sl_reactor_arm(fd);
     else if (rs->persist == SL_REACTOR_PERSIST_MARKED)
@@ -855,12 +876,11 @@ static void sl_reactor_take_slot(sl_reactor_wq *q, int fd, int rw,
     *ready = t;
 }
 
-#if defined(SL_REACTOR_EPOLL)
 /* A persistent fd's edge in direction rw: wakes its waiter, whoever that
  * is now, or, with none, leaves `ready` for the next wait. Under the
  * list's lock. */
 static void sl_reactor_take_edge(sl_reactor_wq *q, int fd, int rw,
-                                 sl_task **ready) {
+                                 sl_task **ready_list) {
     sl_reactor_slot *slot = sl_reactor_slot_at(fd, rw, 0);
     if (!slot)
         return;
@@ -872,10 +892,9 @@ static void sl_reactor_take_edge(sl_reactor_wq *q, int fd, int rw,
     }
     slot->task = NULL;
     sl_reactor_wq_unlink(q, t);
-    t->next = *ready;
-    *ready = t;
+    t->next = *ready_list;
+    *ready_list = t;
 }
-#endif
 
 /* The tasks `events` (n of them, from this reactor's kqueue or epoll
  * set) make ready, onto `ready`: shared by the reactor thread and a
@@ -894,12 +913,15 @@ static void sl_reactor_take_events(struct epoll_event *events, int n, sl_task **
            data.ptr is not a task pointer on these events. */
 #if defined(SL_REACTOR_KQUEUE)
         if (events[i].filter == EVFILT_USER &&
-            events[i].ident == SL_REACTOR_TIMER_IDENT)
+            (events[i].ident == SL_REACTOR_TIMER_IDENT ||
+             events[i].ident == SL_REACTOR_POLL_BREAK_IDENT))
             continue;
-        int is_shutdown = events[i].filter == EVFILT_USER;
+        int is_shutdown = events[i].filter == EVFILT_USER &&
+                          events[i].ident == SL_REACTOR_SHUTDOWN_IDENT;
         int ev_fd = (int)events[i].ident;
         int ev_rw = events[i].filter == EVFILT_WRITE ? SL_REACTOR_WRITE : SL_REACTOR_READ;
-        uint32_t ev_gen = (uint32_t)(uintptr_t)events[i].udata;
+        void *ev_udata = events[i].udata;
+        uint32_t ev_gen = (uint32_t)(uintptr_t)ev_udata;
 #else
         if (events[i].data.ptr == &sl_reactor_timer_token) {
             uint64_t tx;
@@ -923,6 +945,21 @@ static void sl_reactor_take_events(struct epoll_event *events, int n, sl_task **
         sl_reactor_wq *q = &sl_reactor_wqs[sl_reactor_wq_for(ev_fd)];
         pthread_mutex_lock(&q->mu);
 #if defined(SL_REACTOR_KQUEUE)
+        if (ev_udata == SL_REACTOR_KQUEUE_PERSIST_UDATA) {
+            sl_reactor_slot *es = sl_reactor_slot_at(ev_fd, ev_rw, 0);
+            if (es && es->persist == SL_REACTOR_PERSIST_ADDED) {
+                sl_reactor_take_edge(q, ev_fd, ev_rw, &ready);
+                if (events[i].flags & (EV_EOF | EV_ERROR)) {
+                    int other = ev_rw == SL_REACTOR_READ ? SL_REACTOR_WRITE
+                                                         : SL_REACTOR_READ;
+                    sl_reactor_slot *os = sl_reactor_slot_at(ev_fd, other, 0);
+                    if (os && os->persist == SL_REACTOR_PERSIST_ADDED)
+                        sl_reactor_take_edge(q, ev_fd, other, &ready);
+                }
+            }
+            pthread_mutex_unlock(&q->mu);
+            continue;
+        }
         sl_reactor_take_slot(q, ev_fd, ev_rw, ev_gen, &ready);
 #else
         /* HUP and ERR are reported whatever was asked for, and end both
@@ -987,7 +1024,6 @@ static void sl_reactor_expire_due(long long now) {
     sl_reactor_resume_all(expired);
 }
 
-#if defined(SL_REACTOR_EPOLL)
 /* Queued work for a worker sleeping in sl_net_worker_poll: wake it, once
  * per sleep. Called after every run-queue push (sl_rt_netpoll_break_hook);
  * the fence pairs with the poller's between announcing its sleep and
@@ -998,8 +1034,14 @@ static void sl_net_poll_break(void) {
         return;
     if (atomic_exchange_explicit(&sl_poll_break_sent, 1, memory_order_acq_rel))
         return;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent kev;
+    EV_SET(&kev, SL_REACTOR_POLL_BREAK_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+#else
     uint64_t one = 1;
     sl_net_nudge(sl_poll_break_efd, &one, sizeof(one));
+#endif
 }
 
 /* An idle worker's turn at the reactor (sl_rt_netpoll_hook, from
@@ -1039,6 +1081,28 @@ static int sl_net_worker_poll(int block) {
         wait = 0;
     if (wait > SL_REACTOR_MAX_SLEEP_NS)
         wait = SL_REACTOR_MAX_SLEEP_NS;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent events[64];
+    int n = 0;
+    if (block) {
+        atomic_store_explicit(&sl_poller_sleeping, 1, memory_order_seq_cst);
+        atomic_thread_fence(memory_order_seq_cst);
+        if (atomic_load_explicit(&sl_global_runq_count, memory_order_relaxed) == 0) {
+            struct timespec ts;
+            ts.tv_sec = (time_t)(wait / 1000000000LL);
+            ts.tv_nsec = (long)(wait % 1000000000LL);
+            n = kevent(sl_reactor_fd, NULL, 0, events, 64, &ts);
+        } else {
+            struct timespec zero = {0, 0};
+            n = kevent(sl_reactor_fd, NULL, 0, events, 64, &zero);
+        }
+        atomic_store_explicit(&sl_poller_sleeping, 0, memory_order_seq_cst);
+        atomic_exchange_explicit(&sl_poll_break_sent, 0, memory_order_acq_rel);
+    } else {
+        struct timespec zero = {0, 0};
+        n = kevent(sl_reactor_fd, NULL, 0, events, 64, &zero);
+    }
+#else
     if (block) {
         atomic_store_explicit(&sl_poller_sleeping, 1, memory_order_seq_cst);
         atomic_thread_fence(memory_order_seq_cst);
@@ -1055,12 +1119,19 @@ static int sl_net_worker_poll(int block) {
     }
     struct epoll_event events[64];
     int n = epoll_wait(sl_reactor_fd, events, 64, 0);
+#endif
     sl_task *ready = NULL;
     if (n > 0)
         sl_reactor_take_events(events, n, &ready);
     if (sl_reactor_stat_enabled())
         atomic_fetch_add_explicit(&sl_reactor_stat_worker_polls, 1,
                                   memory_order_relaxed);
+    if (block && ready) {
+        sl_task *first = ready;
+        ready = first->next;
+        first->next = NULL;
+        sl_task_resume_local(first);
+    }
     sl_reactor_resume_all(ready);
     now = sl_now_ns();
     sl_reactor_expire_due(now);
@@ -1077,7 +1148,6 @@ static int sl_net_worker_poll(int block) {
     sl_rt_gc_checkin();
     return 1;
 }
-#endif
 
 static void *sl_reactor_thread(void *arg) {
     (void)arg;
@@ -1093,12 +1163,11 @@ static void *sl_reactor_thread(void *arg) {
             atomic_fetch_add_explicit(&sl_reactor_stat_loops, 1,
                                       memory_order_relaxed);
         sl_reactor_expire_due(now);
-#if defined(SL_REACTOR_EPOLL)
         /* A worker is polling in this thread's place (sl_net_worker_poll),
            or one did within the last tick -- workers between tasks poll
            every SL_NETPOLL_BUSY_NS: stay out of their way, and look again
-           in a moment. Blocked in epoll_wait instead, this thread woke for
-           every batch of events the workers would have found anyway.
+           in a moment. Blocked in epoll_wait/kevent instead, this thread
+           woke for every batch of events the workers would have found anyway.
            Deadlines come due on their watch, and when no worker has
            polled for a tick this thread takes the set back. */
         if (atomic_load_explicit(&sl_poller_active, memory_order_acquire) ||
@@ -1108,7 +1177,6 @@ static void *sl_reactor_thread(void *arg) {
             nanosleep(&tick, NULL);
             continue;
         }
-#endif
         now = sl_now_ns();
         soonest = atomic_load_explicit(&sl_reactor_wake_at,
                                        memory_order_seq_cst) - now;
@@ -1704,6 +1772,12 @@ SL_API void sl_reactor_start(void) {
     kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
     EV_SET(&kev, SL_REACTOR_TIMER_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
     kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL);
+    EV_SET(&kev, SL_REACTOR_POLL_BREAK_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    if (kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL) == 0 &&
+        !getenv("SLANG_NO_WORKER_POLL")) {
+        sl_rt_netpoll_break_hook = sl_net_poll_break;
+        sl_rt_netpoll_hook = sl_net_worker_poll;
+    }
 #else
     sl_reactor_fd = epoll_create1(EPOLL_CLOEXEC);
     if (sl_reactor_fd < 0) {
