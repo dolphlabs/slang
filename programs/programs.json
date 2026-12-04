@@ -1,5 +1,5 @@
 {
-  "recorded_with": "slangc 0.3.1",
+  "recorded_with": "slangc 0.3.2",
   "programs": [
     {
       "name": "hello",
