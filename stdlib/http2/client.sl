@@ -105,13 +105,9 @@ fn client_header_problem(h: Header) -> str {
     return "";
 }
 
-// One request as a writer message: its HEADERS (END_STREAM when there is
-// no body) and its body, which the writer frames under the peer's flow
-// control windows. Stream ids are odd and must increase on a connection
-// (RFC 9113 §5.1.1); this checks and records that.
-pub fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str,
-                          authority: str, path: str, headers: [Header],
-                          body: bytes) -> result[WMsg, str] {
+fn client_encode_request(cn: Conn, stream: int, method: str, scheme: str,
+                              authority: str, path: str, headers: [Header],
+                              content_length: int) -> result[bytes, str] {
     if stream < 1 || stream > 2147483647 || (stream & 1) == 0 {
         return err("http2 request: stream id must be odd and 1..2147483647");
     }
@@ -135,22 +131,44 @@ pub fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str,
     if len(authority) > 0 {
         hs = hs + [Header { name: ":authority", value: authority }];
     }
+    let has_cl = false;
     for h in headers {
         let problem = client_header_problem(h);
         if len(problem) > 0 {
             return err("http2 request: " + problem);
         }
+        if h.name == "content-length" {
+            has_cl = true;
+        }
     }
     hs = hs + headers;
+    if content_length >= 0 && !has_cl {
+        hs = hs + [Header { name: "content-length", value: to_str(content_length) }];
+    }
     let blk = encode_block(hs);
     if len(blk) > DEFAULT_MAX_FRAME {
         return err("http2 request: header block exceeds 16384 octets");
+    }
+    cn.local_stream = stream;
+    return ok(blk);
+}
+
+// One request as a writer message: its HEADERS (END_STREAM when there is
+// no body) and its body, which the writer frames under the peer's flow
+// control windows. Stream ids are odd and must increase on a connection
+// (RFC 9113 §5.1.1); this checks and records that.
+pub fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str,
+                          authority: str, path: str, headers: [Header],
+                          body: bytes) -> result[WMsg, str] {
+    let br = client_encode_request(cn, stream, method, scheme, authority,
+                                   path, headers, -1);
+    guard let blk = br else let e = err_of(br) {
+        return err(e);
     }
     let flags = FLAG_END_HEADERS;
     if len(body) == 0 {
         flags = flags | FLAG_END_STREAM;
     }
-    cn.local_stream = stream;
     return ok(WMsg {
         kind: W_BODY,
         stream: stream,
@@ -159,6 +177,20 @@ pub fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str,
         body: body,
         tail: b""
     });
+}
+
+// Streaming request opener: sends HEADERS without END_STREAM so chunks can
+// follow incrementally via stream_data_msg.
+pub fn client_stream_open_msg(cn: Conn, stream: int, method: str, scheme: str,
+                              authority: str, path: str, headers: [Header],
+                              content_length: int) -> result[WMsg, str] {
+    let br = client_encode_request(cn, stream, method, scheme, authority,
+                                   path, headers, content_length);
+    guard let blk = br else let e = err_of(br) {
+        return err(e);
+    }
+    let head = header_bytes(T_HEADERS, FLAG_END_HEADERS, stream, len(blk)) + blk;
+    return ok(stream_open_msg(stream, head));
 }
 
 // ---- assembling one stream's response ----------------------------------
@@ -175,22 +207,31 @@ gc struct Pending {
     status: str,
     headers: [Header],
     body: bytes,
+    body_len: int,
     trailers: [Header],
     got_final: bool,
     block: bytes,
     block_ends_stream: bool,
     collecting: bool,
     max_body: int,
+    stream_out: opt[Stream],
 }
 
 fn pending_new(stream: int, max_body: int) -> Pending {
     let none_h: [Header] = [];
     let none_t: [Header] = [];
     return Pending {
-        stream: stream, status: "", headers: none_h, body: b"",
+        stream: stream, status: "", headers: none_h, body: b"", body_len: 0,
         trailers: none_t, got_final: false, block: b"",
-        block_ends_stream: false, collecting: false, max_body: max_body
+        block_ends_stream: false, collecting: false, max_body: max_body,
+        stream_out: none
     };
+}
+
+fn pending_stream_new(stream: int, st: Stream) -> Pending {
+    let p = pending_new(stream, 0);
+    p.stream_out = some(st);
+    return p;
 }
 
 fn pending_response(p: Pending) -> Response {
@@ -271,7 +312,7 @@ fn pending_finish(p: Pending) -> result[bool, str] {
             guard let want = n else {
                 return err("response content-length is not a number");
             }
-            if want != len(p.body) {
+            if want != p.body_len {
                 return err("response body length does not match content-length");
             }
         }
@@ -324,12 +365,41 @@ fn pending_frame(cn: Conn, wch: chan[WMsg], p: Pending, f: Frame)
         }
         let dr = strip_padding(f.payload, f.flags);
         guard let dat = dr else let e = err_of(dr) { return err(e); }
+        let n = len(f.payload);
+        let ends = (f.flags & FLAG_END_STREAM) != 0;
+        if let st = p.stream_out {
+            p.body_len = p.body_len + len(dat);
+            if n > 0 {
+                if ends {
+                    chan_send(wch, raw_msg(window_update(0, n)));
+                } else if len(dat) == 0 {
+                    chan_send(wch, raw_msg(window_update(0, n) + window_update(p.stream, n)));
+                } else {
+                    // Connection flow control advances immediately so other streams
+                    // are not stalled; stream credit waits until stream_read consumes
+                    // the chunk.
+                    chan_send(wch, raw_msg(window_update(0, n)));
+                }
+            }
+            if len(dat) > 0 {
+                mutex_lock(st.lock);
+                if !st.closed {
+                    push(st.chunks, dat);
+                    push(st.wire_lens, n);
+                    stream_signal_locked(st);
+                }
+                mutex_unlock(st.lock);
+            }
+            if ends {
+                return pending_finish(p);
+            }
+            return ok(false);
+        }
         if len(p.body) + len(dat) > p.max_body {
             return err("response body exceeds the caller's limit");
         }
         p.body = p.body + dat;
-        let n = len(f.payload);
-        let ends = (f.flags & FLAG_END_STREAM) != 0;
+        p.body_len = p.body_len + len(dat);
         if n > 0 {
             if ends {
                 chan_send(wch, raw_msg(window_update(0, n)));
@@ -436,10 +506,68 @@ pub fn client_read_response(cn: Conn, r: Reader, t: Transport,
 // never the routing of responses; and the writer takes every message even
 // after it fails (writer_drain), so no sender waits on it forever.
 
+pub gc struct Stream {
+    client: Client,
+    stream: int,
+    status: str,
+    headers: [Header],
+    trailers: [Header],
+    lock: mutex,
+    chunks: [bytes],
+    wire_lens: [int],
+    chunk_off: int,
+    eof: bool,
+    err_msg: str,
+    closed: bool,
+    slot_released: bool,
+    notified: bool,
+    notify: chan[bool],
+    read_deadline: until,
+}
+
+fn stream_new(c: Client, stream: int) -> Stream {
+    let nh: [Header] = [];
+    let nt: [Header] = [];
+    let nc: [bytes] = [];
+    let nw: [int] = [];
+    let sig: chan[bool] = make_chan(1);
+    return Stream {
+        client: c, stream: stream, status: "", headers: nh, trailers: nt,
+        lock: make_mutex(), chunks: nc, wire_lens: nw, chunk_off: 0,
+        eof: false, err_msg: "", closed: false, slot_released: false,
+        notified: false, notify: sig, read_deadline: until_never()
+    };
+}
+
+// Caller must hold st.lock. st.notify has capacity 1 and tracks st.notified,
+// so this never blocks client_reader.
+fn stream_signal_locked(st: Stream) {
+    if !st.notified {
+        st.notified = true;
+        chan_send(st.notify, true);
+    }
+}
+
+fn stream_release_slot(st: Stream) {
+    mutex_lock(st.lock);
+    let release = !st.slot_released;
+    if release {
+        st.slot_released = true;
+    }
+    mutex_unlock(st.lock);
+    if release {
+        gate_leave(st.client.slots);
+    }
+}
+
 gc struct Call {
     p: Pending,
     reply: chan[result[Response, str]],
-    deadline: int,
+    deadline: until,
+    is_stream: bool,
+    st: opt[Stream],
+    head_reply: chan[result[Stream, str]],
+    head_sent: bool,
 }
 
 pub gc struct Client {
@@ -460,7 +588,25 @@ pub gc struct Client {
     slots: chan[bool],
     max_streams: int,
     closed: bool,
+    wch_closed: bool,
     failure: str,
+}
+
+fn client_send_wmsg(c: Client, msg: WMsg) -> bool {
+    mutex_lock(c.send_lock);
+    let open = !c.wch_closed;
+    if open {
+        chan_send(c.wch, msg);
+    }
+    mutex_unlock(c.send_lock);
+    return open;
+}
+
+pub fn client_is_closed(c: Client) -> bool {
+    mutex_lock(c.lock);
+    let closed = c.closed;
+    mutex_unlock(c.lock);
+    return closed;
 }
 
 // How often the reader wakes with no frame to read, to time calls out.
@@ -513,7 +659,7 @@ pub fn client_start(t: Transport, lim: Limits) -> result[Client, str] {
         cn: cn, r: r, t: t, wch: wch, lim: lim, lock: make_mutex(),
         send_lock: make_mutex(), stopping: false, writer_done: writer_done,
         reader_done: reader_done, calls: {}, slots: gate(n), max_streams: n,
-        closed: false, failure: ""
+        closed: false, wch_closed: false, failure: ""
     };
     spawn client_reader(c);
     return ok(c);
@@ -523,22 +669,21 @@ pub fn client_max_streams(c: Client) -> int {
     return c.max_streams;
 }
 
-// One request/response exchange on `c`, safe to call from many tasks at
-// once. Waits for a free stream slot first. `timeout_ns` bounds the
-// exchange from the moment its HEADERS are queued; `max_body` bounds the
-// response DATA. Never retried: a transport error can arrive after the
-// server acted, and only the caller knows whether that is safe to repeat.
-pub fn client_call(c: Client, method: str, scheme: str, authority: str,
-                   path: str, headers: [Header], body: bytes,
-                   timeout_ns: int, max_body: int) -> result[Response, str] {
-    if timeout_ns <= 0 || max_body < 0 {
-        return err("http2 call: timeout must be positive and max_body non-negative");
+pub fn client_call_until(c: Client, method: str, scheme: str, authority: str,
+                         path: str, headers: [Header], body: bytes,
+                         deadline: until, max_body: int) -> result[Response, str] {
+    if max_body < 0 {
+        return err("http2 call: max_body must be non-negative");
+    }
+    if until_hit(deadline) {
+        return err("timeout");
     }
     gate_enter(c.slots);
     let reply: chan[result[Response, str]] = make_chan(1);
+    let dummy_head: chan[result[Stream, str]] = make_chan(1);
     mutex_lock(c.send_lock);
     mutex_lock(c.lock);
-    let refused = c.closed;
+    let refused = c.closed || c.wch_closed;
     let problem = c.failure;
     let stream = c.cn.local_stream + 2;
     if c.cn.local_stream == 0 {
@@ -553,7 +698,9 @@ pub fn client_call(c: Client, method: str, scheme: str, authority: str,
         // Registered before the HEADERS leave, so the reader always finds
         // the call its response belongs to.
         c.calls[stream] = Call { p: pending_new(stream, max_body), reply: reply,
-                                 deadline: (time.mono() as int) + timeout_ns };
+                                 deadline: deadline, is_stream: false,
+                                 st: none, head_reply: dummy_head,
+                                 head_sent: false };
     }
     mutex_unlock(c.lock);
     if let msg = made {
@@ -570,6 +717,188 @@ pub fn client_call(c: Client, method: str, scheme: str, authority: str,
         return err("http2 call: connection closed");
     }
     return answer;
+}
+
+// One request/response exchange on `c`, safe to call from many tasks at
+// once. Waits for a free stream slot first. `timeout_ns` bounds the
+// exchange from the moment its HEADERS are queued; `max_body` bounds the
+// response DATA. Never retried: a transport error can arrive after the
+// server acted, and only the caller knows whether that is safe to repeat.
+pub fn client_call(c: Client, method: str, scheme: str, authority: str,
+                   path: str, headers: [Header], body: bytes,
+                   timeout_ns: int, max_body: int) -> result[Response, str] {
+    if timeout_ns <= 0 || max_body < 0 {
+        return err("http2 call: timeout must be positive and max_body non-negative");
+    }
+    return client_call_until(c, method, scheme, authority, path, headers,
+                             body, until_of(time.mono() + timeout_ns), max_body);
+}
+
+fn pump_request_body(c: Client, stream: int, ch: chan[bytes]) {
+    while true {
+        let item = chan_recv(ch);
+        guard let chunk = item else {
+            client_send_wmsg(c, stream_data_msg(stream, b"", true));
+            return;
+        }
+        if len(chunk) > 0 {
+            if !client_send_wmsg(c, stream_data_msg(stream, chunk, false)) {
+                return;
+            }
+        }
+    }
+}
+
+// Open a streaming HTTP/2 call. Waits until response headers arrive (or `deadline`),
+// then returns a Stream whose DATA frames flow incrementally with per-stream
+// flow-control backpressure. When `body_stream` is `some(ch)`, chunks are
+// streamed as outbound DATA frames until `ch` closes.
+pub fn client_open_stream(c: Client, method: str, scheme: str, authority: str,
+                          path: str, headers: [Header], body: bytes,
+                          body_stream: opt[chan[bytes]], content_length: int,
+                          deadline: until) -> result[Stream, str] {
+    if until_hit(deadline) {
+        return err("timeout");
+    }
+    gate_enter(c.slots);
+    let dummy_reply: chan[result[Response, str]] = make_chan(1);
+    let head_reply: chan[result[Stream, str]] = make_chan(1);
+    mutex_lock(c.send_lock);
+    mutex_lock(c.lock);
+    let refused = c.closed || c.wch_closed;
+    let problem = c.failure;
+    let stream = c.cn.local_stream + 2;
+    if c.cn.local_stream == 0 {
+        stream = 1;
+    }
+    let st = stream_new(c, stream);
+    let made: result[WMsg, str] = err("http2 call: client is closed: " + problem);
+    if !refused {
+        if let _ch = body_stream {
+            made = client_stream_open_msg(c.cn, stream, method, scheme, authority,
+                                          path, headers, content_length);
+        } else {
+            made = client_request_msg(c.cn, stream, method, scheme, authority,
+                                      path, headers, body);
+        }
+    }
+    if let _m = made {
+        c.calls[stream] = Call { p: pending_stream_new(stream, st),
+                                 reply: dummy_reply, deadline: deadline,
+                                 is_stream: true, st: some(st),
+                                 head_reply: head_reply, head_sent: false };
+    }
+    mutex_unlock(c.lock);
+    if let msg = made {
+        chan_send(c.wch, msg);
+    }
+    mutex_unlock(c.send_lock);
+    guard let _queued = made else let e = err_of(made) {
+        gate_leave(c.slots);
+        return err(e);
+    }
+    if let ch = body_stream {
+        spawn pump_request_body(c, stream, ch);
+    }
+    let got = chan_recv(head_reply);
+    guard let answer = got else {
+        stream_release_slot(st);
+        return err("http2 call: connection closed");
+    }
+    guard let opened = answer else let e = err_of(answer) {
+        stream_release_slot(st);
+        return err(e);
+    }
+    return ok(opened);
+}
+
+pub fn stream_read(st: Stream, deadline: until) -> result[opt[bytes], str] {
+    while true {
+        if until_hit(deadline) {
+            return err("timeout");
+        }
+        mutex_lock(st.lock);
+        if st.closed {
+            mutex_unlock(st.lock);
+            return err("stream closed");
+        }
+        if st.chunk_off < len(st.chunks) {
+            let chunk = st.chunks[st.chunk_off];
+            let wlen = st.wire_lens[st.chunk_off];
+            st.chunk_off = st.chunk_off + 1;
+            if st.chunk_off >= 32 && st.chunk_off * 2 >= len(st.chunks) {
+                st.chunks = st.chunks[st.chunk_off..];
+                st.wire_lens = st.wire_lens[st.chunk_off..];
+                st.chunk_off = 0;
+            }
+            let still_open = !st.eof;
+            mutex_unlock(st.lock);
+            if still_open && wlen > 0 {
+                client_send_wmsg(st.client, raw_msg(window_update(st.stream, wlen)));
+            }
+            return ok(some(chunk));
+        }
+        if st.err_msg != "" {
+            let em = st.err_msg;
+            mutex_unlock(st.lock);
+            return err(em);
+        }
+        if st.eof {
+            mutex_unlock(st.lock);
+            return ok(none);
+        }
+        st.read_deadline = deadline;
+        let need_drain = st.notified;
+        mutex_unlock(st.lock);
+        if need_drain {
+            chan_recv(st.notify);
+            mutex_lock(st.lock);
+            st.notified = false;
+            mutex_unlock(st.lock);
+            continue;
+        }
+        chan_recv(st.notify);
+        mutex_lock(st.lock);
+        st.notified = false;
+        mutex_unlock(st.lock);
+    }
+    return ok(none);
+}
+
+pub fn stream_close(st: Stream) {
+    mutex_lock(st.lock);
+    let was_closed = st.closed;
+    let need_reset = !was_closed && !st.eof && st.err_msg == "";
+    st.closed = true;
+    let empty_chunks: [bytes] = [];
+    let empty_lens: [int] = [];
+    st.chunks = empty_chunks;
+    st.wire_lens = empty_lens;
+    st.chunk_off = 0;
+    stream_signal_locked(st);
+    mutex_unlock(st.lock);
+
+    if was_closed {
+        return;
+    }
+    mutex_lock(st.client.lock);
+    if has(st.client.calls, st.stream) {
+        del(st.client.calls, st.stream);
+    }
+    mutex_unlock(st.client.lock);
+
+    if need_reset {
+        client_send_wmsg(st.client, raw_msg(rst_stream(st.stream, E_CANCEL)));
+        client_send_wmsg(st.client, stream_drop_msg(st.stream));
+    }
+    stream_release_slot(st);
+}
+
+pub fn stream_trailers(st: Stream) -> [Header] {
+    mutex_lock(st.lock);
+    let t = st.trailers;
+    mutex_unlock(st.lock);
+    return t;
 }
 
 // Stop taking calls, send GOAWAY and close the connection; calls in flight
@@ -589,7 +918,7 @@ pub fn client_close(c: Client) {
         c.failure = "closed by the client";
     }
     mutex_unlock(c.lock);
-    if was_open {
+    if was_open && !c.wch_closed {
         // An ordinary frame: the writer sends it before the reader closes
         // the channel, and the reader closes the transport only after the
         // writer has stopped.
@@ -600,18 +929,68 @@ pub fn client_close(c: Client) {
     chan_recv(c.reader_done);
 }
 
-// Remove and answer one call. The lock is taken here, never held across
-// the send: the reply channel has room for exactly this one answer.
-fn client_finish(c: Client, stream: int, answer: result[Response, str]) {
+// Fail one active call cleanly (headers or body, buffered or streaming).
+// Only called by client_reader (or client_fail_all inside client_reader).
+fn client_finish_err(c: Client, stream: int, msg: str) {
     mutex_lock(c.lock);
     let found = has(c.calls, stream);
+    let is_stream = false;
+    let head_sent = false;
     let reply: chan[result[Response, str]] = make_chan(1);
+    let head_reply: chan[result[Stream, str]] = make_chan(1);
+    let opt_st: opt[Stream] = none;
     if found {
-        reply = c.calls[stream].reply;
+        let call = c.calls[stream];
+        is_stream = call.is_stream;
+        head_sent = call.head_sent;
+        reply = call.reply;
+        head_reply = call.head_reply;
+        opt_st = call.st;
         del(c.calls, stream);
     }
     mutex_unlock(c.lock);
+    if !found {
+        return;
+    }
+    if !is_stream {
+        chan_send(reply, err(msg));
+        return;
+    }
+    if let st = opt_st {
+        if !head_sent {
+            chan_send(head_reply, err(msg));
+            stream_release_slot(st);
+            return;
+        }
+        mutex_lock(st.lock);
+        if st.err_msg == "" && !st.eof && !st.closed {
+            st.err_msg = msg;
+        }
+        stream_signal_locked(st);
+        mutex_unlock(st.lock);
+        stream_release_slot(st);
+    }
+}
+
+// Remove and answer one buffered call. The lock is taken here, never held across
+// the send: the reply channel has room for exactly this one answer.
+fn client_finish(c: Client, stream: int, answer: result[Response, str]) {
+    guard let _ok = answer else let e = err_of(answer) {
+        client_finish_err(c, stream, e);
+        return;
+    }
+    mutex_lock(c.lock);
+    let found = has(c.calls, stream);
+    let is_stream = false;
+    let reply: chan[result[Response, str]] = make_chan(1);
     if found {
+        let call = c.calls[stream];
+        is_stream = call.is_stream;
+        reply = call.reply;
+        del(c.calls, stream);
+    }
+    mutex_unlock(c.lock);
+    if found && !is_stream {
         chan_send(reply, answer);
     }
 }
@@ -633,11 +1012,12 @@ fn client_fail_all(c: Client, why: str) {
     }
     mutex_unlock(c.lock);
     for s in streams {
-        client_finish(c, s, err("http2 call: " + why));
+        client_finish_err(c, s, "http2 call: " + why);
     }
-    // Under send_lock: a client_close that saw the client open may be
-    // about to queue its GOAWAY, and a send on a closed channel panics.
+    // Under send_lock: callers hold send_lock while sending to wch, and a
+    // send on a closed channel panics.
     mutex_lock(c.send_lock);
+    c.wch_closed = true;
     chan_close(c.wch);
     mutex_unlock(c.send_lock);
 }
@@ -654,19 +1034,31 @@ fn client_shut_down(c: Client, why: str) {
 }
 
 // Calls past their deadline: cancel the stream and answer with a timeout.
+// Active streaming bodies wake stream_read if its per-read deadline passed.
 fn client_expire(c: Client) {
-    let now = time.mono() as int;
     mutex_lock(c.lock);
     let late: [int] = [];
+    let streams: [Stream] = [];
     for s, call in c.calls {
-        if call.deadline <= now {
-            push(late, s);
+        if !call.is_stream || !call.head_sent {
+            if until_hit(call.deadline) {
+                push(late, s);
+            }
+        } else if let st = call.st {
+            push(streams, st);
         }
     }
     mutex_unlock(c.lock);
     for s in late {
         chan_send(c.wch, raw_msg(rst_stream(s, E_CANCEL)));
-        client_finish(c, s, err("timeout"));
+        client_finish_err(c, s, "timeout");
+    }
+    for st in streams {
+        mutex_lock(st.lock);
+        if until_hit(st.read_deadline) {
+            stream_signal_locked(st);
+        }
+        mutex_unlock(st.lock);
     }
 }
 
@@ -780,6 +1172,7 @@ fn client_reader(c: Client) {
             // never mistaken for trailers or rejected for ordering.
             orphan.got_final = false;
         }
+        let was_final = target.got_final;
         let pr = pending_frame(c.cn, c.wch, target, f);
         open_block = 0;
         if target.collecting {
@@ -788,7 +1181,7 @@ fn client_reader(c: Client) {
         guard let done = pr else let e = err_of(pr) {
             if let _w = found {
                 chan_send(c.wch, raw_msg(rst_stream(f.stream, E_PROTOCOL_ERROR)));
-                client_finish(c, f.stream, err("http2 call: " + e));
+                client_finish_err(c, f.stream, "http2 call: " + e);
                 continue;
             }
             // An orphan's 1xx or bad block is no one's problem but HPACK's,
@@ -799,8 +1192,41 @@ fn client_reader(c: Client) {
             }
             continue;
         }
-        if done {
-            if let _w = found {
+        if let _w = found {
+            if let st = target.stream_out {
+                if !was_final && target.got_final {
+                    st.status = target.status;
+                    st.headers = target.headers;
+                    let send_head = false;
+                    let head_reply: chan[result[Stream, str]] = make_chan(1);
+                    mutex_lock(c.lock);
+                    if has(c.calls, f.stream) {
+                        let call = c.calls[f.stream];
+                        if !call.head_sent {
+                            call.head_sent = true;
+                            send_head = true;
+                            head_reply = call.head_reply;
+                        }
+                    }
+                    mutex_unlock(c.lock);
+                    if send_head {
+                        chan_send(head_reply, ok(st));
+                    }
+                }
+                if done {
+                    mutex_lock(c.lock);
+                    if has(c.calls, f.stream) {
+                        del(c.calls, f.stream);
+                    }
+                    mutex_unlock(c.lock);
+                    mutex_lock(st.lock);
+                    st.trailers = target.trailers;
+                    st.eof = true;
+                    stream_signal_locked(st);
+                    mutex_unlock(st.lock);
+                    stream_release_slot(st);
+                }
+            } else if done {
                 client_finish(c, f.stream, ok(pending_response(target)));
             }
         }

@@ -44,6 +44,52 @@ static char *sl_tls_last_error(void) {
 
 typedef struct { unsigned char *wire; unsigned int len; } sl_alpn_list;
 
+static int sl_tls_mu_ex = -1;
+static pthread_once_t sl_tls_mu_once = PTHREAD_ONCE_INIT;
+
+static void sl_tls_mu_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+                              int idx, long argl, void *argp) {
+    (void)parent; (void)ad; (void)idx; (void)argl; (void)argp;
+    if (!ptr) return;
+    pthread_mutex_t *mu = (pthread_mutex_t *)ptr;
+    pthread_mutex_destroy(mu);
+    free(mu);
+}
+
+static void sl_tls_mu_init_index(void) {
+    sl_tls_mu_ex = SSL_get_ex_new_index(0, NULL, NULL, NULL, sl_tls_mu_free_cb);
+}
+
+static void sl_tls_attach_mu(SSL *ssl) {
+    sl_rt_preempt_disable();
+    pthread_once(&sl_tls_mu_once, sl_tls_mu_init_index);
+    if (sl_tls_mu_ex >= 0) {
+        pthread_mutex_t *mu = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t));
+        if (mu) {
+            pthread_mutex_init(mu, NULL);
+            if (SSL_set_ex_data(ssl, sl_tls_mu_ex, mu) != 1) {
+                pthread_mutex_destroy(mu);
+                free(mu);
+            }
+        }
+    }
+    sl_rt_preempt_enable();
+}
+
+static pthread_mutex_t *sl_tls_ssl_lock(SSL *ssl) {
+    sl_rt_preempt_disable();
+    pthread_mutex_t *mu = (sl_tls_mu_ex >= 0)
+        ? (pthread_mutex_t *)SSL_get_ex_data(ssl, sl_tls_mu_ex)
+        : NULL;
+    if (mu) pthread_mutex_lock(mu);
+    return mu;
+}
+
+static void sl_tls_ssl_unlock(pthread_mutex_t *mu) {
+    if (mu) pthread_mutex_unlock(mu);
+    sl_rt_preempt_enable();
+}
+
 /* OpenSSL's reason for the last failure into buf, with no allocation:
  * for use inside a preempt bracket, copied out with sl_strdup after it. */
 static void sl_tls_err_into(char *buf, size_t n) {
@@ -247,6 +293,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept(int lfd, void *ctxv) {
         close(cfd);
         return sl_net_err_rawptr(sl_tls_last_error());
     }
+    sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, cfd);
     SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
     int hs = sl_tls_handshake(ssl, 1);
@@ -273,6 +320,7 @@ static sl_res_rawptr_str *sl_tls_client_on_fd(int fd, const char *host,
                                               void *ctxv, sl_until u) {
     SSL *ssl = SSL_new((SSL_CTX *)ctxv);
     if (!ssl) return sl_net_err_rawptr(sl_tls_last_error());
+    sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, fd);
     SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
     SSL_set1_host(ssl, host);
@@ -358,13 +406,26 @@ static sl_res_i32_str *sl_net_tls_send_u(void *sslv, sl_bytes *data,
     if (u && sl_until_hit(u) && data->len > 0)
         return sl_net_err_i32("timeout");
     while (off < data->len) {
+        pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
         int n = SSL_write(ssl, data->ptr + off, (int)(data->len - off));
-        if (n > 0) { off += n; continue; }
+        if (n > 0) {
+            sl_tls_ssl_unlock(mu);
+            off += n;
+            continue;
+        }
         int err = SSL_get_error(ssl, n);
-        int w = sl_tls_park_until(ssl, err, 0, u);
+        int fd = SSL_get_fd(ssl);
+        char errbuf[256];
+        int fatal = (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE);
+        if (fatal) sl_tls_err_into(errbuf, sizeof(errbuf));
+        sl_tls_ssl_unlock(mu);
+        if (fatal) return sl_net_err_i32(errbuf);
+        if (fd < 0) return sl_net_err_i32("bad file descriptor");
+        int rw = (err == SSL_ERROR_WANT_READ) ? SL_REACTOR_READ : SL_REACTOR_WRITE;
+        int w = sl_reactor_wait_until(fd, rw, 0, u);
         if (w == 0) continue;
-        if (w == -3) return sl_net_err_i32("timeout");
-        return sl_net_err_i32(sl_tls_last_error());
+        if (w == -2) return sl_net_err_i32("timeout");
+        return sl_net_err_i32("closed");
     }
     return sl_net_ok_i32((int32_t)data->len);
 }
@@ -405,14 +466,33 @@ static sl_res_int_str *sl_net_tls_send_file_u(void *sslv, int file,
         if (got == 0) break;              /* the file ended early */
         int done = 0;
         while (done < got) {
+            pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
             int n = SSL_write(ssl, buf + done, (int)(got - done));
-            if (n > 0) { done += n; continue; }
+            if (n > 0) {
+                sl_tls_ssl_unlock(mu);
+                done += n;
+                continue;
+            }
             int err = SSL_get_error(ssl, n);
-            int w = sl_tls_park_until(ssl, err, 0, u);
+            int fd = SSL_get_fd(ssl);
+            char errbuf[256];
+            int fatal = (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE);
+            if (fatal) sl_tls_err_into(errbuf, sizeof(errbuf));
+            sl_tls_ssl_unlock(mu);
+            if (fatal) {
+                sl_recv_buf_put(buf);
+                return sl_sendfile_err(errbuf);
+            }
+            if (fd < 0) {
+                sl_recv_buf_put(buf);
+                return sl_sendfile_err("bad file descriptor");
+            }
+            int rw = (err == SSL_ERROR_WANT_READ) ? SL_REACTOR_READ : SL_REACTOR_WRITE;
+            int w = sl_reactor_wait_until(fd, rw, 0, u);
             if (w == 0) continue;
             sl_recv_buf_put(buf);
-            if (w == -3) return sl_sendfile_err("timeout");
-            return sl_sendfile_err(sl_tls_last_error());
+            if (w == -2) return sl_sendfile_err("timeout");
+            return sl_sendfile_err("closed");
         }
         sent += got;
     }
@@ -441,26 +521,43 @@ static sl_res_bytes_str *sl_net_tls_recv_u(void *sslv, int max, sl_until u) {
     /* As in sl_net_recv_u: the result is built after the data is in,
      * never held across the park (sl_net_recv_bytes says why). */
     for (;;) {
+        pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
         int n = SSL_read(ssl, scratch, max);
         if (n > 0) {
+            sl_tls_ssl_unlock(mu);
             sl_bytes *b = sl_net_recv_bytes(scratch, n);
             sl_recv_buf_put(scratch);
             return sl_net_ok_bytes(b);
         }
         int err = SSL_get_error(ssl, n);
         if (sl_tls_clean_eof(err)) {
+            sl_tls_ssl_unlock(mu);
             /* Zero bytes is how this API already spells end-of-stream on
                the plain path, so callers need no new case. */
             sl_bytes *b = sl_net_recv_bytes(scratch, 0);
             sl_recv_buf_put(scratch);
             return sl_net_ok_bytes(b);
         }
-        int w = sl_tls_park_until(ssl, err, 1, u);
+        int fd = SSL_get_fd(ssl);
+        char errbuf[256];
+        int fatal = (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE);
+        if (fatal) sl_tls_err_into(errbuf, sizeof(errbuf));
+        sl_tls_ssl_unlock(mu);
+        if (fatal) {
+            sl_recv_buf_put(scratch);
+            return sl_net_err_bytes(errbuf);
+        }
+        if (fd < 0) {
+            sl_recv_buf_put(scratch);
+            return sl_net_err_bytes("bad file descriptor");
+        }
+        int rw = (err == SSL_ERROR_WANT_READ) ? SL_REACTOR_READ : SL_REACTOR_WRITE;
+        int w = sl_reactor_wait_until(fd, rw, 1, u);
         if (w == 0) continue;
         sl_recv_buf_put(scratch);
-        if (w == -1) return sl_net_err_bytes("interrupted");
-        if (w == -3) return sl_net_err_bytes("timeout");
-        return sl_net_err_bytes(sl_tls_last_error());
+        if (w == SL_REACTOR_CLOSED || w == -1) return sl_net_err_bytes("interrupted");
+        if (w == -2) return sl_net_err_bytes("timeout");
+        return sl_net_err_bytes("closed");
     }
 }
 
@@ -586,21 +683,23 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_add_sni(void *ctxv, const char *host,
 SL_API bool sl_net_tls_idle_alive(void *sslv) {
     SSL *ssl = (SSL *)sslv;
     if (!ssl) return false;
+    pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
     int fd = SSL_get_fd(ssl);
-    if (fd < 0) return false;
-    sl_rt_preempt_disable();
-    int pending = SSL_pending(ssl);
-    sl_rt_preempt_enable();
-    if (pending > 0) return false;
+    int pending = fd >= 0 ? SSL_pending(ssl) : -1;
+    sl_tls_ssl_unlock(mu);
+    if (fd < 0 || pending > 0) return false;
     return sl_net_idle_alive(fd);
 }
 
 SL_API void sl_net_tls_close(void *sslv) {
     sl_rt_need_fat_stack();
     SSL *ssl = (SSL *)sslv;
+    if (!ssl) return;
+    sl_rt_preempt_disable();
     int fd = SSL_get_fd(ssl);
     SSL_shutdown(ssl);
     SSL_free(ssl);
+    sl_rt_preempt_enable();
     if (fd >= 0) {
         sl_reactor_forget(fd);
         close(fd);
