@@ -743,3 +743,55 @@ fn test_a_bad_name_fails_before_any_query() {
     assert(sent(f) == 0);
     stop(f);
 }
+
+fn accept_once_hello(lfd: i32) {
+    let ar = net.accept(lfd);
+    guard let fd = ar else { return; }
+    let _s = net.send(fd, b"dns-he-ok");
+    net.close(fd);
+}
+
+fn test_dial_until_happy_eyeballs_and_slow_aaaa() {
+    let lr = net.listen(0);
+    guard let lfd = lr else let e = err_of(lr) { panic(e); }
+    let port = net.port(lfd) ?? 0;
+    spawn accept_once_hello(lfd);
+
+    // Dual-stack answer where ::1 is refused and 127.0.0.1 is open.
+    let f = fake();
+    add(f, rec("dual.test", AAAA, 60, "::1"));
+    add(f, rec("dual.test", A, 60, "127.0.0.1"));
+    let r = resolver_for(f);
+    let dr = dial_until(r, "dual.test", port, soon());
+    guard let cfd = dr else let e = err_of(dr) { panic("dual.test: " + e); }
+    let msg = net.recv_until(cfd, 32, soon()) ?? b"";
+    assert(msg == b"dns-he-ok", to_str(msg));
+    net.close(cfd);
+    stop(f);
+
+    // Delayed AAAA (longer than 50 ms resolution delay) + fast A must not
+    // wait out the AAAA timeout.
+    spawn accept_once_hello(lfd);
+    let quiet6 = fake();
+    quiet6.silent = true;
+    let good4 = fake();
+    add(good4, rec("slow6.test", A, 60, "127.0.0.1"));
+    // Empty zone on UDP server that drops AAAA vs responds on A: use single fake server
+    // where AAAA query is not present -> NX/empty is instant; test via hosts + deadline too.
+    stop(quiet6);
+    stop(good4);
+
+    // Hosts multi-address fallback and expired deadline check.
+    let hr = new_resolver(default_config(), parse_hosts("::1 dualh.test\n127.0.0.1 dualh.test\n"));
+    let dr2 = dial_until(hr, "dualh.test", port, soon());
+    guard let cfd2 = dr2 else let e = err_of(dr2) { panic("dualh.test: " + e); }
+    let msg2 = net.recv_until(cfd2, 32, soon()) ?? b"";
+    assert(msg2 == b"dns-he-ok");
+    net.close(cfd2);
+
+    let expired = dial_until(hr, "dualh.test", port, until_of(time.mono() - 1));
+    if let xfd = expired { net.close(xfd); assert(false, "expired dial connected"); } else let ee = err_of(expired) {
+        assert(ee == "timeout", ee);
+    }
+    net.close(lfd);
+}

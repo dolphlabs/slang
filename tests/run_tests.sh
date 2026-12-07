@@ -851,7 +851,7 @@ for name in gc_ctor_payload gc_map_put pg_rows_as postgres http_client_pool http
             method_recv_gc indirect_callee generics_structs generics_json generics_infer \
             generics_pkg gc_nested_literal generics_methods \
             generics_methods_pkg generics_methods_passes generics_late_instance generics_enum builder audit_roots loop_carry loop_leaf_poll loop_leaf_plus safepoint_task_once own_roots switch escape_roots \
-            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
+            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records net_dns_dial map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
             literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_fn_native_args net_udp math_vec json_parity json_utf8 json_decode_budget \
             bytes json_deep_nesting gc_container_frontier gc_promotion_budget gc_chan_promotion_budget value_struct_containers json_value_structs gc_stw_sleep gc_preempt_derived gc_pointer_free gc_payload_trace gc_many_tasks gc_idle_tasks sort_test \
             json_wide; do
@@ -908,7 +908,7 @@ nur_bad=0
 for name in gc_nursery_barrier gc_nursery_promotion gc_ctor_payload gc_map_put value_results value_opts encoding_f64 crypto \
             gc_nested_literal gc_stress gc_stat spawn_isolation maps pg_rows_as json \
             json_int_exact json_tags tagged_enums select_timeout ffi_stack flags method_recv method_recv_gc indirect_callee \
-            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
+            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records net_dns_dial map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
             literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_fn_native_args net_udp loop_leaf_plus safepoint_task_once json_parity json_utf8 json_decode_budget \
             bytes json_deep_nesting gc_container_frontier gc_promotion_budget gc_chan_promotion_budget value_struct_containers json_value_structs gc_stw_sleep gc_pointer_free gc_payload_trace gc_many_tasks gc_idle_tasks sort_test; do
     out="/tmp/sl_nursery_${name}.out"
@@ -938,7 +938,7 @@ echo "--- minor collections verified (SLANG_GC_VERIFY_MINOR, 16KB nursery) ---"
 vm_bad=0
 for name in gc_minor_barriers gc_container_frontier gc_stress gc_ctor_payload gc_map_put map_value_field_store encoding_f64 crypto if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
             literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_functions_wide leaf_fn_native_args net_udp loop_leaf_plus safepoint_task_once \
-            gc_nested_literal gc_nursery_barrier gc_nursery_promotion net_dns_records \
+            gc_nested_literal gc_nursery_barrier gc_nursery_promotion net_dns_records net_dns_dial \
             spawn_isolation select select_timeout ffi_stack maps pg_rows_as json json_parity json_utf8 json_tags tagged_enums unicode json_decimal crypto_more nats_reconnect json_decode_budget \
             bytes json_deep_nesting redis http_read_wire http_client_pool httpc_stream httpc_h2 httpc_proxy http2_flood h2_client h2_client_close chan_recv_promoted value_results value_opts \
             gc_promotion_budget gc_chan_promotion_budget \

@@ -1,0 +1,6 @@
+1 deadline cancellation ok
+2 tcp fallback ok
+3 positive and negative cache ok
+4 happy eyeballs slow aaaa ok
+5 happy eyeballs failover ok
+6 tls link udp hosts and os fallback ok
