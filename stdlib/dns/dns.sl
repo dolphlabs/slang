@@ -1549,3 +1549,240 @@ pub fn lookup_addr(r: Resolver, ip: str, deadline: until) -> result[[str], str] 
     }
     return values(lookup(r, rname + ".", PTR, deadline));
 }
+
+gc struct DialGate {
+    mu: mutex,
+    won: bool,
+}
+
+gc struct DialAttemptRes {
+    fd: i32,
+    fail: str,
+}
+
+fn dial_ip_attempt(ip: str, port: int, deadline: until, gate: DialGate,
+                   out: chan[DialAttemptRes]) {
+    let dr = net.dial_until(ip, port, deadline);
+    guard let fd = dr else let e = err_of(dr) {
+        chan_send(out, DialAttemptRes { fd: -1 as i32, fail: e });
+        return;
+    }
+    mutex_lock(gate.mu);
+    let already = gate.won;
+    if !already {
+        gate.won = true;
+    }
+    mutex_unlock(gate.mu);
+    if already {
+        net.close(fd);
+        chan_send(out, DialAttemptRes { fd: -1 as i32, fail: "cancelled" });
+        return;
+    }
+    chan_send(out, DialAttemptRes { fd: fd, fail: "" });
+}
+
+fn contains_str(xs: [str], target: str) -> bool {
+    for x in xs {
+        if x == target {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn race_ips(v6: [str], v4: [str], ch6: chan[IpAnswer], ch4: chan[IpAnswer],
+            v6_done_in: bool, v4_done_in: bool, v6_fail_in: str,
+            v4_fail_in: str, v6_miss_in: bool, v4_miss_in: bool,
+            port: int, deadline: until) -> result[i32, str] {
+    let v6_done = v6_done_in;
+    let v4_done = v4_done_in;
+    let v6_fail = v6_fail_in;
+    let v4_fail = v4_fail_in;
+    let v6_miss = v6_miss_in;
+    let v4_miss = v4_miss_in;
+    let v6_list = v6;
+    let v4_list = v4;
+
+    let gate = DialGate { mu: make_mutex(), won: false };
+    let dial_ch: chan[DialAttemptRes] = make_chan(16);
+    let tried: [str] = [];
+    let i6 = 0;
+    let i4 = 0;
+    let prefer_v6 = true;
+    let active = 0;
+    let last_err = "";
+    let res_delay_dl = until_never();
+    let next_attempt_dl = until_never();
+    let started_any = false;
+
+    while true {
+        if until_hit(deadline) {
+            mutex_lock(gate.mu);
+            gate.won = true;
+            mutex_unlock(gate.mu);
+            return err("timeout");
+        }
+
+        // RFC 8305 §3: if A finishes before AAAA, wait up to 50 ms for AAAA.
+        let allow_connect = false;
+        if v6_done {
+            allow_connect = i6 < len(v6_list) || i4 < len(v4_list);
+        } else if v4_done && len(v4_list) > 0 {
+            if res_delay_dl == until_never() {
+                res_delay_dl = until_of(now_ns() + 50000000);
+            }
+            if until_hit(res_delay_dl) {
+                allow_connect = true;
+            }
+        }
+
+        if allow_connect && (active == 0 || until_hit(next_attempt_dl)) &&
+           len(tried) < 16 {
+            let pick = "";
+            while i6 < len(v6_list) || i4 < len(v4_list) {
+                let cand = "";
+                if i6 < len(v6_list) && (prefer_v6 || i4 >= len(v4_list)) {
+                    cand = v6_list[i6];
+                    i6 = i6 + 1;
+                    prefer_v6 = false;
+                } else if i4 < len(v4_list) {
+                    cand = v4_list[i4];
+                    i4 = i4 + 1;
+                    prefer_v6 = true;
+                }
+                if len(cand) > 0 && !contains_str(tried, cand) {
+                    pick = cand;
+                    break;
+                }
+            }
+            if len(pick) > 0 {
+                push(tried, pick);
+                active = active + 1;
+                started_any = true;
+                next_attempt_dl = until_of(now_ns() + 250000000);
+                spawn dial_ip_attempt(pick, port, deadline, gate, dial_ch);
+                continue;
+            }
+        }
+
+        let more_ips = i6 < len(v6_list) || i4 < len(v4_list);
+        if v6_done && v4_done && !more_ips && active == 0 {
+            if len(last_err) > 0 {
+                return err(last_err);
+            }
+            if len(v4_fail) > 0 && !v4_miss {
+                return err(v4_fail);
+            }
+            if len(v6_fail) > 0 && !v6_miss {
+                return err(v6_fail);
+            }
+            return err("no such host");
+        }
+
+        let wake = deadline;
+        if !v6_done && v4_done && len(v4_list) > 0 && i4 < len(v4_list) &&
+           res_delay_dl != until_never() {
+            wake = until_min(wake, res_delay_dl);
+        }
+        if active > 0 && more_ips && next_attempt_dl != until_never() {
+            wake = until_min(wake, next_attempt_dl);
+        }
+
+        select {
+            case let a6 = chan_recv(ch6) {
+                v6_done = true;
+                if let ans = a6 {
+                    v6_fail = ans.fail;
+                    v6_miss = ans.missing;
+                    for ip in ans.ips {
+                        push(v6_list, ip);
+                    }
+                } else {
+                    v6_fail = "dns: lookup ended early";
+                }
+            }
+            case let a4 = chan_recv(ch4) {
+                v4_done = true;
+                if let ans = a4 {
+                    v4_fail = ans.fail;
+                    v4_miss = ans.missing;
+                    for ip in ans.ips {
+                        push(v4_list, ip);
+                    }
+                } else {
+                    v4_fail = "dns: lookup ended early";
+                }
+            }
+            case let dr = chan_recv(dial_ch) {
+                if active > 0 {
+                    active = active - 1;
+                }
+                if let r = dr {
+                    if r.fd >= (0 as i32) {
+                        return ok(r.fd);
+                    }
+                    if len(r.fail) > 0 && r.fail != "cancelled" {
+                        last_err = r.fail;
+                    }
+                }
+            }
+            case until(wake) {
+                if until_hit(deadline) {
+                    mutex_lock(gate.mu);
+                    gate.won = true;
+                    mutex_unlock(gate.mu);
+                    return err("timeout");
+                }
+            }
+        }
+        if started_any && until_hit(deadline) {
+            mutex_lock(gate.mu);
+            gate.won = true;
+            mutex_unlock(gate.mu);
+            return err("timeout");
+        }
+    }
+    return err("timeout");
+}
+
+// Resolve `host` through `r` (hosts file, IP literals, localhost, or parallel
+// AAAA/A with RFC 8305 50 ms resolution delay) and race TCP connects with a
+// 250 ms Happy Eyeballs stagger under one shared `deadline`.
+pub fn dial_until(r: Resolver, host: str, port: int, deadline: until) -> result[i32, str] {
+    if until_hit(deadline) {
+        return err("timeout");
+    }
+    let bare = host;
+    if strings.has_prefix(bare, "[") && strings.has_suffix(bare, "]") {
+        bare = strings.slice(bare, 1, len(bare) - 1);
+    }
+    if let ip = parse_ip(bare) {
+        return net.dial_until(format_ip(ip), port, deadline);
+    }
+    let dummy6: chan[IpAnswer] = make_chan(1);
+    let dummy4: chan[IpAnswer] = make_chan(1);
+    let name = canonical(bare);
+    if has(r.hosts.by_name, name) {
+        let v6: [str] = [];
+        let v4: [str] = [];
+        for a in r.hosts.by_name[name] {
+            if strings.contains(a, ":") {
+                push(v6, a);
+            } else {
+                push(v4, a);
+            }
+        }
+        return race_ips(v6, v4, dummy6, dummy4, true, true, "", "", false, false, port, deadline);
+    }
+    if name == "localhost" || strings.has_suffix(name, ".localhost") {
+        return race_ips(["::1"], ["127.0.0.1"], dummy6, dummy4, true, true, "", "", false, false, port, deadline);
+    }
+
+    let ch6: chan[IpAnswer] = make_chan(1);
+    let ch4: chan[IpAnswer] = make_chan(1);
+    spawn ip_task(r, bare, AAAA, deadline, ch6);
+    spawn ip_task(r, bare, A, deadline, ch4);
+    let empty6: [str] = [];
+    let empty4: [str] = [];
+    return race_ips(empty6, empty4, ch6, ch4, false, false, "", "", false, false, port, deadline);
+}

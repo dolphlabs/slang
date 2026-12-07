@@ -293,7 +293,7 @@
       "name": "dns",
       "kind": "source",
       "url": "packages/dns",
-      "items": 48,
+      "items": 49,
       "symbols": [
         "A",
         "NS",

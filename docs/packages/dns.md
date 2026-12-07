@@ -19,11 +19,13 @@ guard let found = ips else |e| {
 }
 ```
 
-A lookup parks its task on the reactor and holds no thread, unlike
-`net.dial`'s `getaddrinfo`, which runs on a resolver thread. A and AAAA
-go out at once. Each try gets the configured per-try timeout or what is
-left of the caller's deadline, whichever is sooner, so a silent server
-costs one try and the next server answers.
+`net.dial` and `net.tls_dial` already resolve over the reactor with the
+shared runtime cache; use `dns` when you want custom resolver settings,
+multiple record types, or `dns.dial_until(r, host, port, deadline)` (which
+runs RFC 8305 Happy Eyeballs against a specific `dns.Resolver`). A
+and AAAA go out at once. Each try gets the configured per-try timeout or
+what is left of the caller's deadline, whichever is sooner, so a silent
+server costs one try and the next server answers.
 
 - **Transport.** UDP with EDNS0 (1232-byte answers), and TCP when an answer
   comes back truncated.
@@ -47,8 +49,7 @@ test's fake one. `parse_ip`, `format_ip` (RFC 5952) and `reverse_name`
 handle addresses.
 
 **Not done, deliberately:** no DNSSEC validation, no DNS over TLS or
-HTTPS, no single-flight for identical lookups in flight, and `net.dial`
-still resolves with `getaddrinfo`.
+HTTPS, and no single-flight for identical lookups in flight.
 
 ## API
 
@@ -201,6 +202,10 @@ Each TXT record's text, its strings joined.
 ### `fn lookup_addr(r: Resolver, ip: str, deadline: until) -> result[[str], str]`
 
 The names an address points back to (PTR records).
+
+### `fn dial_until(r: Resolver, host: str, port: int, deadline: until) -> result[i32, str]`
+
+Resolve `host` through `r` (hosts file, IP literals, localhost, or parallel AAAA/A with RFC 8305 50 ms resolution delay) and race TCP connects with a 250 ms Happy Eyeballs stagger under one shared `deadline`.
 
 ---
 

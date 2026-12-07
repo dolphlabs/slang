@@ -162,6 +162,47 @@ static void sl_reactor_stat_dump(void) {
 __attribute__((destructor))
 static void sl_reactor_stat_atexit(void) { sl_reactor_stat_dump(); }
 
+static int sl_dns_stat_enabled(void) {
+    static _Atomic int cached = -1;
+    return sl_rt_env_flag(&cached, "SLANG_DNS_STAT");
+}
+
+static _Atomic unsigned long long sl_dns_stat_native_lookups,
+    sl_dns_stat_cache_hits, sl_dns_stat_neg_hits, sl_dns_stat_hosts_hits,
+    sl_dns_stat_udp_queries, sl_dns_stat_tcp_fallbacks,
+    sl_dns_stat_os_fallbacks, sl_dns_stat_he_races,
+    sl_dns_stat_he_v6_wins, sl_dns_stat_he_v4_wins;
+
+static void sl_dns_stat_dump(void) {
+    if (!sl_dns_stat_enabled()) return;
+    fprintf(stderr,
+            "slang-dns-stat native=%llu cache=%llu neg=%llu hosts=%llu "
+            "udp=%llu tcp=%llu os=%llu he_races=%llu v6_wins=%llu v4_wins=%llu\n",
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_native_lookups, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_cache_hits, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_neg_hits, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_hosts_hits, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_udp_queries, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_tcp_fallbacks, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_os_fallbacks, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_he_races, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_he_v6_wins, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(
+                &sl_dns_stat_he_v4_wins, memory_order_relaxed));
+}
+
+__attribute__((destructor))
+static void sl_dns_stat_atexit(void) { sl_dns_stat_dump(); }
+
 static int sl_reactor_fd = -1;
 #if defined(SL_REACTOR_EPOLL)
 static int sl_reactor_efd = -1;
@@ -1358,6 +1399,22 @@ static int sl_dns_lookup_until(const char *host, const char *portstr,
                                       timed_out);
 }
 
+static pthread_once_t sl_dns_thread_once = PTHREAD_ONCE_INIT;
+
+static void sl_dns_spawn_thread(void) {
+    pthread_t th;
+    if (sl_rt_thread_spawn(&th, sl_dns_thread, NULL) != 0) {
+        fprintf(stderr, "slang: failed to start dns thread\n");
+        exit(1);
+    }
+}
+
+static void sl_dns_ensure_thread(void) {
+    sl_rt_preempt_disable();
+    pthread_once(&sl_dns_thread_once, sl_dns_spawn_thread);
+    sl_rt_preempt_enable();
+}
+
 /* family AF_INET, or AF_UNSPEC for IPv4 and IPv6 (with AI_ADDRCONFIG, so
  * a host without IPv6 is not handed IPv6 addresses it cannot reach). */
 static int sl_dns_lookup_family_until(const char *host, const char *portstr,
@@ -1369,6 +1426,7 @@ static int sl_dns_lookup_family_until(const char *host, const char *portstr,
         *timed_out = 1;
         return EAI_AGAIN;
     }
+    sl_dns_ensure_thread();
     sl_rt_preempt_disable();
     sl_dns_job *job = (sl_dns_job *)calloc(1, sizeof(sl_dns_job));
     size_t n = strlen(host) + 1;
@@ -1457,6 +1515,7 @@ static int sl_dns_query_until(const char *name, int qtype,
     *timed_out = 0;
     if (!name || !sl_dns_name_valid(name, 1))
         return -2;
+    sl_dns_ensure_thread();
     if (qtype != ns_t_srv && qtype != ns_t_txt)
         return -2;
     if (u && sl_until_hit(u)) {
@@ -1830,10 +1889,6 @@ SL_API void sl_reactor_start(void) {
         fprintf(stderr, "slang: failed to start reactor thread\n");
         exit(1);
     }
-    if (sl_rt_thread_spawn(&th, sl_dns_thread, NULL) != 0) {
-        fprintf(stderr, "slang: failed to start dns thread\n");
-        exit(1);
-    }
 }
 
 /* ---- per-fd opt-in to synchronous "would block" (net.nonblock) ---- */
@@ -2097,41 +2152,459 @@ static int sl_net_connect_addr(struct sockaddr *addr, socklen_t alen,
     return fd;
 }
 
-/* ---- dialing: IPv4 and IPv6 with happy eyeballs (RFC 8305) ------------
+/* ---- dialing: non-blocking DNS + happy eyeballs (RFC 8305) ------------
  *
- * A name is resolved for both families and its addresses are tried
- * interleaved (IPv6, IPv4, IPv6, ...; getaddrinfo's own order picks the
- * first, per RFC 6724). An attempt that has not connected within 250 ms
- * does not hold up the next one: both race, the first to connect wins and
- * the rest are closed. Without that, a host with a broken IPv6 route
- * would wait out the whole TCP connect timeout on every IPv6 address
- * before trying IPv4 -- the reason dial used to resolve IPv4 only. One
- * address (an IP literal, a name with one record) is a single attempt,
- * exactly as before. */
+ * A name is resolved concurrently for AAAA and A over the reactor (via a
+ * per-dial kqueue/epoll multiplexer parked as one fd on sl_reactor_wait_until),
+ * backed by /etc/resolv.conf, /etc/hosts, nsswitch.conf check, and a shared
+ * TTL + RFC 2308 negative cache. Resolution waits at most 50 ms after A
+ * finishes if AAAA is still in flight (RFC 8305 §3), interleaves IPv6 and
+ * IPv4 addresses (§4), and staggers connection attempts by 250 ms (§5).
+ * Scoped OS edge cases (.local mDNS, missing resolv.conf nameservers,
+ * non-DNS nsswitch backends, macOS /etc/resolver, or SLANG_NET_DNS=os) fall
+ * back cleanly to the lazy resolver thread. */
 
 #define SL_HE_MAX 16
+#define SL_HE_RES_DELAY_NS 50000000LL
 #define SL_HE_DELAY_NS 250000000LL
-/* How often a race with every address started looks at the attempts it
-   is not parked on (the reactor parks a task on one fd). */
-#define SL_HE_RECHECK_NS 25000000LL
+#define SL_MUX_MAX 32
+#define SL_MUX_EV_READ 1
+#define SL_MUX_EV_WRITE 2
+#define SL_MUX_EV_ERR 4
+#define SL_MUX_TAG_Q6 ((uintptr_t)1)
+#define SL_MUX_TAG_Q4 ((uintptr_t)2)
 
-/* 1 connected, 0 still connecting, or -errno. */
-static int sl_he_state(int fd) {
-    struct pollfd p;
-    p.fd = fd;
-    p.events = POLLOUT;
-    p.revents = 0;
-    if (poll(&p, 1, 0) <= 0)
-        return 0;
-    int so = 0;
-    socklen_t l = sizeof(so);
-    getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &l);
-    if (so != 0)
-        return -so;
-    if (p.revents & POLLOUT)
-        return 1;
-    return (p.revents & (POLLERR | POLLHUP)) ? -ECONNREFUSED : 0;
+typedef struct {
+    int fd;
+} sl_mux_t;
+
+typedef struct {
+    uintptr_t tag;
+    int events;
+} sl_mux_ev;
+
+static void sl_mux_init(sl_mux_t *m) { m->fd = -1; }
+
+static int sl_mux_ensure(sl_mux_t *m) {
+    if (m->fd >= 0) return 0;
+#if defined(SL_REACTOR_KQUEUE)
+    int fd = kqueue();
+#else
+    int fd = epoll_create1(EPOLL_CLOEXEC);
+#endif
+    if (fd < 0) return -1;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    m->fd = fd;
+    return 0;
 }
+
+static void sl_mux_close(sl_mux_t *m) {
+    if (!m || m->fd < 0) return;
+    int fd = m->fd;
+    m->fd = -1;
+    sl_rt_preempt_disable();
+    sl_reactor_forget(fd);
+    close(fd);
+    sl_rt_preempt_enable();
+}
+
+static int sl_mux_set(sl_mux_t *m, int fd, int old_mask, int new_mask,
+                      uintptr_t tag) {
+    if (fd < 0) return -1;
+    if (new_mask && sl_mux_ensure(m) != 0) return -1;
+    if (m->fd < 0) return 0;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent kevs[2];
+    int nk = 0;
+    if ((old_mask & SL_MUX_EV_READ) && !(new_mask & SL_MUX_EV_READ)) {
+        EV_SET(&kevs[nk++], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    }
+    if ((old_mask & SL_MUX_EV_WRITE) && !(new_mask & SL_MUX_EV_WRITE)) {
+        EV_SET(&kevs[nk++], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    }
+    if (nk > 0) {
+        kevent(m->fd, kevs, nk, NULL, 0, NULL);
+        nk = 0;
+    }
+    if (new_mask & SL_MUX_EV_READ) {
+        EV_SET(&kevs[nk++], fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0,
+               (void *)tag);
+    }
+    if (new_mask & SL_MUX_EV_WRITE) {
+        EV_SET(&kevs[nk++], fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0,
+               (void *)tag);
+    }
+    if (nk > 0 && kevent(m->fd, kevs, nk, NULL, 0, NULL) != 0) return -1;
+    return 0;
+#else
+    if (new_mask == 0) {
+        if (old_mask != 0) epoll_ctl(m->fd, EPOLL_CTL_DEL, fd, NULL);
+        return 0;
+    }
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    if (new_mask & SL_MUX_EV_READ) ev.events |= EPOLLIN;
+    if (new_mask & SL_MUX_EV_WRITE) ev.events |= EPOLLOUT;
+    ev.data.u64 = (uint64_t)tag;
+    int op = old_mask ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+    if (epoll_ctl(m->fd, op, fd, &ev) != 0) {
+        if (op == EPOLL_CTL_MOD && errno == ENOENT) {
+            return epoll_ctl(m->fd, EPOLL_CTL_ADD, fd, &ev) == 0 ? 0 : -1;
+        }
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+static int sl_mux_poll0(sl_mux_t *m, sl_mux_ev *out, int cap) {
+    if (!m || m->fd < 0 || cap <= 0) return 0;
+#if defined(SL_REACTOR_KQUEUE)
+    struct kevent kevs[SL_MUX_MAX];
+    int kcap = cap < SL_MUX_MAX ? cap : SL_MUX_MAX;
+    struct timespec ts0 = {0, 0};
+    int n = kevent(m->fd, NULL, 0, kevs, kcap, &ts0);
+    if (n <= 0) return 0;
+    for (int i = 0; i < n; i++) {
+        out[i].tag = (uintptr_t)kevs[i].udata;
+        int ev = (kevs[i].filter == EVFILT_READ) ? SL_MUX_EV_READ
+                                                 : SL_MUX_EV_WRITE;
+        if (kevs[i].flags & (EV_ERROR | EV_EOF)) ev |= SL_MUX_EV_ERR;
+        out[i].events = ev;
+    }
+    return n;
+#else
+    struct epoll_event eevs[SL_MUX_MAX];
+    int ecap = cap < SL_MUX_MAX ? cap : SL_MUX_MAX;
+    int n = epoll_wait(m->fd, eevs, ecap, 0);
+    if (n <= 0) return 0;
+    for (int i = 0; i < n; i++) {
+        out[i].tag = (uintptr_t)eevs[i].data.u64;
+        int ev = 0;
+        if (eevs[i].events & (EPOLLIN | EPOLLHUP | EPOLLRDHUP))
+            ev |= SL_MUX_EV_READ;
+        if (eevs[i].events & EPOLLOUT) ev |= SL_MUX_EV_WRITE;
+        if (eevs[i].events & (EPOLLERR | EPOLLHUP)) ev |= SL_MUX_EV_ERR;
+        out[i].events = ev;
+    }
+    return n;
+#endif
+}
+
+static int sl_mux_wait(sl_mux_t *m, sl_mux_ev *out, int cap, sl_until wake) {
+    int n = sl_mux_poll0(m, out, cap);
+    if (n > 0) return n;
+    if (wake && sl_until_hit(wake)) return -2;
+    if (m->fd < 0) return 0;
+    int w = sl_reactor_wait_until(m->fd, SL_REACTOR_READ, 1, wake);
+    if (w == -2) return -2;
+    if (w < 0) return -1;
+    return sl_mux_poll0(m, out, cap);
+}
+
+/* ---- system DNS config, /etc/hosts, and shared TTL cache ---- */
+
+static pthread_mutex_t sl_res_sys_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int inited;
+    int env_server_active;
+    sl_res_cfg cfg;
+    sl_res_hosts hosts;
+    sl_res_cache cache;
+    long long last_check_ns;
+    long long mtime_resolv;
+    long long mtime_hosts;
+    long long mtime_nss;
+    long long size_resolv;
+    long long size_hosts;
+    long long size_nss;
+    char last_dns_server[256];
+    char last_resolv_path[256];
+    char last_hosts_path[256];
+    unsigned int rr_seq;
+} sl_res_sys;
+
+static char *sl_res_read_small_file(const char *path, long long *out_mtime,
+                                    long long *out_size) {
+    *out_mtime = -1;
+    *out_size = -1;
+    if (!path || path[0] == '\0') return NULL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 0 || st.st_size > (1024LL * 1024LL)) {
+        close(fd);
+        return NULL;
+    }
+    *out_mtime = (long long)st.st_mtime;
+    *out_size = (long long)st.st_size;
+    size_t sz = (size_t)st.st_size;
+    char *buf = (char *)malloc(sz + 1);
+    if (!buf) {
+        close(fd);
+        return NULL;
+    }
+    size_t off = 0;
+    while (off < sz) {
+        ssize_t r = read(fd, buf + off, sz - off);
+        if (r > 0) {
+            off += (size_t)r;
+            continue;
+        }
+        if (r < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    buf[off] = '\0';
+    return buf;
+}
+
+static void sl_res_stat_file(const char *path, long long *out_mtime,
+                             long long *out_size) {
+    struct stat st;
+    if (path && path[0] && stat(path, &st) == 0) {
+        *out_mtime = (long long)st.st_mtime;
+        *out_size = (long long)st.st_size;
+    } else {
+        *out_mtime = -1;
+        *out_size = -1;
+    }
+}
+
+static int sl_res_str_ends_with(const char *s, const char *suf) {
+    size_t n = strlen(s), m = strlen(suf);
+    return n >= m && strcmp(s + (n - m), suf) == 0;
+}
+
+static int sl_res_should_use_os_locked(const char *canon,
+                                       const sl_res_cfg *cfg,
+                                       int env_server_active,
+                                       const char *mode_env) {
+    if (mode_env) {
+        if (strcmp(mode_env, "os") == 0 || strcmp(mode_env, "cgo") == 0)
+            return 1;
+        if (strcmp(mode_env, "native") == 0) return 0;
+    }
+    if (env_server_active) return 0;
+    if (!cfg->has_resolv_servers || cfg->nss_use_os) return 1;
+    if (strcmp(canon, "local") == 0 || sl_res_str_ends_with(canon, ".local"))
+        return 1;
+#if defined(__APPLE__)
+    struct stat st;
+    if (stat("/etc/resolver", &st) == 0 && S_ISDIR(st.st_mode)) {
+        const char *p = canon;
+        while (p && *p) {
+            char path[SL_RES_NAME_BUF + 32];
+            size_t plen = strlen(p);
+            if (plen + 15U < sizeof(path)) {
+                memcpy(path, "/etc/resolver/", 14U);
+                memcpy(path + 14U, p, plen + 1U);
+                if (stat(path, &st) == 0) return 1;
+            }
+            const char *dot = strchr(p, '.');
+            if (!dot) break;
+            p = dot + 1;
+        }
+    }
+#endif
+    return 0;
+}
+
+static void sl_res_copy_env(const char *name, char *dst, size_t cap) {
+    const char *v = getenv(name);
+    if (!v) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(v);
+    if (n >= cap) n = cap - 1U;
+    memcpy(dst, v, n);
+    dst[n] = '\0';
+}
+
+/* Snapshot config, check /etc/hosts match, determine whether OS fallback
+ * applies, and bump round-robin seed when `rotate` is enabled. */
+__attribute__((noinline))
+static int sl_res_sys_snapshot(const char *canon, sl_res_cfg *cfg_out,
+                               sl_res_ip *hosts_ips, int hosts_cap,
+                               int *hosts_n_out, int *use_os_out,
+                               unsigned int *rr_start_out) {
+    long long now = sl_now_ns();
+    *hosts_n_out = 0;
+    *use_os_out = 0;
+    *rr_start_out = 0U;
+
+    sl_rt_preempt_disable();
+    pthread_mutex_lock(&sl_res_sys_mu);
+    if (!sl_res_sys.inited) {
+        if (sl_res_cache_init(&sl_res_sys.cache, SL_RES_CACHE_CAP) != 0) {
+            pthread_mutex_unlock(&sl_res_sys_mu);
+            sl_rt_preempt_enable();
+            return -1;
+        }
+        sl_res_cfg_defaults(&sl_res_sys.cfg);
+        sl_res_sys.mtime_resolv = -2;
+        sl_res_sys.mtime_hosts = -2;
+        sl_res_sys.mtime_nss = -2;
+        sl_res_sys.inited = 1;
+    }
+
+    char env_srv[256], env_res[256], env_hosts[256];
+    sl_res_copy_env("SLANG_DNS_SERVER", env_srv, sizeof(env_srv));
+    sl_res_copy_env("SLANG_RESOLV_CONF", env_res, sizeof(env_res));
+    sl_res_copy_env("SLANG_HOSTS", env_hosts, sizeof(env_hosts));
+    const char *res_path = env_res[0] ? env_res : "/etc/resolv.conf";
+    const char *hosts_path = env_hosts[0] ? env_hosts : "/etc/hosts";
+
+    int srv_changed = strcmp(env_srv, sl_res_sys.last_dns_server) != 0;
+    int path_changed = strcmp(res_path, sl_res_sys.last_resolv_path) != 0 ||
+                       strcmp(hosts_path, sl_res_sys.last_hosts_path) != 0;
+
+    int need_check = srv_changed || path_changed ||
+                     (now - sl_res_sys.last_check_ns >= 5000000000LL);
+    if (need_check) {
+        sl_res_sys.last_check_ns = now;
+        long long mr, sr, mh, sh, mn, sn;
+        sl_res_stat_file(res_path, &mr, &sr);
+        sl_res_stat_file(hosts_path, &mh, &sh);
+        sl_res_stat_file("/etc/nsswitch.conf", &mn, &sn);
+
+        if (srv_changed || path_changed ||
+            mr != sl_res_sys.mtime_resolv || sr != sl_res_sys.size_resolv ||
+            mn != sl_res_sys.mtime_nss || sn != sl_res_sys.size_nss) {
+            char *rtxt = sl_res_read_small_file(res_path, &mr, &sr);
+            sl_res_parse_resolv_conf(rtxt, &sl_res_sys.cfg);
+            free(rtxt);
+            char *ntxt =
+                sl_res_read_small_file("/etc/nsswitch.conf", &mn, &sn);
+            sl_res_sys.cfg.nss_use_os = ntxt ? sl_res_parse_nsswitch(ntxt) : 0;
+            free(ntxt);
+            if (env_srv[0] &&
+                sl_res_parse_server_list(env_srv, &sl_res_sys.cfg) == 0) {
+                sl_res_sys.env_server_active = 1;
+            } else {
+                sl_res_sys.env_server_active = 0;
+            }
+            sl_res_sys.mtime_resolv = mr;
+            sl_res_sys.size_resolv = sr;
+            sl_res_sys.mtime_nss = mn;
+            sl_res_sys.size_nss = sn;
+        }
+        if (srv_changed || path_changed ||
+            mh != sl_res_sys.mtime_hosts || sh != sl_res_sys.size_hosts) {
+            char *htxt = sl_res_read_small_file(hosts_path, &mh, &sh);
+            sl_res_hosts_free(&sl_res_sys.hosts);
+            sl_res_parse_hosts(htxt, &sl_res_sys.hosts);
+            free(htxt);
+            sl_res_sys.mtime_hosts = mh;
+            sl_res_sys.size_hosts = sh;
+        }
+        if (srv_changed) {
+            sl_res_cache_clear(&sl_res_sys.cache);
+            memcpy(sl_res_sys.last_dns_server, env_srv, sizeof(env_srv));
+        }
+        memcpy(sl_res_sys.last_resolv_path, res_path, strlen(res_path) + 1U);
+        memcpy(sl_res_sys.last_hosts_path, hosts_path, strlen(hosts_path) + 1U);
+    }
+
+    const char *mode_env = getenv("SLANG_NET_DNS");
+    *use_os_out = sl_res_should_use_os_locked(
+        canon, &sl_res_sys.cfg, sl_res_sys.env_server_active, mode_env);
+    if (hosts_ips && hosts_cap > 0) {
+        *hosts_n_out =
+            sl_res_hosts_lookup(&sl_res_sys.hosts, canon, hosts_ips, hosts_cap);
+    }
+    if (cfg_out) *cfg_out = sl_res_sys.cfg;
+    if (sl_res_sys.cfg.rotate) *rr_start_out = sl_res_sys.rr_seq++;
+    pthread_mutex_unlock(&sl_res_sys_mu);
+    sl_rt_preempt_enable();
+    return 0;
+}
+
+static int sl_res_env_ms(const char *name, int fallback) {
+    sl_rt_preempt_disable();
+    const char *v = getenv(name);
+    int out = fallback;
+    if (v && v[0]) {
+        char *end = NULL;
+        long p = strtol(v, &end, 10);
+        if (end != v && *end == '\0' && p >= 0 && p <= 60000L) out = (int)p;
+    }
+    sl_rt_preempt_enable();
+    return out;
+}
+
+static void sl_res_ip_to_sa(const sl_res_ip *ip, uint16_t port,
+                            struct sockaddr_storage *ss, socklen_t *len) {
+    memset(ss, 0, sizeof(*ss));
+    if (ip->family == AF_INET) {
+        struct sockaddr_in *s4 = (struct sockaddr_in *)ss;
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons(port);
+        memcpy(&s4->sin_addr, ip->addr, 4U);
+        *len = (socklen_t)sizeof(struct sockaddr_in);
+    } else {
+        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons(port);
+        memcpy(&s6->sin6_addr, ip->addr, 16U);
+        *len = (socklen_t)sizeof(struct sockaddr_in6);
+    }
+}
+
+/* ---- non-blocking per-qtype DNS query state machine ---- */
+
+enum {
+    SL_Q_NONE = 0,
+    SL_Q_UDP = 1,
+    SL_Q_TCP_CONN = 2,
+    SL_Q_TCP_SEND = 3,
+    SL_Q_TCP_RECV = 4
+};
+
+#define SL_RES_RX_UDP_CAP 2048U
+#define SL_RES_RX_TCP_CAP 65540U
+
+typedef struct {
+    uint16_t qtype;
+    sl_res_cfg cfg;
+    unsigned int rr_start;
+    uintptr_t mux_tag;
+
+    char cands[SL_RES_MAX_SEARCH + 2][SL_RES_NAME_BUF];
+    int ncands;
+    int cand_idx;
+    char cur_name[SL_RES_NAME_BUF];
+    int cname_hops;
+    int seen_exists;
+
+    int attempt;
+    int srv_idx;
+
+    int transport;
+    int sock;
+    int mux_mask;
+    uint16_t tx_id;
+    uint8_t qbuf[512];
+    int qlen;
+    uint8_t tcp_tx[514];
+    size_t tcp_tx_len;
+    size_t tcp_tx_off;
+
+    uint8_t *rxbuf;
+    size_t rx_cap;
+    size_t rx_len;
+    int rx_want;
+
+    sl_until try_deadline;
+    int done;
+    int ok;
+    int timed_out;
+    char last_err[96];
+    int nips;
+    sl_res_ip ips[SL_RES_MAX_ADDRS];
+    sl_res_reply tmp_rep;
+} sl_res_qstate;
 
 static sl_until sl_he_min(sl_until a, sl_until b) {
     if (a == 0) return b;
@@ -2139,132 +2612,1197 @@ static sl_until sl_he_min(sl_until a, sl_until b) {
     return a < b ? a : b;
 }
 
-/* Connect to host:port. Returns the fd, or -1 with *err: an errno, -2 for
- * the deadline, EINTR for an interrupted park, or -3 with *gai set to a
- * resolver error code. */
-static int sl_net_dial_fd(const char *host, int port, sl_until u, int *err,
-                          int *gai) {
+static void sl_res_set_err(char *dst, size_t cap, const char *msg) {
+    if (!dst || cap == 0 || !msg) return;
+    size_t n = strlen(msg);
+    if (n >= cap) n = cap - 1U;
+    memcpy(dst, msg, n);
+    dst[n] = '\0';
+}
+
+static void sl_res_q_close_sock(sl_res_qstate *q, sl_mux_t *mux) {
+    if (q->sock >= 0) {
+        if (mux && q->mux_mask) sl_mux_set(mux, q->sock, q->mux_mask, 0, q->mux_tag);
+        close(q->sock);
+        q->sock = -1;
+    }
+    q->mux_mask = 0;
+    q->transport = SL_Q_NONE;
+    q->try_deadline = 0;
+}
+
+static void sl_res_q_free(sl_res_qstate *q, sl_mux_t *mux) {
+    sl_res_q_close_sock(q, mux);
+    sl_rt_preempt_disable();
+    free(q->rxbuf);
+    sl_rt_preempt_enable();
+    q->rxbuf = NULL;
+    q->rx_cap = 0;
+}
+
+static uint8_t *sl_res_q_ensure_rx(sl_res_qstate *q, size_t need) {
+    if (q->rxbuf && q->rx_cap >= need) return q->rxbuf;
+    sl_rt_preempt_disable();
+    uint8_t *nb = (uint8_t *)realloc(q->rxbuf, need);
+    sl_rt_preempt_enable();
+    if (!nb) return NULL;
+    q->rxbuf = nb;
+    q->rx_cap = need;
+    return nb;
+}
+
+static void sl_res_q_init(sl_res_qstate *q, uint16_t qtype,
+                          const sl_res_cfg *cfg, unsigned int rr_start,
+                          const char *raw_host, uintptr_t mux_tag) {
+    memset(q, 0, sizeof(*q));
+    q->qtype = qtype;
+    q->cfg = *cfg;
+    q->rr_start = rr_start;
+    q->mux_tag = mux_tag;
+    q->sock = -1;
+    q->rx_want = -1;
+    q->ncands = sl_res_build_candidates(&q->cfg, raw_host, q->cands);
+    if (q->ncands <= 0) {
+        q->done = 1;
+        sl_res_set_err(q->last_err, sizeof(q->last_err),
+                       "invalid DNS query name");
+        return;
+    }
+    memcpy(q->cur_name, q->cands[0], strlen(q->cands[0]) + 1U);
+}
+
+static void sl_res_q_next_cand(sl_res_qstate *q) {
+    q->cand_idx++;
+    q->cname_hops = 0;
+    q->attempt = 0;
+    q->srv_idx = 0;
+    if (q->cand_idx < q->ncands) {
+        memcpy(q->cur_name, q->cands[q->cand_idx],
+               strlen(q->cands[q->cand_idx]) + 1U);
+    }
+}
+
+static void sl_res_q_next_server(sl_res_qstate *q) {
+    q->srv_idx++;
+    if (q->srv_idx >= q->cfg.nservers) {
+        q->srv_idx = 0;
+        q->attempt++;
+    }
+}
+
+static int sl_res_q_apply_reply(sl_res_qstate *q, const sl_res_reply *rep,
+                                int from_cache, long long now_ns) {
+    if (rep->rcode != SL_RES_RCODE_NOERROR &&
+        rep->rcode != SL_RES_RCODE_NXDOMAIN) {
+        sl_rt_preempt_disable();
+        snprintf(q->last_err, sizeof(q->last_err),
+                 "dns: server answered with rcode %d", rep->rcode);
+        sl_rt_preempt_enable();
+        sl_res_q_next_server(q);
+        return 0;
+    }
+    if (!from_cache) {
+        sl_rt_preempt_disable();
+        sl_res_cache_put(&sl_res_sys.cache, q->cur_name, q->qtype, now_ns, rep);
+        sl_rt_preempt_enable();
+    }
+    if (rep->rcode == SL_RES_RCODE_NXDOMAIN) {
+        sl_res_q_next_cand(q);
+        return 0;
+    }
+    if (rep->nips > 0) {
+        for (int i = 0; i < rep->nips && q->nips < SL_RES_MAX_ADDRS; i++) {
+            q->ips[q->nips++] = rep->ips[i];
+        }
+        q->ok = 1;
+        q->done = 1;
+        return 1;
+    }
+    if (rep->has_cname && q->cname_hops < SL_RES_MAX_CHAIN) {
+        q->cname_hops++;
+        memcpy(q->cur_name, rep->cname, strlen(rep->cname) + 1U);
+        q->attempt = 0;
+        q->srv_idx = 0;
+        return 0;
+    }
+    q->seen_exists = 1;
+    sl_res_q_next_cand(q);
+    return 0;
+}
+
+static int sl_res_q_start_tcp(sl_res_qstate *q, sl_mux_t *mux,
+                              const sl_res_server *srv, sl_until overall_dl) {
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_tcp_fallbacks, 1,
+                                  memory_order_relaxed);
+    }
+    if (!sl_res_q_ensure_rx(q, SL_RES_RX_TCP_CAP)) {
+        sl_res_set_err(q->last_err, sizeof(q->last_err), "out of memory");
+        return -1;
+    }
+    int fd = socket(srv->ip.family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        sl_rt_preempt_disable();
+        sl_res_set_err(q->last_err, sizeof(q->last_err), strerror(errno));
+        sl_rt_preempt_enable();
+        return -1;
+    }
+    sl_net_set_nonblocking(fd);
+    struct sockaddr_storage ss;
+    socklen_t slen = 0;
+    sl_res_ip_to_sa(&srv->ip, srv->port, &ss, &slen);
+    q->tcp_tx[0] = (uint8_t)((q->qlen >> 8) & 0xff);
+    q->tcp_tx[1] = (uint8_t)(q->qlen & 0xff);
+    memcpy(q->tcp_tx + 2, q->qbuf, (size_t)q->qlen);
+    q->tcp_tx_len = (size_t)q->qlen + 2U;
+    q->tcp_tx_off = 0;
+    q->rx_len = 0;
+    q->rx_want = -1;
+
+    int rc = connect(fd, (struct sockaddr *)&ss, slen);
+    if (rc == 0) {
+        q->sock = fd;
+        q->transport = SL_Q_TCP_SEND;
+        if (sl_mux_set(mux, fd, 0, SL_MUX_EV_WRITE, q->mux_tag) != 0) {
+            close(fd);
+            q->sock = -1;
+            q->transport = SL_Q_NONE;
+            return -1;
+        }
+        q->mux_mask = SL_MUX_EV_WRITE;
+        q->try_deadline = sl_he_min(
+            overall_dl,
+            sl_until_of(sl_now_ns() + (long long)q->cfg.timeout_ms * 1000000LL));
+        return 0;
+    }
+    if (errno != EINPROGRESS && errno != EAGAIN) {
+        sl_rt_preempt_disable();
+        sl_res_set_err(q->last_err, sizeof(q->last_err), strerror(errno));
+        sl_rt_preempt_enable();
+        close(fd);
+        return -1;
+    }
+    if (sl_mux_set(mux, fd, 0, SL_MUX_EV_WRITE, q->mux_tag) != 0) {
+        close(fd);
+        return -1;
+    }
+    q->sock = fd;
+    q->mux_mask = SL_MUX_EV_WRITE;
+    q->transport = SL_Q_TCP_CONN;
+    q->try_deadline = sl_he_min(
+        overall_dl,
+        sl_until_of(sl_now_ns() + (long long)q->cfg.timeout_ms * 1000000LL));
+    return 0;
+}
+
+static int sl_res_q_start_udp(sl_res_qstate *q, sl_mux_t *mux,
+                              const sl_res_server *srv, sl_until overall_dl) {
+    sl_rt_preempt_disable();
+    uint16_t id = sl_res_rand16();
+    sl_rt_preempt_enable();
+    q->tx_id = id;
+    q->qlen = sl_res_encode_query(id, q->cur_name, q->qtype, q->qbuf,
+                                  sizeof(q->qbuf));
+    if (q->qlen < 0) {
+        sl_res_set_err(q->last_err, sizeof(q->last_err),
+                       "invalid DNS query name");
+        return -1;
+    }
+    int fd = socket(srv->ip.family, SOCK_DGRAM | SL_SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        sl_rt_preempt_disable();
+        sl_res_set_err(q->last_err, sizeof(q->last_err), strerror(errno));
+        sl_rt_preempt_enable();
+        return -1;
+    }
+    sl_net_set_nonblocking(fd);
+    struct sockaddr_storage ss;
+    socklen_t slen = 0;
+    sl_res_ip_to_sa(&srv->ip, srv->port, &ss, &slen);
+    if (connect(fd, (struct sockaddr *)&ss, slen) != 0) {
+        sl_rt_preempt_disable();
+        sl_res_set_err(q->last_err, sizeof(q->last_err), strerror(errno));
+        sl_rt_preempt_enable();
+        close(fd);
+        return -1;
+    }
+    ssize_t sn = send(fd, q->qbuf, (size_t)q->qlen, 0);
+    if (sn != (ssize_t)q->qlen) {
+        sl_rt_preempt_disable();
+        sl_res_set_err(q->last_err, sizeof(q->last_err),
+                       sn < 0 ? strerror(errno) : "dns: short udp send");
+        sl_rt_preempt_enable();
+        close(fd);
+        return -1;
+    }
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_udp_queries, 1,
+                                  memory_order_relaxed);
+    }
+    if (!sl_res_q_ensure_rx(q, SL_RES_RX_UDP_CAP)) {
+        close(fd);
+        sl_res_set_err(q->last_err, sizeof(q->last_err), "out of memory");
+        return -1;
+    }
+    if (sl_mux_set(mux, fd, 0, SL_MUX_EV_READ, q->mux_tag) != 0) {
+        close(fd);
+        return -1;
+    }
+    q->sock = fd;
+    q->mux_mask = SL_MUX_EV_READ;
+    q->transport = SL_Q_UDP;
+    q->try_deadline = sl_he_min(
+        overall_dl,
+        sl_until_of(sl_now_ns() + (long long)q->cfg.timeout_ms * 1000000LL));
+    return 0;
+}
+
+__attribute__((noinline))
+static void sl_res_q_advance(sl_res_qstate *q, sl_mux_t *mux, int ev_flags,
+                             long long now_ns, sl_until overall_dl) {
+    while (!q->done) {
+        if (overall_dl && now_ns >= overall_dl) {
+            sl_res_q_close_sock(q, mux);
+            q->timed_out = 1;
+            q->done = 1;
+            sl_res_set_err(q->last_err, sizeof(q->last_err), "timeout");
+            return;
+        }
+        if (q->sock >= 0) {
+            if (q->try_deadline && now_ns >= q->try_deadline) {
+                sl_res_q_close_sock(q, mux);
+                sl_res_set_err(q->last_err, sizeof(q->last_err), "timeout");
+                sl_res_q_next_server(q);
+                continue;
+            }
+            if (ev_flags == 0) return;
+
+            if (q->transport == SL_Q_UDP) {
+                if (!(ev_flags & (SL_MUX_EV_READ | SL_MUX_EV_ERR))) return;
+                int switched = 0;
+                for (int tries = 0; tries < 8; tries++) {
+                    ssize_t nr = recv(q->sock, q->rxbuf, q->rx_cap, 0);
+                    if (nr < 0) {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                        sl_rt_preempt_disable();
+                        sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                       strerror(errno));
+                        sl_rt_preempt_enable();
+                        sl_res_q_close_sock(q, mux);
+                        sl_res_q_next_server(q);
+                        switched = 1;
+                        break;
+                    }
+                    if (sl_res_decode_reply(q->rxbuf, (size_t)nr, q->tx_id,
+                                            q->cur_name, q->qtype,
+                                            &q->tmp_rep) != 0) {
+                        continue; /* ignore spoofed/mismatched packet */
+                    }
+                    if (q->tmp_rep.truncated) {
+                        int srv_i =
+                            (int)((q->rr_start + (unsigned)q->srv_idx) %
+                                  (unsigned)q->cfg.nservers);
+                        sl_res_server srv = q->cfg.servers[srv_i];
+                        sl_res_q_close_sock(q, mux);
+                        if (sl_res_q_start_tcp(q, mux, &srv, overall_dl) != 0) {
+                            sl_res_q_next_server(q);
+                            switched = 1;
+                            break;
+                        }
+                        /* Fall through on next loop iteration cleanly. */
+                        ev_flags = 0;
+                        switched = 1;
+                        break;
+                    }
+                    sl_res_q_close_sock(q, mux);
+                    sl_res_q_apply_reply(q, &q->tmp_rep, 0, now_ns);
+                    switched = 1;
+                    break;
+                }
+                if (switched) continue;
+                return;
+            }
+
+            if (q->transport == SL_Q_TCP_CONN) {
+                if (!(ev_flags & (SL_MUX_EV_WRITE | SL_MUX_EV_ERR))) return;
+                int so = 0;
+                socklen_t sl = sizeof(so);
+                getsockopt(q->sock, SOL_SOCKET, SO_ERROR, &so, &sl);
+                if (so != 0) {
+                    sl_rt_preempt_disable();
+                    sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                   strerror(so));
+                    sl_rt_preempt_enable();
+                    sl_res_q_close_sock(q, mux);
+                    sl_res_q_next_server(q);
+                    continue;
+                }
+                q->transport = SL_Q_TCP_SEND;
+            }
+
+            if (q->transport == SL_Q_TCP_SEND) {
+                while (q->tcp_tx_off < q->tcp_tx_len) {
+                    ssize_t nw = send(q->sock, q->tcp_tx + q->tcp_tx_off,
+                                      q->tcp_tx_len - q->tcp_tx_off, 0);
+                    if (nw >= 0) {
+                        q->tcp_tx_off += (size_t)nw;
+                        continue;
+                    }
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                    sl_rt_preempt_disable();
+                    sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                   strerror(errno));
+                    sl_rt_preempt_enable();
+                    sl_res_q_close_sock(q, mux);
+                    sl_res_q_next_server(q);
+                    break;
+                }
+                if (q->sock < 0) continue;
+                q->transport = SL_Q_TCP_RECV;
+                if (sl_mux_set(mux, q->sock, q->mux_mask, SL_MUX_EV_READ,
+                               q->mux_tag) != 0) {
+                    sl_res_q_close_sock(q, mux);
+                    sl_res_q_next_server(q);
+                    continue;
+                }
+                q->mux_mask = SL_MUX_EV_READ;
+                ev_flags = SL_MUX_EV_READ;
+            }
+
+            if (q->transport == SL_Q_TCP_RECV) {
+                if (!(ev_flags & (SL_MUX_EV_READ | SL_MUX_EV_ERR))) return;
+                for (;;) {
+                    size_t want_total =
+                        q->rx_want < 0 ? 2U : (size_t)q->rx_want + 2U;
+                    if (want_total > q->rx_cap) {
+                        sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                       "dns: truncated tcp message");
+                        sl_res_q_close_sock(q, mux);
+                        sl_res_q_next_server(q);
+                        break;
+                    }
+                    if (q->rx_len < want_total) {
+                        ssize_t nr =
+                            recv(q->sock, q->rxbuf + q->rx_len,
+                                 q->rx_cap - q->rx_len, 0);
+                        if (nr < 0) {
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                            sl_rt_preempt_disable();
+                            sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                           strerror(errno));
+                            sl_rt_preempt_enable();
+                            sl_res_q_close_sock(q, mux);
+                            sl_res_q_next_server(q);
+                            break;
+                        }
+                        if (nr == 0) {
+                            sl_res_set_err(
+                                q->last_err, sizeof(q->last_err),
+                                "dns: closed tcp connection mid-answer");
+                            sl_res_q_close_sock(q, mux);
+                            sl_res_q_next_server(q);
+                            break;
+                        }
+                        q->rx_len += (size_t)nr;
+                    }
+                    if (q->rx_want < 0 && q->rx_len >= 2U) {
+                        q->rx_want = (int)sl_res_get16(q->rxbuf);
+                        if (q->rx_want < 12) {
+                            sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                           "dns: short tcp answer");
+                            sl_res_q_close_sock(q, mux);
+                            sl_res_q_next_server(q);
+                            break;
+                        }
+                        continue;
+                    }
+                    if (q->rx_want >= 0 && q->rx_len >= (size_t)q->rx_want + 2U) {
+                        int drc = sl_res_decode_reply(
+                            q->rxbuf + 2, (size_t)q->rx_want, q->tx_id,
+                            q->cur_name, q->qtype, &q->tmp_rep);
+                        sl_res_q_close_sock(q, mux);
+                        if (drc != 0) {
+                            sl_res_set_err(q->last_err, sizeof(q->last_err),
+                                           "dns: server answered wrong question");
+                            sl_res_q_next_server(q);
+                            break;
+                        }
+                        sl_res_q_apply_reply(q, &q->tmp_rep, 0, now_ns);
+                        break;
+                    }
+                }
+                continue;
+            }
+            return;
+        }
+
+        /* No active socket: check candidate completion, cache, and next try. */
+        if (q->cand_idx >= q->ncands) {
+            q->done = 1;
+            q->ok = 0;
+            if (!q->last_err[0]) {
+                sl_res_set_err(q->last_err, sizeof(q->last_err),
+                               q->seen_exists ? "no address" : "no such host");
+            }
+            return;
+        }
+
+        if (q->attempt == 0 && q->srv_idx == 0) {
+            int is_neg = 0;
+            sl_rt_preempt_disable();
+            int hit = sl_res_cache_get(&sl_res_sys.cache, q->cur_name,
+                                       q->qtype, now_ns, &q->tmp_rep, &is_neg);
+            sl_rt_preempt_enable();
+            if (hit) {
+                if (sl_dns_stat_enabled()) {
+                    atomic_fetch_add_explicit(
+                        is_neg ? &sl_dns_stat_neg_hits : &sl_dns_stat_cache_hits,
+                        1, memory_order_relaxed);
+                }
+                sl_res_q_apply_reply(q, &q->tmp_rep, 1, now_ns);
+                continue;
+            }
+        }
+
+        if (q->cfg.nservers <= 0) {
+            sl_res_set_err(q->last_err, sizeof(q->last_err),
+                           "dns: no name servers");
+            q->done = 1;
+            return;
+        }
+        if (q->attempt >= q->cfg.attempts) {
+            sl_res_q_next_cand(q);
+            continue;
+        }
+
+        int srv_i = (int)((q->rr_start + (unsigned)q->srv_idx) %
+                          (unsigned)q->cfg.nservers);
+        if (sl_res_q_start_udp(q, mux, &q->cfg.servers[srv_i], overall_dl) != 0) {
+            sl_res_q_next_server(q);
+            continue;
+        }
+        /* UDP packet sent and registered on mux; park until read or timeout. */
+        return;
+    }
+}
+
+/* 1 connected, 0 still connecting, or -errno. */
+static int sl_he_sock_state(int fd) {
+    int so = 0;
+    socklen_t l = sizeof(so);
+    getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &l);
+    if (so != 0) return -so;
+    struct pollfd p;
+    p.fd = fd;
+    p.events = POLLOUT;
+    p.revents = 0;
+    if (poll(&p, 1, 0) <= 0) return 0;
+    if (p.revents & POLLOUT) return 1;
+    return (p.revents & (POLLERR | POLLHUP)) ? -ECONNREFUSED : 0;
+}
+
+typedef struct {
+    int fd;
+    int family;
+    uintptr_t tag;
+} sl_he_attempt;
+
+/* RFC 8305 TCP connection race across already-ordered addresses. */
+__attribute__((noinline))
+static int sl_he_race_sas(struct sockaddr_storage *sas, socklen_t *lens,
+                          int n, sl_until u, int *err) {
+    if (n <= 0) {
+        *err = ECONNREFUSED;
+        return -1;
+    }
+    if (n == 1) {
+        return sl_net_connect_addr((struct sockaddr *)&sas[0], lens[0],
+                                   sas[0].ss_family, u, err);
+    }
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_he_races, 1,
+                                  memory_order_relaxed);
+    }
+    long long he_delay_ns =
+        (long long)sl_res_env_ms("SLANG_HE_DELAY_MS", 250) * 1000000LL;
+    if (he_delay_ns < 1000000LL) he_delay_ns = SL_HE_DELAY_NS;
+
+    sl_mux_t mux;
+    sl_mux_init(&mux);
+    sl_he_attempt fds[SL_HE_MAX];
+    int nf = 0, next = 0, last = ECONNREFUSED;
+    unsigned attempt_seq = 0;
+    long long started = 0;
+    int winner = -1;
+    int winner_fam = AF_UNSPEC;
+
+    while (winner < 0) {
+        long long now = sl_now_ns();
+        if (next < n && (nf == 0 || now >= started + he_delay_ns)) {
+            struct sockaddr_storage *ss = &sas[next];
+            socklen_t sl = lens[next];
+            next++;
+            int fd = socket(ss->ss_family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
+            if (fd < 0) {
+                sl_rt_preempt_disable();
+                last = errno;
+                sl_rt_preempt_enable();
+                continue;
+            }
+            sl_net_set_nonblocking(fd);
+            if (connect(fd, (struct sockaddr *)ss, sl) == 0) {
+                winner = fd;
+                winner_fam = ss->ss_family;
+                break;
+            }
+            if (errno != EINPROGRESS && errno != EAGAIN) {
+                sl_rt_preempt_disable();
+                last = errno;
+                sl_rt_preempt_enable();
+                close(fd);
+                continue;
+            }
+            uintptr_t tag = (uintptr_t)(0x100U + attempt_seq++);
+            if (sl_mux_set(&mux, fd, 0, SL_MUX_EV_WRITE, tag) != 0) {
+                last = errno;
+                close(fd);
+                continue;
+            }
+            fds[nf].fd = fd;
+            fds[nf].family = ss->ss_family;
+            fds[nf].tag = tag;
+            nf++;
+            started = now;
+        }
+        if (nf == 0) {
+            if (next >= n) break;
+            continue;
+        }
+        sl_until wake = u;
+        if (next < n) wake = sl_he_min(u, sl_until_of(started + he_delay_ns));
+        sl_mux_ev evs[8];
+        int nw = sl_mux_wait(&mux, evs, 8, wake);
+        if (nw == -1) {
+            for (int i = 0; i < nf; i++) {
+                sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0, fds[i].tag);
+                close(fds[i].fd);
+            }
+            sl_mux_close(&mux);
+            *err = EINTR;
+            return -1;
+        }
+        if (u && sl_until_hit(u)) {
+            for (int i = 0; i < nf; i++) {
+                sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0, fds[i].tag);
+                close(fds[i].fd);
+            }
+            sl_mux_close(&mux);
+            *err = -2;
+            return -1;
+        }
+        for (int e = 0; e < nw && winner < 0; e++) {
+            for (int i = 0; i < nf; i++) {
+                if (fds[i].tag != evs[e].tag) continue;
+                int st = sl_he_sock_state(fds[i].fd);
+                if (st == 1) {
+                    winner = fds[i].fd;
+                    winner_fam = fds[i].family;
+                    sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0,
+                               fds[i].tag);
+                    fds[i] = fds[--nf];
+                } else if (st < 0) {
+                    last = -st;
+                    sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0,
+                               fds[i].tag);
+                    close(fds[i].fd);
+                    fds[i] = fds[--nf];
+                }
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < nf; i++) {
+        sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0, fds[i].tag);
+        close(fds[i].fd);
+    }
+    sl_mux_close(&mux);
+    if (winner < 0) {
+        if (u && sl_until_hit(u)) {
+            *err = -2;
+            return -1;
+        }
+        *err = last;
+        return -1;
+    }
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(winner_fam == AF_INET6
+                                      ? &sl_dns_stat_he_v6_wins
+                                      : &sl_dns_stat_he_v4_wins,
+                                  1, memory_order_relaxed);
+    }
+    sl_reactor_mark_persistent(winner);
+    return winner;
+}
+
+__attribute__((noinline))
+static int sl_he_race_ips(const sl_res_ip *ips, int n, uint16_t port,
+                          sl_until u, int *err) {
+    if (n <= 0) {
+        *err = ECONNREFUSED;
+        return -1;
+    }
+    if (n == 1) {
+        struct sockaddr_storage ss;
+        socklen_t sl = 0;
+        sl_res_ip_to_sa(&ips[0], port, &ss, &sl);
+        return sl_net_connect_addr((struct sockaddr *)&ss, sl, ips[0].family, u,
+                                   err);
+    }
+    sl_rt_preempt_disable();
+    struct sockaddr_storage *sas =
+        (struct sockaddr_storage *)malloc(sizeof(struct sockaddr_storage) * (size_t)n);
+    socklen_t *lens = (socklen_t *)malloc(sizeof(socklen_t) * (size_t)n);
+    sl_rt_preempt_enable();
+    if (!sas || !lens) {
+        sl_rt_preempt_disable();
+        free(sas);
+        free(lens);
+        sl_rt_preempt_enable();
+        *err = ENOMEM;
+        return -1;
+    }
+    for (int i = 0; i < n; i++) sl_res_ip_to_sa(&ips[i], port, &sas[i], &lens[i]);
+    int fd = sl_he_race_sas(sas, lens, n, u, err);
+    sl_rt_preempt_disable();
+    free(sas);
+    free(lens);
+    sl_rt_preempt_enable();
+    return fd;
+}
+
+typedef struct {
+    sl_res_cfg cfg;
+    sl_res_qstate q6;
+    sl_res_qstate q4;
+    sl_mux_t mux;
+    sl_res_ip tried[SL_HE_MAX];
+    int ntried;
+    sl_he_attempt fds[SL_HE_MAX];
+    int nf;
+    sl_res_ip mixed[SL_HE_MAX];
+} sl_he_ctx;
+
+static int sl_he_ip_seen(const sl_he_ctx *ctx, const sl_res_ip *ip) {
+    size_t alen = ip->family == AF_INET ? 4U : 16U;
+    for (int i = 0; i < ctx->ntried; i++) {
+        if (ctx->tried[i].family == ip->family &&
+            memcmp(ctx->tried[i].addr, ip->addr, alen) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int sl_he_pick_next(sl_he_ctx *ctx, int *idx6, int *idx4,
+                           int *prefer_fam, sl_res_ip *out) {
+    for (;;) {
+        int have6 = *idx6 < ctx->q6.nips;
+        int have4 = *idx4 < ctx->q4.nips;
+        if (!have6 && !have4) return 0;
+        const sl_res_ip *cand = NULL;
+        if (have6 && (!have4 || *prefer_fam == AF_INET6)) {
+            cand = &ctx->q6.ips[(*idx6)++];
+            *prefer_fam = AF_INET;
+        } else {
+            cand = &ctx->q4.ips[(*idx4)++];
+            *prefer_fam = AF_INET6;
+        }
+        if (!sl_he_ip_seen(ctx, cand)) {
+            if (ctx->ntried < SL_HE_MAX) ctx->tried[ctx->ntried++] = *cand;
+            *out = *cand;
+            return 1;
+        }
+    }
+}
+
+__attribute__((noinline))
+static int sl_he_dial_nonblocking(const char *host, uint16_t port,
+                                  const sl_res_cfg *cfg, unsigned int rr_start,
+                                  sl_until u, int *err, char *dns_msg,
+                                  size_t dns_msg_cap) {
+    sl_rt_preempt_disable();
+    sl_he_ctx *ctx = (sl_he_ctx *)calloc(1, sizeof(sl_he_ctx));
+    sl_rt_preempt_enable();
+    if (!ctx) {
+        *err = ENOMEM;
+        return -1;
+    }
+    ctx->cfg = *cfg;
+    sl_mux_init(&ctx->mux);
+    sl_res_q_init(&ctx->q6, SL_RES_QTYPE_AAAA, &ctx->cfg, rr_start, host,
+                  SL_MUX_TAG_Q6);
+    sl_res_q_init(&ctx->q4, SL_RES_QTYPE_A, &ctx->cfg, rr_start, host,
+                  SL_MUX_TAG_Q4);
+
+    long long res_delay_ns =
+        (long long)sl_res_env_ms("SLANG_HE_RES_DELAY_MS", 50) * 1000000LL;
+    long long he_delay_ns =
+        (long long)sl_res_env_ms("SLANG_HE_DELAY_MS", 250) * 1000000LL;
+    if (he_delay_ns < 1000000LL) he_delay_ns = SL_HE_DELAY_NS;
+
+    long long now = sl_now_ns();
+    sl_res_q_advance(&ctx->q6, &ctx->mux, 0, now, u);
+    sl_res_q_advance(&ctx->q4, &ctx->mux, 0, now, u);
+
+    /* Fast path: both DNS lookups resolved synchronously (e.g. cache hit). */
+    if (ctx->q6.done && ctx->q4.done) {
+        int nm = sl_res_interleave(ctx->q6.ips, ctx->q6.nips, ctx->q4.ips,
+                                   ctx->q4.nips, 1, ctx->mixed, SL_HE_MAX);
+        if (nm > 0) {
+            sl_res_ip ips_copy[SL_HE_MAX];
+            memcpy(ips_copy, ctx->mixed, (size_t)nm * sizeof(sl_res_ip));
+            sl_res_q_free(&ctx->q6, &ctx->mux);
+            sl_res_q_free(&ctx->q4, &ctx->mux);
+            sl_mux_close(&ctx->mux);
+            sl_rt_preempt_disable();
+            free(ctx);
+            sl_rt_preempt_enable();
+            return sl_he_race_ips(ips_copy, nm, port, u, err);
+        }
+        int timed = (u && sl_until_hit(u)) || ctx->q6.timed_out || ctx->q4.timed_out;
+        if (timed) {
+            *err = -2;
+        } else {
+            *err = -4;
+            const char *m =
+                strcmp(ctx->q4.last_err, "no such host") == 0 &&
+                        strcmp(ctx->q6.last_err, "no such host") == 0
+                    ? "no such host"
+                    : (ctx->q4.last_err[0] ? ctx->q4.last_err
+                                           : ctx->q6.last_err);
+            sl_res_set_err(dns_msg, dns_msg_cap, m && m[0] ? m : "no such host");
+        }
+        sl_res_q_free(&ctx->q6, &ctx->mux);
+        sl_res_q_free(&ctx->q4, &ctx->mux);
+        sl_mux_close(&ctx->mux);
+        sl_rt_preempt_disable();
+        free(ctx);
+        sl_rt_preempt_enable();
+        return -1;
+    }
+
+    int idx6 = 0, idx4 = 0, prefer = AF_INET6;
+    int last = ECONNREFUSED;
+    int winner = -1, winner_fam = AF_UNSPEC;
+    int saw_any_ip = (ctx->q6.nips > 0 || ctx->q4.nips > 0);
+    int he_counted = 0;
+    long long res_delay_until = 0;
+    long long started = 0;
+    unsigned attempt_seq = 0;
+
+    while (winner < 0) {
+        now = sl_now_ns();
+        if (u && now >= u) {
+            *err = -2;
+            break;
+        }
+        if (ctx->q6.nips > 0 || ctx->q4.nips > 0) saw_any_ip = 1;
+
+        /* RFC 8305 §3 resolution delay before acting on IPv4 while AAAA waits. */
+        int allow_connect = 0;
+        if (ctx->q6.done) {
+            allow_connect = (idx6 < ctx->q6.nips || idx4 < ctx->q4.nips);
+        } else if (ctx->q4.done && ctx->q4.nips > 0) {
+            if (res_delay_until == 0) res_delay_until = now + res_delay_ns;
+            if (now >= res_delay_until) allow_connect = 1;
+        }
+
+        if (allow_connect && ctx->ntried < SL_HE_MAX &&
+            (ctx->nf == 0 || now >= started + he_delay_ns)) {
+            sl_res_ip next_ip;
+            if (sl_he_pick_next(ctx, &idx6, &idx4, &prefer, &next_ip)) {
+                if (!he_counted && ctx->nf > 0 && sl_dns_stat_enabled()) {
+                    he_counted = 1;
+                    atomic_fetch_add_explicit(&sl_dns_stat_he_races, 1,
+                                              memory_order_relaxed);
+                }
+                struct sockaddr_storage ss;
+                socklen_t sl = 0;
+                sl_res_ip_to_sa(&next_ip, port, &ss, &sl);
+                int fd = socket(ss.ss_family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
+                if (fd < 0) {
+                    sl_rt_preempt_disable();
+                    last = errno;
+                    sl_rt_preempt_enable();
+                    continue;
+                }
+                sl_net_set_nonblocking(fd);
+                if (connect(fd, (struct sockaddr *)&ss, sl) == 0) {
+                    winner = fd;
+                    winner_fam = ss.ss_family;
+                    break;
+                }
+                if (errno != EINPROGRESS && errno != EAGAIN) {
+                    sl_rt_preempt_disable();
+                    last = errno;
+                    sl_rt_preempt_enable();
+                    close(fd);
+                    continue;
+                }
+                uintptr_t tag = (uintptr_t)(0x100U + attempt_seq++);
+                if (sl_mux_set(&ctx->mux, fd, 0, SL_MUX_EV_WRITE, tag) != 0) {
+                    last = errno;
+                    close(fd);
+                    continue;
+                }
+                ctx->fds[ctx->nf].fd = fd;
+                ctx->fds[ctx->nf].family = ss.ss_family;
+                ctx->fds[ctx->nf].tag = tag;
+                ctx->nf++;
+                started = now;
+                continue;
+            }
+        }
+
+        int more_pending_ips = (idx6 < ctx->q6.nips || idx4 < ctx->q4.nips);
+        if (ctx->q6.done && ctx->q4.done && ctx->nf == 0 && !more_pending_ips) {
+            break;
+        }
+
+        sl_until wake = u;
+        if (!ctx->q6.done && ctx->q6.try_deadline)
+            wake = sl_he_min(wake, ctx->q6.try_deadline);
+        if (!ctx->q4.done && ctx->q4.try_deadline)
+            wake = sl_he_min(wake, ctx->q4.try_deadline);
+        if (!ctx->q6.done && ctx->q4.done && ctx->q4.nips > 0 &&
+            res_delay_until > 0 && idx4 < ctx->q4.nips) {
+            wake = sl_he_min(wake, sl_until_of(res_delay_until));
+        }
+        if (ctx->nf > 0 && more_pending_ips && ctx->ntried < SL_HE_MAX) {
+            wake = sl_he_min(wake, sl_until_of(started + he_delay_ns));
+        }
+
+        sl_mux_ev evs[8];
+        int nw = sl_mux_wait(&ctx->mux, evs, 8, wake);
+        if (nw == -1) {
+            *err = EINTR;
+            break;
+        }
+        now = sl_now_ns();
+        if (u && (now >= u || sl_until_hit(u))) {
+            *err = -2;
+            break;
+        }
+
+        int q6_ev = 0, q4_ev = 0;
+        for (int e = 0; e < nw && winner < 0; e++) {
+            if (evs[e].tag == SL_MUX_TAG_Q6) {
+                q6_ev |= evs[e].events;
+                continue;
+            }
+            if (evs[e].tag == SL_MUX_TAG_Q4) {
+                q4_ev |= evs[e].events;
+                continue;
+            }
+            for (int i = 0; i < ctx->nf; i++) {
+                if (ctx->fds[i].tag != evs[e].tag) continue;
+                int st = sl_he_sock_state(ctx->fds[i].fd);
+                if (st == 1) {
+                    winner = ctx->fds[i].fd;
+                    winner_fam = ctx->fds[i].family;
+                    sl_mux_set(&ctx->mux, ctx->fds[i].fd, SL_MUX_EV_WRITE, 0,
+                               ctx->fds[i].tag);
+                    ctx->fds[i] = ctx->fds[--ctx->nf];
+                } else if (st < 0) {
+                    last = -st;
+                    sl_mux_set(&ctx->mux, ctx->fds[i].fd, SL_MUX_EV_WRITE, 0,
+                               ctx->fds[i].tag);
+                    close(ctx->fds[i].fd);
+                    ctx->fds[i] = ctx->fds[--ctx->nf];
+                }
+                break;
+            }
+        }
+        if (winner >= 0) break;
+        if (!ctx->q6.done)
+            sl_res_q_advance(&ctx->q6, &ctx->mux, q6_ev, now, u);
+        if (!ctx->q4.done)
+            sl_res_q_advance(&ctx->q4, &ctx->mux, q4_ev, now, u);
+    }
+
+    for (int i = 0; i < ctx->nf; i++) {
+        sl_mux_set(&ctx->mux, ctx->fds[i].fd, SL_MUX_EV_WRITE, 0,
+                   ctx->fds[i].tag);
+        close(ctx->fds[i].fd);
+    }
+    int q6_to = ctx->q6.timed_out;
+    int q4_to = ctx->q4.timed_out;
+    if (winner >= 0) {
+        if (sl_dns_stat_enabled()) {
+            atomic_fetch_add_explicit(winner_fam == AF_INET6
+                                          ? &sl_dns_stat_he_v6_wins
+                                          : &sl_dns_stat_he_v4_wins,
+                                      1, memory_order_relaxed);
+        }
+        sl_res_q_free(&ctx->q6, &ctx->mux);
+        sl_res_q_free(&ctx->q4, &ctx->mux);
+        sl_mux_close(&ctx->mux);
+        sl_rt_preempt_disable();
+        free(ctx);
+        sl_rt_preempt_enable();
+        sl_reactor_mark_persistent(winner);
+        return winner;
+    }
+
+    if (*err != -2 && *err != EINTR) {
+        if (u && sl_until_hit(u)) {
+            *err = -2;
+        } else if (!saw_any_ip) {
+            if (q6_to || q4_to) {
+                *err = -2;
+            } else {
+                *err = -4;
+                const char *m = ctx->q4.last_err[0] ? ctx->q4.last_err
+                                                    : ctx->q6.last_err;
+                sl_res_set_err(dns_msg, dns_msg_cap,
+                               m && m[0] ? m : "no such host");
+            }
+        } else {
+            *err = last;
+        }
+    }
+    sl_res_q_free(&ctx->q6, &ctx->mux);
+    sl_res_q_free(&ctx->q4, &ctx->mux);
+    sl_mux_close(&ctx->mux);
+    sl_rt_preempt_disable();
+    free(ctx);
+    sl_rt_preempt_enable();
+    return -1;
+}
+
+__attribute__((noinline))
+static int sl_net_dial_os_fallback(const char *host, int port, sl_until u,
+                                   int *err, int *gai) {
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_os_fallbacks, 1,
+                                  memory_order_relaxed);
+    }
     char portstr[16];
     sl_rt_preempt_disable();
     snprintf(portstr, sizeof(portstr), "%d", port);
     sl_rt_preempt_enable();
     struct addrinfo *res = NULL;
-    /* An IP literal needs no resolver: getaddrinfo with AI_NUMERICHOST
-       answers on this thread, without the resolver thread's queue and
-       wake-up -- and without AI_ADDRCONFIG, which on some systems
-       refuses "::1" on a host with no global IPv6 address. */
-    struct in6_addr lit6;
-    struct in_addr lit4;
-    if (inet_pton(AF_INET, host, &lit4) == 1 ||
-        inet_pton(AF_INET6, host, &lit6) == 1) {
-        struct addrinfo hints;
+    int timed_out = 0;
+    int rc =
+        sl_dns_lookup_family_until(host, portstr, AF_UNSPEC, &res, u, &timed_out);
+    if (timed_out) {
+        *err = -2;
+        return -1;
+    }
+    if (rc != 0 || !res) {
+        *gai = rc;
+        *err = -3;
+        return -1;
+    }
+    if (u && sl_until_hit(u)) {
+        sl_rt_preempt_disable();
+        freeaddrinfo(res);
+        sl_rt_preempt_enable();
+        *err = -2;
+        return -1;
+    }
+    struct addrinfo *order[SL_HE_MAX];
+    int n = 0;
+    struct addrinfo *a1 = res, *a2 = NULL;
+    int fam1 = res->ai_family;
+    for (struct addrinfo *a = res; a; a = a->ai_next) {
+        if (a->ai_family != fam1) {
+            a2 = a;
+            break;
+        }
+    }
+    while ((a1 || a2) && n < SL_HE_MAX) {
+        while (a1 && a1->ai_family != fam1) a1 = a1->ai_next;
+        if (a1) {
+            order[n++] = a1;
+            a1 = a1->ai_next;
+        }
+        while (a2 && a2->ai_family == fam1) a2 = a2->ai_next;
+        if (a2 && n < SL_HE_MAX) {
+            order[n++] = a2;
+            a2 = a2->ai_next;
+        }
+    }
+    sl_rt_preempt_disable();
+    struct sockaddr_storage *sas =
+        n > 0 ? (struct sockaddr_storage *)malloc(sizeof(struct sockaddr_storage) * (size_t)n)
+              : NULL;
+    socklen_t *lens =
+        n > 0 ? (socklen_t *)malloc(sizeof(socklen_t) * (size_t)n) : NULL;
+    if (sas && lens) {
+        for (int i = 0; i < n; i++) {
+            memcpy(&sas[i], order[i]->ai_addr, order[i]->ai_addrlen);
+            lens[i] = (socklen_t)order[i]->ai_addrlen;
+        }
+    }
+    freeaddrinfo(res);
+    sl_rt_preempt_enable();
+    if (!sas || !lens) {
+        sl_rt_preempt_disable();
+        free(sas);
+        free(lens);
+        sl_rt_preempt_enable();
+        *err = ENOMEM;
+        return -1;
+    }
+    int fd = sl_he_race_sas(sas, lens, n, u, err);
+    sl_rt_preempt_disable();
+    free(sas);
+    free(lens);
+    sl_rt_preempt_enable();
+    return fd;
+}
+
+/* Connect to host:port. Returns the fd, or -1 with *err: an errno, -2 for
+ * the deadline, EINTR for an interrupted park, -3 with *gai set to a
+ * getaddrinfo error code, or -4 with dns_msg populated. */
+__attribute__((noinline))
+static int sl_net_dial_fd(const char *host, int port, sl_until u, int *err,
+                          int *gai, char *dns_msg, size_t dns_msg_cap) {
+    if (dns_msg && dns_msg_cap) dns_msg[0] = '\0';
+    if (port < 0 || port > 65535) {
+        *err = EINVAL;
+        return -1;
+    }
+    if (u && sl_until_hit(u)) {
+        *err = -2;
+        return -1;
+    }
+
+    /* Fast path 1: IPv4 / IPv6 literals avoid DNS completely. */
+    sl_res_ip lit_ip;
+    if (sl_res_parse_ip_str(host, &lit_ip)) {
+        struct sockaddr_storage ss;
+        socklen_t sl = 0;
+        sl_res_ip_to_sa(&lit_ip, (uint16_t)port, &ss, &sl);
+        return sl_net_connect_addr((struct sockaddr *)&ss, sl, lit_ip.family, u,
+                                   err);
+    }
+    if (strchr(host, '%') && strchr(host, ':')) {
+        char portstr[16];
+        sl_rt_preempt_disable();
+        snprintf(portstr, sizeof(portstr), "%d", port);
+        struct addrinfo hints, *res = NULL;
         memset(&hints, 0, sizeof(hints));
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
         hints.ai_flags = AI_NUMERICHOST;
         int rc = getaddrinfo(host, portstr, &hints, &res);
-        if (rc != 0 || !res) { *gai = rc; *err = -3; return -1; }
-    } else {
-        int timed_out = 0;
-        int rc = sl_dns_lookup_family_until(host, portstr, AF_UNSPEC, &res,
-                                            u, &timed_out);
-        if (timed_out) { *err = -2; return -1; }
-        if (rc != 0 || !res) { *gai = rc; *err = -3; return -1; }
-    }
-    if (u && sl_until_hit(u)) { freeaddrinfo(res); *err = -2; return -1; }
-
-    /* interleave the families, keeping each family's own order */
-    struct addrinfo *order[SL_HE_MAX];
-    int n = 0;
-    struct addrinfo *a1 = res, *a2 = NULL;
-    int fam1 = res->ai_family;
-    for (struct addrinfo *a = res; a; a = a->ai_next)
-        if (a->ai_family != fam1) { a2 = a; break; }
-    while ((a1 || a2) && n < SL_HE_MAX) {
-        while (a1 && a1->ai_family != fam1) a1 = a1->ai_next;
-        if (a1) { order[n++] = a1; a1 = a1->ai_next; }
-        while (a2 && a2->ai_family == fam1) a2 = a2->ai_next;
-        if (a2 && n < SL_HE_MAX) { order[n++] = a2; a2 = a2->ai_next; }
-    }
-
-    int fds[SL_HE_MAX];
-    int nf = 0, next = 0, last = ECONNREFUSED;
-    long long started = 0;
-    int winner = -1;
-    while (winner < 0) {
-        if (next < n && (nf == 0 || sl_now_ns() >= started + SL_HE_DELAY_NS)) {
-            struct addrinfo *a = order[next++];
-            int fd = socket(a->ai_family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
-            if (fd < 0) { last = errno; continue; }
-            sl_net_set_nonblocking(fd);
-            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
-                winner = fd;
-                break;
-            }
-            if (errno != EINPROGRESS && errno != EAGAIN) {
-                last = errno;
-                close(fd);
-                continue;
-            }
-            fds[nf++] = fd;
-            started = sl_now_ns();
-        }
-        if (nf == 0) {
-            if (next >= n) break;          /* every address refused */
-            continue;
-        }
-        /* Park on the newest attempt until the next one is due (or, with
-           every address started, briefly, to look at the others too). */
-        sl_until wake = u;
-        if (next < n)
-            wake = sl_he_min(u, sl_until_of(started + SL_HE_DELAY_NS));
-        else if (nf > 1)
-            wake = sl_he_min(u, sl_until_of(sl_now_ns() + SL_HE_RECHECK_NS));
-        int w = sl_reactor_wait_until(fds[nf - 1], SL_REACTOR_WRITE, 1, wake);
-        if (w < 0 && w != -2) {
-            for (int i = 0; i < nf; i++) close(fds[i]);
-            freeaddrinfo(res);
-            *err = EINTR;
+        sl_rt_preempt_enable();
+        if (rc != 0 || !res) {
+            *gai = rc;
+            *err = -3;
             return -1;
         }
-        if (w == -2 && u && sl_until_hit(u)) {
-            for (int i = 0; i < nf; i++) close(fds[i]);
-            freeaddrinfo(res);
-            *err = -2;
-            return -1;
-        }
-        for (int i = 0; i < nf;) {
-            int st = sl_he_state(fds[i]);
-            if (st == 1) {
-                winner = fds[i];
-                fds[i] = fds[--nf];
-                break;
-            }
-            if (st < 0) {
-                last = -st;
-                close(fds[i]);
-                fds[i] = fds[--nf];
-                continue;
-            }
-            i++;
-        }
+        struct sockaddr_storage ss;
+        socklen_t sl = (socklen_t)res->ai_addrlen;
+        memcpy(&ss, res->ai_addr, sl);
+        sl_rt_preempt_disable();
+        freeaddrinfo(res);
+        sl_rt_preempt_enable();
+        return sl_net_connect_addr((struct sockaddr *)&ss, sl, ss.ss_family, u,
+                                   err);
     }
-    for (int i = 0; i < nf; i++)
-        close(fds[i]);
-    freeaddrinfo(res);
-    if (winner < 0) { *err = last; return -1; }
-    sl_reactor_mark_persistent(winner);
-    return winner;
+
+    char canon[SL_RES_NAME_BUF];
+    if (sl_res_canonical_name(host, canon, sizeof(canon)) != 0) {
+        return sl_net_dial_os_fallback(host, port, u, err, gai);
+    }
+
+    sl_rt_preempt_disable();
+    sl_res_cfg *cfg = (sl_res_cfg *)malloc(sizeof(sl_res_cfg));
+    sl_rt_preempt_enable();
+    if (!cfg) {
+        *err = ENOMEM;
+        return -1;
+    }
+    sl_res_ip host_ips[SL_RES_MAX_ADDRS];
+    int hosts_n = 0, use_os = 0;
+    unsigned int rr_start = 0U;
+    if (sl_res_sys_snapshot(canon, cfg, host_ips, SL_RES_MAX_ADDRS, &hosts_n,
+                            &use_os, &rr_start) != 0) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        return sl_net_dial_os_fallback(host, port, u, err, gai);
+    }
+
+    sl_rt_preempt_disable();
+    const char *forced = getenv("SLANG_NET_DNS");
+    int force_os = forced && (strcmp(forced, "os") == 0 ||
+                              strcmp(forced, "cgo") == 0);
+    sl_rt_preempt_enable();
+
+    if (force_os) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        return sl_net_dial_os_fallback(host, port, u, err, gai);
+    }
+
+    /* Fast path 2: /etc/hosts or RFC 6761 localhost. */
+    if (hosts_n > 0) {
+        if (sl_dns_stat_enabled()) {
+            atomic_fetch_add_explicit(&sl_dns_stat_hosts_hits, 1,
+                                      memory_order_relaxed);
+        }
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        int n = hosts_n < SL_HE_MAX ? hosts_n : SL_HE_MAX;
+        return sl_he_race_ips(host_ips, n, (uint16_t)port, u, err);
+    }
+    if (strcmp(canon, "localhost") == 0 ||
+        sl_res_str_ends_with(canon, ".localhost")) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        sl_res_ip lo[2];
+        sl_res_parse_ip_str("::1", &lo[0]);
+        sl_res_parse_ip_str("127.0.0.1", &lo[1]);
+        return sl_he_race_ips(lo, 2, (uint16_t)port, u, err);
+    }
+
+    if (use_os) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        return sl_net_dial_os_fallback(host, port, u, err, gai);
+    }
+
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_native_lookups, 1,
+                                  memory_order_relaxed);
+    }
+    int fd = sl_he_dial_nonblocking(host, (uint16_t)port, cfg, rr_start, u,
+                                    err, dns_msg, dns_msg_cap);
+    sl_rt_preempt_disable();
+    free(cfg);
+    sl_rt_preempt_enable();
+    return fd;
 }
 
 /* net.dial / net.dial_until: the deadline, when set, covers the lookup
  * and every attempt together. */
 static sl_res_i32_str *sl_net_dial_u(const char *host, int port, sl_until u) {
+    sl_rt_need_fat_stack();
     int err = 0, gai = 0;
-    int fd = sl_net_dial_fd(host, port, u, &err, &gai);
+    char dns_msg[128];
+    int fd = sl_net_dial_fd(host, port, u, &err, &gai, dns_msg, sizeof(dns_msg));
     if (fd >= 0) return sl_net_ok_i32((int32_t)fd);
     if (err == -2) return sl_net_err_i32("timeout");
     if (err == -3) return sl_net_err_i32(gai_strerror(gai));
+    if (err == -4) return sl_net_err_i32(dns_msg[0] ? dns_msg : "no such host");
     if (err == EINTR) return sl_net_err_i32("interrupted");
     return sl_net_err_i32(strerror(err));
 }
@@ -2586,35 +4124,170 @@ static int sl_udp_parse_ip(const char *host, int port, sl_udp_addr *a) {
     return 0;
 }
 
-/* An IP literal as is, anything else through the resolver (IPv4, like
- * net.dial), bounded by u. Returns 0, -1 with *msg set, or -2 for the
- * deadline. */
+/* An IP literal as is, /etc/hosts or localhost first, otherwise through
+ * non-blocking reactor DNS (A record, like net.dial's UDP address family)
+ * with OS fallback for .local / nsswitch / SLANG_NET_DNS=os. Returns 0,
+ * -1 with errbuf populated, or -2 for deadline. */
+__attribute__((noinline))
 static int sl_udp_resolve(const char *host, int port, sl_until u,
-                          sl_udp_addr *a, const char **msg) {
+                          sl_udp_addr *a, char *errbuf, size_t errcap) {
     if (port < 0 || port > 65535) {
-        *msg = "port out of range";
+        sl_res_set_err(errbuf, errcap, "port out of range");
         return -1;
     }
     if (sl_udp_parse_ip(host, port, a) == 0)
         return 0;
-    char portstr[16];
-    sl_rt_preempt_disable();
-    snprintf(portstr, sizeof(portstr), "%d", port);
-    sl_rt_preempt_enable();
-    struct addrinfo *res = NULL;
-    int timed_out = 0;
-    int rc = sl_dns_lookup_until(host, portstr, &res, u, &timed_out);
-    if (timed_out)
+    if (u && sl_until_hit(u))
         return -2;
-    if (rc != 0 || !res) {
-        *msg = gai_strerror(rc);
+
+    char canon[SL_RES_NAME_BUF];
+    int valid_name = sl_res_canonical_name(host, canon, sizeof(canon)) == 0;
+    int use_os = !valid_name;
+    sl_res_cfg *cfg = NULL;
+    unsigned int rr_start = 0U;
+
+    if (valid_name) {
+        sl_rt_preempt_disable();
+        cfg = (sl_res_cfg *)malloc(sizeof(sl_res_cfg));
+        const char *forced = getenv("SLANG_NET_DNS");
+        int force_os = forced && (strcmp(forced, "os") == 0 ||
+                                  strcmp(forced, "cgo") == 0);
+        sl_rt_preempt_enable();
+        sl_res_ip host_ips[SL_RES_MAX_ADDRS];
+        int hosts_n = 0, snap_os = 0;
+        if (!force_os && cfg &&
+            sl_res_sys_snapshot(canon, cfg, host_ips, SL_RES_MAX_ADDRS,
+                                &hosts_n, &snap_os, &rr_start) == 0) {
+            if (hosts_n > 0) {
+                if (sl_dns_stat_enabled()) {
+                    atomic_fetch_add_explicit(&sl_dns_stat_hosts_hits, 1,
+                                              memory_order_relaxed);
+                }
+                int pick = 0;
+                for (int i = 0; i < hosts_n; i++) {
+                    if (host_ips[i].family == AF_INET) {
+                        pick = i;
+                        break;
+                    }
+                }
+                memset(a, 0, sizeof(*a));
+                sl_res_ip_to_sa(&host_ips[pick], (uint16_t)port, &a->ss,
+                                &a->len);
+                sl_rt_preempt_disable();
+                free(cfg);
+                sl_rt_preempt_enable();
+                return 0;
+            }
+            if (strcmp(canon, "localhost") == 0 ||
+                sl_res_str_ends_with(canon, ".localhost")) {
+                sl_res_ip lo;
+                sl_res_parse_ip_str("127.0.0.1", &lo);
+                memset(a, 0, sizeof(*a));
+                sl_res_ip_to_sa(&lo, (uint16_t)port, &a->ss, &a->len);
+                sl_rt_preempt_disable();
+                free(cfg);
+                sl_rt_preempt_enable();
+                return 0;
+            }
+            use_os = snap_os;
+        } else {
+            use_os = 1;
+        }
+    }
+
+    if (use_os) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        if (sl_dns_stat_enabled()) {
+            atomic_fetch_add_explicit(&sl_dns_stat_os_fallbacks, 1,
+                                      memory_order_relaxed);
+        }
+        char portstr[16];
+        sl_rt_preempt_disable();
+        snprintf(portstr, sizeof(portstr), "%d", port);
+        sl_rt_preempt_enable();
+        struct addrinfo *res = NULL;
+        int timed_out = 0;
+        int rc = sl_dns_lookup_until(host, portstr, &res, u, &timed_out);
+        if (timed_out) return -2;
+        if (rc != 0 || !res) {
+            sl_res_set_err(errbuf, errcap, gai_strerror(rc));
+            return -1;
+        }
+        memset(a, 0, sizeof(*a));
+        memcpy(&a->ss, res->ai_addr, res->ai_addrlen);
+        a->len = (socklen_t)res->ai_addrlen;
+        sl_rt_preempt_disable();
+        freeaddrinfo(res);
+        sl_rt_preempt_enable();
+        return 0;
+    }
+
+    if (sl_dns_stat_enabled()) {
+        atomic_fetch_add_explicit(&sl_dns_stat_native_lookups, 1,
+                                  memory_order_relaxed);
+    }
+    sl_rt_preempt_disable();
+    sl_res_qstate *q = (sl_res_qstate *)calloc(1, sizeof(sl_res_qstate));
+    sl_rt_preempt_enable();
+    if (!q) {
+        sl_rt_preempt_disable();
+        free(cfg);
+        sl_rt_preempt_enable();
+        sl_res_set_err(errbuf, errcap, "out of memory");
         return -1;
     }
-    memset(a, 0, sizeof(*a));
-    memcpy(&a->ss, res->ai_addr, res->ai_addrlen);
-    a->len = (socklen_t)res->ai_addrlen;
-    freeaddrinfo(res);
-    return 0;
+    sl_mux_t mux;
+    sl_mux_init(&mux);
+    sl_res_q_init(q, SL_RES_QTYPE_A, cfg, rr_start, host, SL_MUX_TAG_Q4);
+    sl_rt_preempt_disable();
+    free(cfg);
+    sl_rt_preempt_enable();
+
+    sl_res_q_advance(q, &mux, 0, sl_now_ns(), u);
+    while (!q->done) {
+        sl_until wake = u;
+        if (q->try_deadline) wake = sl_he_min(wake, q->try_deadline);
+        sl_mux_ev evs[4];
+        int nw = sl_mux_wait(&mux, evs, 4, wake);
+        if (nw == -1) {
+            sl_res_set_err(errbuf, errcap, "interrupted");
+            sl_res_q_free(q, &mux);
+            sl_mux_close(&mux);
+            sl_rt_preempt_disable();
+            free(q);
+            sl_rt_preempt_enable();
+            return -1;
+        }
+        long long now = sl_now_ns();
+        if (u && (now >= u || sl_until_hit(u))) {
+            q->timed_out = 1;
+            break;
+        }
+        int evf = 0;
+        for (int i = 0; i < nw; i++) {
+            if (evs[i].tag == SL_MUX_TAG_Q4) evf |= evs[i].events;
+        }
+        sl_res_q_advance(q, &mux, evf, now, u);
+    }
+    int ret = -1;
+    if (q->ok && q->nips > 0) {
+        memset(a, 0, sizeof(*a));
+        sl_res_ip_to_sa(&q->ips[0], (uint16_t)port, &a->ss, &a->len);
+        ret = 0;
+    } else if (q->timed_out || (u && sl_until_hit(u))) {
+        ret = -2;
+    } else {
+        sl_res_set_err(errbuf, errcap,
+                       q->last_err[0] ? q->last_err : "no such host");
+    }
+    sl_res_q_free(q, &mux);
+    sl_mux_close(&mux);
+    sl_rt_preempt_disable();
+    free(q);
+    sl_rt_preempt_enable();
+    return ret;
 }
 
 static sl_bytes *sl_udp_addr_bytes(const struct sockaddr_storage *ss,
@@ -2694,9 +4367,10 @@ SL_API sl_res_i32_str *sl_net_udp_bind_shared(const char *host, int port) {
  * kernel drops datagrams from any other sender. */
 SL_API sl_res_i32_str *sl_net_udp_dial(const char *host, int port,
                                        sl_until u) {
+    sl_rt_need_fat_stack();
     sl_udp_addr a;
-    const char *msg = "";
-    int rc = sl_udp_resolve(host, port, u, &a, &msg);
+    char msg[128];
+    int rc = sl_udp_resolve(host, port, u, &a, msg, sizeof(msg));
     if (rc == -2) return sl_net_err_i32("timeout");
     if (rc != 0) return sl_net_err_i32(msg);
     int e = 0;
@@ -2713,9 +4387,10 @@ SL_API sl_res_i32_str *sl_net_udp_dial(const char *host, int port,
 
 SL_API sl_res_bytes_str *sl_net_udp_addr(const char *host, int port,
                                          sl_until u) {
+    sl_rt_need_fat_stack();
     sl_udp_addr a;
-    const char *msg = "";
-    int rc = sl_udp_resolve(host, port, u, &a, &msg);
+    char msg[128];
+    int rc = sl_udp_resolve(host, port, u, &a, msg, sizeof(msg));
     if (rc == -2) return sl_net_err_bytes("timeout");
     if (rc != 0) return sl_net_err_bytes(msg);
     return sl_net_ok_bytes(sl_udp_addr_bytes(&a.ss, a.len));
@@ -3478,14 +5153,20 @@ SL_API sl_res_link_fault sl_link_accept(sl_link *ln, sl_until u) {
 
 SL_API sl_res_link_fault sl_link_dial(const char *host, long long port,
                                      sl_until u) {
+    sl_rt_need_fat_stack();
     int err = 0, gai = 0;
-    int fd = sl_net_dial_fd(host, (int)port, u, &err, &gai);
+    char dns_msg[128];
+    int fd = sl_net_dial_fd(host, (int)port, u, &err, &gai, dns_msg,
+                            sizeof(dns_msg));
     if (fd >= 0)
         return sl_link_ok_link(sl_link_from_fd(fd));
     if (err == -2)
         return sl_link_err_link(sl_fault_op(SL_FAULT_TIMEOUT, 0, "connect"));
     if (err == -3)
         return sl_link_err_link(sl_fault_op(SL_FAULT_REFUSED, gai, "dial"));
+    if (err == -4)
+        return sl_link_err_link(
+            sl_fault_op(SL_FAULT_REFUSED, EAI_NONAME, "dial"));
     if (err == EINTR)
         return sl_link_err_link(sl_fault_op(SL_FAULT_CLOSED, 0, "connect"));
     return sl_link_err_link(sl_link_fault_op("connect", err));

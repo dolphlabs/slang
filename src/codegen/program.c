@@ -1454,8 +1454,10 @@ void emit_native_runtime(CG *cg) {
         emit_line(cg, "#define SLANG_NET_DNS 1");
     if (want_net && cg->want_dns)
         emit_runtime_file(cg, "sl_dns.c");
-    if (want_net)
+    if (want_net) {
+        emit_runtime_file(cg, "sl_resolver.c");
         emit_runtime_file(cg, "sl_net.c");
+    }
     if (cg->want_tls)
         emit_runtime_file(cg, "sl_tls.c");
     if (want_proc)
