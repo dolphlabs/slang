@@ -142,8 +142,15 @@ static uint16_t sl_res_rand16(void) {
         break;
     }
 #endif
+#ifdef O_CLOEXEC
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+#endif
     if (fd >= 0) {
+#ifdef FD_CLOEXEC
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
         size_t off = 0;
         while (off < sizeof(v)) {
             ssize_t r = read(fd, ((uint8_t *)&v) + off, sizeof(v) - off);
