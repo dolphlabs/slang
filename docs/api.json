@@ -2972,6 +2972,14 @@
           "doc": "The names an address points back to (PTR records).",
           "file": "stdlib/dns/dns.sl",
           "line": 1545
+        },
+        {
+          "name": "dial_until",
+          "decl": "fn",
+          "sig": "fn dial_until(r: Resolver, host: str, port: int, deadline: until) -> result[i32, str]",
+          "doc": "Resolve `host` through `r` (hosts file, IP literals, localhost, or parallel AAAA/A with RFC 8305 50 ms resolution delay) and race TCP connects with a 250 ms Happy Eyeballs stagger under one shared `deadline`.",
+          "file": "stdlib/dns/dns.sl",
+          "line": 1751
         }
       ]
     },
