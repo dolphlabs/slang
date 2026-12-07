@@ -87,17 +87,24 @@ TLS, with the same reserved string. The `link` API takes an `until` on
 `accept`/`send`/`recv` already.
 
 `net.dial_until(host, port, deadline)` bounds connecting: the DNS lookup
-and the TCP connect together. A lookup still running when the deadline
-passes is abandoned to the resolver thread (`getaddrinfo` cannot be
-interrupted), so the caller gets `"timeout"` on time.
+and the TCP connect together. Standard dials resolve `AAAA` and `A`
+concurrently over non-blocking UDP/TCP sockets parked on the reactor
+(with `/etc/resolv.conf`, `/etc/hosts`, `localhost` loopback per RFC 6761,
+search domains/`ndots`, CNAME following, and a shared TTL + RFC 2308
+negative cache), so a deadline passing cancels the lookup cleanly instead
+of abandoning work on a resolver thread. `/etc/hosts` misses and OS-scoped
+cases (`.local` mDNS, custom `nsswitch.conf` backends, macOS
+`/etc/resolver/*`, missing resolv.conf nameservers, or `SLANG_NET_DNS=os`)
+fall back to the lazy OS resolver thread. `SLANG_DNS_STAT=1` prints
+lookup/cache/Happy Eyeballs counts on exit.
 
-`net.dial`, `net.dial_until`, `net.tls_dial` and `link_dial` resolve
-IPv4 and IPv6 and race the addresses (happy eyeballs, RFC 8305): they
-are tried alternating families, in the resolver's order, and an attempt
-that has not connected within 250 ms does not hold up the next one. The
-first to connect wins and the others are closed, so a broken IPv6 route
-costs a quarter of a second, not a TCP connect timeout. An IP literal,
-IPv4 or IPv6, skips the resolver thread.
+`net.dial`, `net.dial_until`, `net.tls_dial`, `net.tls_dial_until` and
+`link_dial` race IPv6 and IPv4 using Happy Eyeballs (RFC 8305): when
+`A` resolves before `AAAA`, connects wait at most 50 ms for `AAAA`, then
+addresses are tried alternating families with a 250 ms stagger between
+attempts. The first to connect wins and the rest are closed, so a slow
+AAAA or broken IPv6 route never stalls a dial for a full timeout. An IP
+literal, IPv4 or IPv6, skips DNS completely.
 
 ##### DNS SRV and TXT lookups
 
