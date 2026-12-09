@@ -77,6 +77,9 @@ const NatSig NET_SIGS[] = {
     {"net", "tls_server_ctx", 2, {NA_STR, NA_STR}, "result[rawptr,str]", 1},
     {"net", "tls_client_ctx", 1, {NA_STR}, "result[rawptr,str]", 1},
     {"net", "tls_accept", 2, {NA_INT, NA_RAWPTR}, "result[rawptr,str]", 1},
+    {"net", "tls_accept_fd", 3, {NA_INT, NA_RAWPTR, NA_UNTIL},
+     "result[rawptr,str]", 1},
+    {"net", "tls_peer", 1, {NA_RAWPTR}, "str", 1},
     {"net", "tls_dial", 3, {NA_STR, NA_INT, NA_RAWPTR}, "result[rawptr,str]",
      1},
     /* tls_dial with one deadline over lookup, connect and handshake */

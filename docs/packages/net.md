@@ -291,9 +291,15 @@ simply falls back to HTTP/1.1.
 
 ```slang
 net.tls_ctx_alpn(sctx, "h2,http/1.1");
-let conn = ...;                  // after tls_accept
+let conn = ...;                  // after tls_accept or tls_accept_fd
 if net.tls_alpn(conn) == "h2" { serve_h2(conn); } else { serve_h1(conn); }
 ```
+
+`net.tls_accept_fd(cfd, sctx, deadline)` runs the server handshake on an
+fd returned by `net.accept` so handshakes run concurrently in spawned
+tasks rather than serializing the accept loop; on failure `cfd` stays
+open for the caller to close. `net.tls_peer(ssl)` returns the peer IPv4/IPv6
+address string (or `""`).
 
 Mutual TLS: `tls_ctx_require_client(sctx, client_ca)` on the server
 context demands a client certificate chained to that CA
@@ -459,6 +465,10 @@ the session, one OpenSSL call at a time. A link splits once.
 ### `net.tls_client_ctx(str) -> result[rawptr,str]`
 
 ### `net.tls_accept(int, rawptr) -> result[rawptr,str]`
+
+### `net.tls_accept_fd(int, rawptr, until) -> result[rawptr,str]`
+
+### `net.tls_peer(rawptr) -> str`
 
 ### `net.tls_dial(str, int, rawptr) -> result[rawptr,str]`
 

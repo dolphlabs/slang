@@ -80,22 +80,31 @@ pub gc struct WMsg {
     // W_BODY: a trailers HEADERS frame carrying END_STREAM, sent once the
     // body is out (b"" for none: the last DATA frame ends the stream).
     tail: bytes,
+    // Optional completion ack for synchronous streaming backpressure:
+    // true once the chunk's octets leave writer_task under flow control,
+    // false if the stream or connection is aborted/closed first.
+    ack: opt[chan[bool]],
+}
+
+fn no_ack_chan() -> opt[chan[bool]] {
+    let n: opt[chan[bool]] = none;
+    return n;
 }
 
 pub fn raw_msg(b: bytes) -> WMsg {
-    return WMsg { kind: W_RAW, stream: 0, n: 0, head: b, body: b"", tail: b"" };
+    return WMsg { kind: W_RAW, stream: 0, n: 0, head: b, body: b"", tail: b"", ack: no_ack_chan() };
 }
 
 pub fn grant_msg(stream: int, n: int) -> WMsg {
-    return WMsg { kind: W_GRANT, stream: stream, n: n, head: b"", body: b"", tail: b"" };
+    return WMsg { kind: W_GRANT, stream: stream, n: n, head: b"", body: b"", tail: b"", ack: no_ack_chan() };
 }
 
 fn setting_msg(kind: int, n: int) -> WMsg {
-    return WMsg { kind: kind, stream: 0, n: n, head: b"", body: b"", tail: b"" };
+    return WMsg { kind: kind, stream: 0, n: n, head: b"", body: b"", tail: b"", ack: no_ack_chan() };
 }
 
 pub fn stream_open_msg(stream: int, head: bytes) -> WMsg {
-    return WMsg { kind: W_STREAM_OPEN, stream: stream, n: 0, head: head, body: b"", tail: b"" };
+    return WMsg { kind: W_STREAM_OPEN, stream: stream, n: 0, head: head, body: b"", tail: b"", ack: no_ack_chan() };
 }
 
 pub fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg {
@@ -103,11 +112,97 @@ pub fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg {
     if end_stream {
         end_flag = 1;
     }
-    return WMsg { kind: W_STREAM_DATA, stream: stream, n: end_flag, head: b"", body: body, tail: b"" };
+    return WMsg { kind: W_STREAM_DATA, stream: stream, n: end_flag, head: b"", body: body, tail: b"", ack: no_ack_chan() };
+}
+
+pub fn stream_data_sync_msg(stream: int, body: bytes, end_stream: bool,
+                            ack: chan[bool]) -> WMsg {
+    let end_flag = 0;
+    if end_stream {
+        end_flag = 1;
+    }
+    return WMsg {
+        kind: W_STREAM_DATA, stream: stream, n: end_flag,
+        head: b"", body: body, tail: b"", ack: some(ack)
+    };
 }
 
 pub fn stream_drop_msg(stream: int) -> WMsg {
-    return WMsg { kind: W_STREAM_DROP, stream: stream, n: 0, head: b"", body: b"", tail: b"" };
+    return WMsg { kind: W_STREAM_DROP, stream: stream, n: 0, head: b"", body: b"", tail: b"", ack: no_ack_chan() };
+}
+
+fn is_forbidden_h2_header(name_lower: str) -> bool {
+    return name_lower == "connection" || name_lower == "keep-alive" ||
+           name_lower == "proxy-connection" || name_lower == "transfer-encoding" ||
+           name_lower == "upgrade";
+}
+
+fn encode_header_block_frames(stream: int, extra_flags: int,
+                              blk: bytes) -> bytes {
+    if len(blk) <= DEFAULT_MAX_FRAME {
+        return header_bytes(T_HEADERS, FLAG_END_HEADERS | extra_flags,
+                            stream, len(blk)) + blk;
+    }
+    let out = header_bytes(T_HEADERS, extra_flags, stream, DEFAULT_MAX_FRAME)
+              + blk[0..DEFAULT_MAX_FRAME];
+    let off = DEFAULT_MAX_FRAME;
+    while off < len(blk) {
+        let n = len(blk) - off;
+        let flags = 0;
+        if n <= DEFAULT_MAX_FRAME {
+            flags = FLAG_END_HEADERS;
+        } else {
+            n = DEFAULT_MAX_FRAME;
+        }
+        out = out + header_bytes(T_CONTINUATION, flags, stream, n)
+                  + blk[off..off + n];
+        off = off + n;
+    }
+    return out;
+}
+
+// Opens a server streaming (or header-only) response on `stream`, adding
+// `date` if absent and filtering connection-specific headers forbidden by
+// RFC 9113 §8.2.2.
+pub fn stream_open_response_msg(stream: int, status: str, extra: [Header],
+                                    end_stream: bool) -> WMsg {
+    let hs: [Header] = [Header { name: ":status", value: status }];
+    let has_date = false;
+    for h in extra {
+        let nm = strings.to_lower(h.name);
+        if strings.has_prefix(nm, ":") || is_forbidden_h2_header(nm) {
+            continue;
+        }
+        if nm == "date" {
+            has_date = true;
+        }
+        push(hs, Header { name: nm, value: h.value });
+    }
+    if !has_date {
+        hs = [hs[0], Header { name: "date", value: time.http_date() }] + hs[1..];
+    }
+    let blk = encode_block(hs);
+    let no_content = status == "204" || status == "304" || strings.has_prefix(status, "1");
+    if end_stream || no_content {
+        return WMsg {
+            kind: W_BODY,
+            stream: stream,
+            n: 0,
+            head: encode_header_block_frames(stream, FLAG_END_STREAM, blk),
+            body: b"",
+            tail: b"",
+            ack: no_ack_chan()
+        };
+    }
+    return WMsg {
+        kind: W_STREAM_OPEN,
+        stream: stream,
+        n: 0,
+        head: encode_header_block_frames(stream, 0, blk),
+        body: b"",
+        tail: b"",
+        ack: no_ack_chan()
+    };
 }
 
 // Build a response. The body is handed over UNFRAMED: the writer owns
@@ -148,7 +243,8 @@ pub fn response_msg(stream: int, status: str, extra: [Header],
         n: 0,
         head: header_bytes(T_HEADERS, hflags, stream, len(blk)) + blk,
         body: out,
-        tail: b""
+        tail: b"",
+        ack: no_ack_chan()
     };
 }
 
@@ -193,7 +289,8 @@ pub fn response_trailers_msg(stream: int, status: str, extra: [Header],
         head: header_bytes(T_HEADERS, FLAG_END_HEADERS, stream, len(blk)) + blk,
         body: body,
         tail: header_bytes(T_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM,
-                           stream, len(tblk)) + tblk
+                           stream, len(tblk)) + tblk,
+        ack: no_ack_chan()
     });
 }
 
@@ -648,10 +745,7 @@ fn handle_control(cn: Conn, wch: chan[WMsg], f: Frame)
             // cheap half of the exchange.
             return err("excessive stream resets");
         }
-        // A handler task owns its own stream and finishes on its own.
-        // Cancelling one mid-flight needs a per-stream registry, so a
-        // reset still costs us the work already started -- which is
-        // exactly why the counters above exist.
+        chan_send(wch, stream_drop_msg(f.stream));
         return ok(true);
     }
     if f.ftype == T_PUSH_PROMISE {
@@ -920,6 +1014,22 @@ gc struct Out {
     done: bool,
     tail: bytes,   // trailers frame ending the stream, or b""
     open: bool,    // true while outbound streaming request body may still yield chunks
+    ack: opt[chan[bool]],
+}
+
+fn complete_ack(o: Out, ok_val: bool) {
+    if let ch = o.ack {
+        chan_send(ch, ok_val);
+        o.ack = no_ack_chan();
+    }
+}
+
+fn fail_all_acks(q: [Out]) {
+    let k = 0;
+    while k < len(q) {
+        complete_ack(q[k], false);
+        k = k + 1;
+    }
 }
 
 fn wsend(t: Transport, b: bytes, write_ns: int) -> bool {
@@ -958,6 +1068,7 @@ fn flush_out(t: Transport, q: [Out], conn_window: int, max_frame: int,
             let left = len(o.body) - o.off;
             if left <= 0 {
                 if o.open {
+                    complete_ack(o, true);
                     break;
                 }
                 // Body fully sent, but the last DATA frame did not carry
@@ -974,6 +1085,7 @@ fn flush_out(t: Transport, q: [Out], conn_window: int, max_frame: int,
                     return err("peer gone");
                 }
                 o.done = true;
+                complete_ack(o, true);
                 break;
             }
             let n = left;
@@ -999,6 +1111,7 @@ fn flush_out(t: Transport, q: [Out], conn_window: int, max_frame: int,
                 if o.open {
                     o.body = b"";
                     o.off = 0;
+                    complete_ack(o, true);
                     break;
                 }
                 // Trailers are a HEADERS frame: not flow controlled, so
@@ -1007,6 +1120,7 @@ fn flush_out(t: Transport, q: [Out], conn_window: int, max_frame: int,
                     return err("peer gone");
                 }
                 o.done = true;
+                complete_ack(o, true);
                 break;
             }
             sending = true;
@@ -1053,8 +1167,11 @@ fn flush_out(t: Transport, q: [Out], conn_window: int, max_frame: int,
 fn writer_drain(wch: chan[WMsg]) {
     while true {
         let m = chan_recv(wch);
-        guard let _dropped = m else {
+        guard let dropped = m else {
             return;
+        }
+        if let ch = dropped.ack {
+            chan_send(ch, false);
         }
     }
 }
@@ -1072,11 +1189,13 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
     while true {
         let m = chan_recv(wch);
         guard let msg = m else {
+            fail_all_acks(q);
             return;              // channel closed: connection is done
         }
 
         if msg.kind == W_RAW {
             if !wsend(t, msg.head, write_ns) {
+                fail_all_acks(q);
                 writer_drain(wch);
                 return;
             }
@@ -1101,6 +1220,7 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
                 if conn_window > window_max() - msg.n {
                     wsend(t, goaway(0, E_FLOW_CONTROL_ERROR,
                                     "connection window overflow"), write_ns);
+                    fail_all_acks(q);
                     writer_drain(wch);
                     return;
                 }
@@ -1113,6 +1233,7 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
                         if q[k].window > window_max() - msg.n {
                             wsend(t, goaway(0, E_FLOW_CONTROL_ERROR,
                                             "stream window overflow"), write_ns);
+                            fail_all_acks(q);
                             writer_drain(wch);
                             return;
                         }
@@ -1135,11 +1256,13 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
         }
         if msg.kind == W_BODY {
             if !wsend(t, msg.head, write_ns) {
+                fail_all_acks(q);
                 writer_drain(wch);
                 return;
             }
             if len(msg.body) == 0 && len(msg.tail) > 0 {
                 if !wsend(t, msg.tail, write_ns) {
+                    fail_all_acks(q);
                     writer_drain(wch);
                     return;
                 }
@@ -1152,11 +1275,12 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
                 }
                 push(q, Out { stream: msg.stream, body: msg.body,
                               off: 0, window: w, done: false, tail: msg.tail,
-                              open: false });
+                              open: false, ack: no_ack_chan() });
             }
         }
         if msg.kind == W_STREAM_OPEN {
             if !wsend(t, msg.head, write_ns) {
+                fail_all_acks(q);
                 writer_drain(wch);
                 return;
             }
@@ -1166,12 +1290,16 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
                 del(early, msg.stream);
             }
             push(q, Out { stream: msg.stream, body: b"", off: 0,
-                          window: w, done: false, tail: b"", open: true });
+                          window: w, done: false, tail: b"", open: true,
+                          ack: no_ack_chan() });
         }
         if msg.kind == W_STREAM_DATA {
+            let attached = false;
             let k = 0;
             while k < len(q) {
                 if q[k].stream == msg.stream && !q[k].done {
+                    attached = true;
+                    complete_ack(q[k], false);
                     if len(msg.body) > 0 {
                         q[k].body = q[k].body[q[k].off..] + msg.body;
                         q[k].off = 0;
@@ -1179,9 +1307,15 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
                     if msg.n != 0 {
                         q[k].open = false;
                     }
+                    q[k].ack = msg.ack;
                     break;
                 }
                 k = k + 1;
+            }
+            if !attached {
+                if let ch = msg.ack {
+                    chan_send(ch, false);
+                }
             }
         }
         if msg.kind == W_STREAM_DROP {
@@ -1191,6 +1325,7 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
             let k = 0;
             while k < len(q) {
                 if q[k].stream == msg.stream {
+                    complete_ack(q[k], false);
                     q[k].done = true;
                     q[k].open = false;
                     q[k].body = b"";
@@ -1202,6 +1337,7 @@ pub fn writer_task(t: Transport, wch: chan[WMsg], write_ns: int) {
 
         let fr = flush_out(t, q, conn_window, max_frame, write_ns);
         guard let cw = fr else {
+            fail_all_acks(q);
             writer_drain(wch);   // peer gone, or too slow to read
             return;
         }

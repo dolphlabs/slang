@@ -192,6 +192,49 @@ of what went wrong.
 across `SSL_read`/`SSL_write`, and an http/1.1-only client being
 declined rather than misparsed.
 
+##### Unified HTTP/1.1 + HTTP/2 TLS server
+
+`http2.serve_tls` (and `http2.serve_tls_fn` for stateless handlers, plus
+`http2.serve_tls_conn` for pre-accepted SSL sessions) advertises `"h2,http/1.1"`
+via ALPN and automatically dispatches each accepted TLS connection into
+either the concurrent HTTP/2 loop or an HTTP/1.1 keep-alive loop over the
+same `http.Request` + `http2.ResponseWriter` interface:
+
+```slang
+import "http";
+import "http2";
+import "net";
+
+fn handle(ctx: MyState, req: http.Request, w: http2.ResponseWriter) {
+    if req.path == "/stream" {
+        w.set_header("content-type", "text/plain; charset=utf-8");
+        let _h = w.write_header(200);
+        let _1 = w.write(to_bytes("part 1\n"));
+        let _2 = w.write(to_bytes("part 2\n"));
+        let _f = w.finish();
+        return;
+    }
+    let _r = w.respond(http.ok_text("proto=" + w.proto()));
+}
+
+let sctx_r = net.tls_server_ctx("cert.pem", "key.pem");
+guard let sctx = sctx_r else { exit(1); }
+let lr = net.listen(8443);
+guard let lfd = lr else { exit(1); }
+let _s = http2.serve_tls(lfd, sctx, http2.default_server_config(), state, handle);
+```
+
+`ResponseWriter` provides `proto()`, `peer_addr()`, `set_header()`,
+`add_header()`, `write_header()`, `write()`, `finish()`, `abort()`, and
+`respond()`. Streaming `write()` emits chunked transfer encoding on
+HTTP/1.1 and flow-controlled `DATA` frames with per-chunk completion
+backpressure (`stream_data_sync_msg`) on HTTP/2. `ServerConfig` configures
+`limits`, `read_timeout_ns`, `write_timeout_ns`, `idle_timeout_ns`,
+`max_body_bytes`, and `max_conns`. `tests/http2_unified_tls` verifies
+both protocols on one listener, keep-alive reuse, concurrent H2
+multiplexing, chunked/streaming bodies, `HEAD`, `204`, and `>64 KB`
+flow-control backpressure.
+
 ##### Interop
 
 Checked against **Go's `golang.org/x/net/http2`**, which shares no
@@ -380,7 +423,13 @@ Stop taking calls, send GOAWAY and close the connection; calls in flight fail wi
 
 ### `fn stream_data_msg(stream: int, body: bytes, end_stream: bool) -> WMsg`
 
+### `fn stream_data_sync_msg(stream: int, body: bytes, end_stream: bool, ack: chan[bool]) -> WMsg`
+
 ### `fn stream_drop_msg(stream: int) -> WMsg`
+
+### `fn stream_open_response_msg(stream: int, status: str, extra: [Header], end_stream: bool) -> WMsg`
+
+Opens a server streaming (or header-only) response on `stream`, adding `date` if absent and filtering connection-specific headers forbidden by RFC 9113 §8.2.2.
 
 ### `fn response_msg(stream: int, status: str, extra: [Header], body: bytes) -> WMsg`
 
@@ -669,6 +718,40 @@ counts[l] = number of codes of length l (index 0..30; 0..4 are zero)
 ### `fn huff_symbols() -> [int]`
 
 symbols in canonical order: all 5-bit codes, then 6-bit, and so on
+
+### `gc struct ServerConfig`
+
+### `fn default_server_config() -> ServerConfig`
+
+### `gc struct ResponseWriter`
+
+### `fn proto(self: ResponseWriter) -> str`
+
+### `fn peer_addr(self: ResponseWriter) -> str`
+
+### `fn set_header(self: ResponseWriter, name: str, value: str)`
+
+### `fn add_header(self: ResponseWriter, name: str, value: str)`
+
+### `fn write_header(self: ResponseWriter, status: int) -> result[bool, str]`
+
+### `fn write(self: ResponseWriter, chunk: bytes) -> result[int, str]`
+
+### `fn finish(self: ResponseWriter) -> result[bool, str]`
+
+### `fn abort(self: ResponseWriter)`
+
+### `fn respond(self: ResponseWriter, resp: http.Response) -> result[bool, str]`
+
+### `fn serve_tls_conn[C](ssl: rawptr, peer: str, cfg: ServerConfig, ctx: C, handler: fn(C, http.Request, ResponseWriter))`
+
+### `fn serve_tls[C](lfd: i32, sctx: rawptr, cfg: ServerConfig, ctx: C, handler: fn(C, http.Request, ResponseWriter)) -> result[bool, str]`
+
+Listens on `lfd` using TLS server context `sctx`, configures ALPN ("h2,http/1.1"), accepts connections concurrently, and dispatches both HTTP/2 and HTTP/1.1 traffic into `handler`.
+
+### `fn serve_tls_fn(lfd: i32, sctx: rawptr, cfg: ServerConfig, handler: fn(http.Request, ResponseWriter)) -> result[bool, str]`
+
+Convenience wrapper around `serve_tls` for stateless handlers that do not take an explicit context argument.
 
 ### `let STATIC_LEN = 61;`
 

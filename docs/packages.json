@@ -411,7 +411,7 @@
       "name": "http",
       "kind": "source",
       "url": "packages/http",
-      "items": 61,
+      "items": 67,
       "symbols": [
         "Request",
         "WireFrame",
@@ -439,7 +439,7 @@
       "name": "http2",
       "kind": "source",
       "url": "packages/http2",
-      "items": 147,
+      "items": 164,
       "symbols": [
         "Response",
         "client_settings",
@@ -467,7 +467,7 @@
       "name": "httpc",
       "kind": "source",
       "url": "packages/httpc",
-      "items": 61,
+      "items": 66,
       "symbols": [
         "Url",
         "Request",
@@ -1030,7 +1030,7 @@
       "name": "net",
       "kind": "native",
       "url": "packages/net",
-      "items": 54,
+      "items": 56,
       "symbols": [
         "listen",
         "port",

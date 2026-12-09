@@ -1,0 +1,6 @@
+proxy hop-by-hop and forwarded headers ok
+proxy h1 upstream pooling ok
+proxy streaming and backpressure ok
+proxy h2 upstream pooling ok
+proxy 502 ok
+reverse proxy shutdown ok
