@@ -183,6 +183,30 @@ The Request for a WireFrame: method/path already parsed, body already sliced -- 
 
 ### `fn has_resp_header(r: Response, name: str) -> bool`
 
+### `fn serialize_for(r: Response, send_body: bool) -> bytes`
+
+Serializes a response, omitting any body when `send_body` is false (for HEAD responses).
+
+### `fn reason_phrase(status: i32) -> str`
+
+Default RFC 9110 reason phrase for an HTTP status code.
+
+### `fn parse_stream(raw: bytes, max_body: int) -> result[opt[Incoming], str]`
+
+Incrementally frames one request from `raw`. Returns `ok(none)` when more wire bytes are needed, or `ok(some(Incoming))` with `filled` set to the exact number of wire bytes consumed.
+
+### `fn is_hop_by_hop(name: str) -> bool`
+
+True for RFC 9110 section 7.6.1 hop-by-hop header field names.
+
+### `fn connection_tokens(val: str) -> [str]`
+
+Splits a comma-separated `Connection` header value into lowercase OWS-trimmed header tokens.
+
+### `fn header_pairs(r: Request) -> [[str]]`
+
+Ordered `[name_lower, value]` pairs from `r.raw_headers`, preserving repeated header names without collapsing them into a map.
+
 ### `fn serialize(r: Response) -> bytes`
 
 ### `fn serialize_builder(r0: Response) -> bytes`

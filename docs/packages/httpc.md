@@ -55,6 +55,9 @@ let r2 = httpc.send(req, dl);
 | `httpc.set_cookie` | `(c: Client, url: str, set_cookie_line: str)` |
 | `httpc.cookies` | `(c: Client, url: str) -> [Cookie]` |
 | `httpc.parse_cookie_date` | `(s: str) -> int` (unix ns, or -1) |
+| `httpc.new_reverse_proxy` | `(upstream_url: str) -> result[ReverseProxy, str]` |
+| `httpc.new_reverse_proxy_with_client` | `(upstream_url: str, c: Client) -> result[ReverseProxy, str]` |
+| `httpc.proxy_serve` | `(p: ReverseProxy, req: http.Request, w: http2.ResponseWriter)` |
 
 `Request` carries `method`, `url`, `headers`, `body`, `body_stream` (optional
 `chan[bytes]` set with `set_body_stream`), `content_length`, `max_redirects`
@@ -216,6 +219,32 @@ integration with a login-based API.
   with `", "`, and an `Expires` date contains a comma, so two joined
   lines cannot be split apart again.
 
+##### Streaming reverse proxy
+
+`httpc.new_reverse_proxy(upstream_url)` (and `new_reverse_proxy_with_client`)
+returns a `ReverseProxy` whose `proxy_serve` function (and `.serve` method)
+plugs directly into `http2.serve_tls`:
+
+```slang
+let pr = httpc.new_reverse_proxy("http://127.0.0.1:9000");
+guard let proxy = pr else { exit(1); }
+let _s = http2.serve_tls(lfd, sctx, http2.default_server_config(),
+                         proxy, httpc.proxy_serve);
+```
+
+- **Upstream pooling:** reuses both HTTP/1.1 keep-alive connections and
+  ALPN-negotiated HTTP/2 multiplexed sessions via its internal
+  `httpc.Client`. Set `proxy.ca_path` for HTTPS upstreams with private CAs.
+- **Hop-by-hop & forwarded headers:** strips RFC 9110 §7.6.1
+  hop-by-hop fields and any field named in `Connection` on both request
+  and response, preserves repeated `Set-Cookie` headers, sets
+  `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`, and
+  returns `502` / `504` on upstream errors or timeouts.
+- **Zero-buffering streaming + backpressure:** copies `StreamResponse`
+  chunks incrementally into `ResponseWriter.write`, propagating
+  downstream TLS/HTTP/2 flow-control backpressure and aborting cleanly on
+  mid-stream client resets (`tests/httpc_reverse_proxy`).
+
 **No public-suffix list is applied**, and the consequence is stated
 rather than left to be discovered: a response from `a.example.co.uk` may
 set a cookie for `Domain=co.uk`, and this jar will then send it to every
@@ -358,6 +387,16 @@ Close every idle connection now. A long-lived service does not need this -- idle
 ### `fn close(self: StreamResponse)`
 
 ### `fn header(self: StreamResponse, name: str) -> opt[str]`
+
+### `gc struct ReverseProxy`
+
+### `fn new_reverse_proxy_with_client(upstream_url: str, c: Client) -> result[ReverseProxy, str]`
+
+### `fn new_reverse_proxy(upstream_url: str) -> result[ReverseProxy, str]`
+
+### `fn proxy_serve(p: ReverseProxy, req: http.Request, w: http2.ResponseWriter)`
+
+### `fn serve(self: ReverseProxy, req: http.Request, w: http2.ResponseWriter)`
 
 ---
 
