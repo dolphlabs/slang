@@ -169,13 +169,15 @@ pub fn client_request_msg(cn: Conn, stream: int, method: str, scheme: str,
     if len(body) == 0 {
         flags = flags | FLAG_END_STREAM;
     }
+    let no_ack: opt[chan[bool]] = none;
     return ok(WMsg {
         kind: W_BODY,
         stream: stream,
         n: 0,
         head: header_bytes(T_HEADERS, flags, stream, len(blk)) + blk,
         body: body,
-        tail: b""
+        tail: b"",
+        ack: no_ack
     });
 }
 
@@ -215,6 +217,7 @@ gc struct Pending {
     collecting: bool,
     max_body: int,
     stream_out: opt[Stream],
+    is_head: bool,
 }
 
 fn pending_new(stream: int, max_body: int) -> Pending {
@@ -224,7 +227,7 @@ fn pending_new(stream: int, max_body: int) -> Pending {
         stream: stream, status: "", headers: none_h, body: b"", body_len: 0,
         trailers: none_t, got_final: false, block: b"",
         block_ends_stream: false, collecting: false, max_body: max_body,
-        stream_out: none
+        stream_out: none, is_head: false
     };
 }
 
@@ -304,7 +307,7 @@ fn pending_block(cn: Conn, p: Pending, ends_stream: bool) -> result[bool, str] {
 }
 
 // RFC 9113 §8.1.1: a content-length the DATA does not add up to makes the
-// response malformed.
+// response malformed, except for responses that carry no body (HEAD).
 fn pending_finish(p: Pending) -> result[bool, str] {
     for h in p.headers {
         if h.name == "content-length" {
@@ -312,7 +315,10 @@ fn pending_finish(p: Pending) -> result[bool, str] {
             guard let want = n else {
                 return err("response content-length is not a number");
             }
-            if want != p.body_len {
+            if want < 0 {
+                return err("negative response content-length");
+            }
+            if !(p.is_head && p.body_len == 0) && want != p.body_len {
                 return err("response body length does not match content-length");
             }
         }
@@ -697,7 +703,9 @@ pub fn client_call_until(c: Client, method: str, scheme: str, authority: str,
     if let _m = made {
         // Registered before the HEADERS leave, so the reader always finds
         // the call its response belongs to.
-        c.calls[stream] = Call { p: pending_new(stream, max_body), reply: reply,
+        let p = pending_new(stream, max_body);
+        p.is_head = (method == "HEAD");
+        c.calls[stream] = Call { p: p, reply: reply,
                                  deadline: deadline, is_stream: false,
                                  st: none, head_reply: dummy_head,
                                  head_sent: false };
@@ -783,7 +791,9 @@ pub fn client_open_stream(c: Client, method: str, scheme: str, authority: str,
         }
     }
     if let _m = made {
-        c.calls[stream] = Call { p: pending_stream_new(stream, st),
+        let p = pending_stream_new(stream, st);
+        p.is_head = (method == "HEAD");
+        c.calls[stream] = Call { p: p,
                                  reply: dummy_reply, deadline: deadline,
                                  is_stream: true, st: some(st),
                                  head_reply: head_reply, head_sent: false };

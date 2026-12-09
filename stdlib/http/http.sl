@@ -2087,6 +2087,162 @@ pub fn has_resp_header(r: Response, name: str) -> bool {
     return extra_field_line(r, want) >= 0;
 }
 
+// Serializes a response, omitting any body when `send_body` is false
+// (for HEAD responses).
+pub fn serialize_for(r: Response, send_body: bool) -> bytes {
+    return head_or_all(serialize_sized(r), r, send_body);
+}
+
+// Default RFC 9110 reason phrase for an HTTP status code.
+pub fn reason_phrase(status: i32) -> str {
+    if status == 100 { return "Continue"; }
+    if status == 101 { return "Switching Protocols"; }
+    if status == 200 { return "OK"; }
+    if status == 201 { return "Created"; }
+    if status == 202 { return "Accepted"; }
+    if status == 204 { return "No Content"; }
+    if status == 206 { return "Partial Content"; }
+    if status == 301 { return "Moved Permanently"; }
+    if status == 302 { return "Found"; }
+    if status == 303 { return "See Other"; }
+    if status == 304 { return "Not Modified"; }
+    if status == 307 { return "Temporary Redirect"; }
+    if status == 308 { return "Permanent Redirect"; }
+    if status == 400 { return "Bad Request"; }
+    if status == 401 { return "Unauthorized"; }
+    if status == 403 { return "Forbidden"; }
+    if status == 404 { return "Not Found"; }
+    if status == 405 { return "Method Not Allowed"; }
+    if status == 408 { return "Request Timeout"; }
+    if status == 413 { return "Content Too Large"; }
+    if status == 415 { return "Unsupported Media Type"; }
+    if status == 429 { return "Too Many Requests"; }
+    if status == 500 { return "Internal Server Error"; }
+    if status == 501 { return "Not Implemented"; }
+    if status == 502 { return "Bad Gateway"; }
+    if status == 503 { return "Service Unavailable"; }
+    if status == 504 { return "Gateway Timeout"; }
+    return "OK";
+}
+
+// Incrementally frames one request from `raw`. Returns `ok(none)` when
+// more wire bytes are needed, or `ok(some(Incoming))` with `filled`
+// set to the exact number of wire bytes consumed.
+pub fn parse_stream(raw: bytes, max_body: int) -> result[opt[Incoming], str] {
+    let nothing: opt[Incoming] = none;
+    if len(raw) == 0 {
+        return ok(nothing);
+    }
+    let sep = find_blank_line(raw);
+    if sep < 0 {
+        if len(raw) > 65536 {
+            return err("headers too large");
+        }
+        return ok(nothing);
+    }
+    if sep > 65536 {
+        return err("headers too large");
+    }
+    let hr = parse_head(raw, sep);
+    guard let head = hr else let e = err_of(hr) {
+        return err(e);
+    }
+    if head.hs.has_content_length && max_body > 0 {
+        let clr = parse_digits(raw, head.hs.cl_lo, head.hs.cl_hi);
+        guard let cl = clr else let e = err_of(clr) {
+            return err("body: bad Content-Length: " + e);
+        }
+        if cl > max_body {
+            return err("body too large");
+        }
+    }
+    let fr = frame(raw, head.hs, sep, head.version);
+    guard let f = fr else let e = err_of(fr) {
+        return err("body: " + e);
+    }
+    if !f.complete {
+        if max_body > 0 && len(raw) - (sep + 4) > max_body * 4 + 65536 {
+            return err("body too large");
+        }
+        return ok(nothing);
+    }
+    if max_body > 0 && len(f.body) > max_body {
+        return err("body too large");
+    }
+    return ok(some(Incoming {
+        req: Request {
+            method: head.method,
+            path: head.path,
+            version: head.version,
+            raw_headers: head.hs.raw_headers,
+            body: f.body
+        },
+        filled: f.end
+    }));
+}
+
+// True for RFC 9110 section 7.6.1 hop-by-hop header field names.
+pub fn is_hop_by_hop(name: str) -> bool {
+    let k = lower_ascii(name);
+    return k == "connection" || k == "keep-alive" ||
+           k == "proxy-authenticate" || k == "proxy-authorization" ||
+           k == "proxy-connection" || k == "te" ||
+           k == "trailer" || k == "transfer-encoding" ||
+           k == "upgrade";
+}
+
+// Splits a comma-separated `Connection` header value into lowercase
+// OWS-trimmed header tokens.
+pub fn connection_tokens(val: str) -> [str] {
+    let out: [str] = [];
+    let raw = to_bytes(val);
+    let n = len(raw);
+    let i = 0;
+    while i < n {
+        let start = i;
+        while i < n && raw[i] != 44 {
+            i = i + 1;
+        }
+        let lo = start;
+        let hi = i;
+        while lo < hi && is_ows(raw[lo]) {
+            lo = lo + 1;
+        }
+        while hi > lo && is_ows(raw[hi - 1]) {
+            hi = hi - 1;
+        }
+        if hi > lo {
+            push(out, strings.from_bytes_lower(raw, lo, hi));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Ordered `[name_lower, value]` pairs from `r.raw_headers`, preserving
+// repeated header names without collapsing them into a map.
+pub fn header_pairs(r: Request) -> [[str]] {
+    let out: [[str]] = [];
+    let raw = r.raw_headers;
+    let n = len(raw);
+    let i = 0;
+    while i < n {
+        let eol = find_crlf(raw, i);
+        if eol < 0 || eol == i {
+            return out;
+        }
+        let colon = byteutil.find(raw, i, 58);
+        if colon < 0 || colon >= eol {
+            return out;
+        }
+        let name = header_name(raw, i, colon);
+        let val = value_at(raw, colon + 1);
+        push(out, [name, val]);
+        i = eol + 2;
+    }
+    return out;
+}
+
 pub fn serialize(r: Response) -> bytes {
     return serialize_sized(r);
 }
