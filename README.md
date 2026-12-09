@@ -1584,9 +1584,15 @@ simply falls back to HTTP/1.1.
 
 ```slang
 net.tls_ctx_alpn(sctx, "h2,http/1.1");
-let conn = ...;                  // after tls_accept
+let conn = ...;                  // after tls_accept or tls_accept_fd
 if net.tls_alpn(conn) == "h2" { serve_h2(conn); } else { serve_h1(conn); }
 ```
+
+`net.tls_accept_fd(cfd, sctx, deadline)` runs the server handshake on an
+fd returned by `net.accept` so handshakes run concurrently in spawned
+tasks rather than serializing the accept loop; on failure `cfd` stays
+open for the caller to close. `net.tls_peer(ssl)` returns the peer IPv4/IPv6
+address string (or `""`).
 
 Mutual TLS: `tls_ctx_require_client(sctx, client_ca)` on the server
 context demands a client certificate chained to that CA
@@ -3315,6 +3321,49 @@ of what went wrong.
 across `SSL_read`/`SSL_write`, and an http/1.1-only client being
 declined rather than misparsed.
 
+##### Unified HTTP/1.1 + HTTP/2 TLS server
+
+`http2.serve_tls` (and `http2.serve_tls_fn` for stateless handlers, plus
+`http2.serve_tls_conn` for pre-accepted SSL sessions) advertises `"h2,http/1.1"`
+via ALPN and automatically dispatches each accepted TLS connection into
+either the concurrent HTTP/2 loop or an HTTP/1.1 keep-alive loop over the
+same `http.Request` + `http2.ResponseWriter` interface:
+
+```slang
+import "http";
+import "http2";
+import "net";
+
+fn handle(ctx: MyState, req: http.Request, w: http2.ResponseWriter) {
+    if req.path == "/stream" {
+        w.set_header("content-type", "text/plain; charset=utf-8");
+        let _h = w.write_header(200);
+        let _1 = w.write(to_bytes("part 1\n"));
+        let _2 = w.write(to_bytes("part 2\n"));
+        let _f = w.finish();
+        return;
+    }
+    let _r = w.respond(http.ok_text("proto=" + w.proto()));
+}
+
+let sctx_r = net.tls_server_ctx("cert.pem", "key.pem");
+guard let sctx = sctx_r else { exit(1); }
+let lr = net.listen(8443);
+guard let lfd = lr else { exit(1); }
+let _s = http2.serve_tls(lfd, sctx, http2.default_server_config(), state, handle);
+```
+
+`ResponseWriter` provides `proto()`, `peer_addr()`, `set_header()`,
+`add_header()`, `write_header()`, `write()`, `finish()`, `abort()`, and
+`respond()`. Streaming `write()` emits chunked transfer encoding on
+HTTP/1.1 and flow-controlled `DATA` frames with per-chunk completion
+backpressure (`stream_data_sync_msg`) on HTTP/2. `ServerConfig` configures
+`limits`, `read_timeout_ns`, `write_timeout_ns`, `idle_timeout_ns`,
+`max_body_bytes`, and `max_conns`. `tests/http2_unified_tls` verifies
+both protocols on one listener, keep-alive reuse, concurrent H2
+multiplexing, chunked/streaming bodies, `HEAD`, `204`, and `>64 KB`
+flow-control backpressure.
+
 ##### Interop
 
 Checked against **Go's `golang.org/x/net/http2`**, which shares no
@@ -3734,6 +3783,9 @@ let r2 = httpc.send(req, dl);
 | `httpc.set_cookie` | `(c: Client, url: str, set_cookie_line: str)` |
 | `httpc.cookies` | `(c: Client, url: str) -> [Cookie]` |
 | `httpc.parse_cookie_date` | `(s: str) -> int` (unix ns, or -1) |
+| `httpc.new_reverse_proxy` | `(upstream_url: str) -> result[ReverseProxy, str]` |
+| `httpc.new_reverse_proxy_with_client` | `(upstream_url: str, c: Client) -> result[ReverseProxy, str]` |
+| `httpc.proxy_serve` | `(p: ReverseProxy, req: http.Request, w: http2.ResponseWriter)` |
 
 `Request` carries `method`, `url`, `headers`, `body`, `body_stream` (optional
 `chan[bytes]` set with `set_body_stream`), `content_length`, `max_redirects`
@@ -3894,6 +3946,32 @@ integration with a login-based API.
   it rather than `headers["set-cookie"]`: repeated headers are joined
   with `", "`, and an `Expires` date contains a comma, so two joined
   lines cannot be split apart again.
+
+##### Streaming reverse proxy
+
+`httpc.new_reverse_proxy(upstream_url)` (and `new_reverse_proxy_with_client`)
+returns a `ReverseProxy` whose `proxy_serve` function (and `.serve` method)
+plugs directly into `http2.serve_tls`:
+
+```slang
+let pr = httpc.new_reverse_proxy("http://127.0.0.1:9000");
+guard let proxy = pr else { exit(1); }
+let _s = http2.serve_tls(lfd, sctx, http2.default_server_config(),
+                         proxy, httpc.proxy_serve);
+```
+
+- **Upstream pooling:** reuses both HTTP/1.1 keep-alive connections and
+  ALPN-negotiated HTTP/2 multiplexed sessions via its internal
+  `httpc.Client`. Set `proxy.ca_path` for HTTPS upstreams with private CAs.
+- **Hop-by-hop & forwarded headers:** strips RFC 9110 §7.6.1
+  hop-by-hop fields and any field named in `Connection` on both request
+  and response, preserves repeated `Set-Cookie` headers, sets
+  `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`, and
+  returns `502` / `504` on upstream errors or timeouts.
+- **Zero-buffering streaming + backpressure:** copies `StreamResponse`
+  chunks incrementally into `ResponseWriter.write`, propagating
+  downstream TLS/HTTP/2 flow-control backpressure and aborting cleanly on
+  mid-stream client resets (`tests/httpc_reverse_proxy`).
 
 **No public-suffix list is applied**, and the consequence is stated
 rather than left to be discovered: a response from `a.example.co.uk` may

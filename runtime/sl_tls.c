@@ -1,3 +1,4 @@
+#include <arpa/inet.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <strings.h>
@@ -312,6 +313,75 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept(int lfd, void *ctxv) {
         return sl_net_err_rawptr(m);
     }
     return sl_net_ok_rawptr(ssl);
+}
+
+/* Server-side TLS handshake on an fd from net.accept, bounded by `u`.
+ * On error the fd is NOT closed: the caller accepted it and still owns
+ * it. On success `tls_close` owns and closes it. */
+SL_API sl_res_rawptr_str *sl_net_tls_accept_fd(int cfd, void *ctxv,
+                                               sl_until u) {
+    sl_rt_need_fat_stack();
+    if (cfd < 0)
+        return sl_net_err_rawptr("bad file descriptor");
+    if (!ctxv)
+        return sl_net_err_rawptr("nil TLS context");
+    if (u && sl_until_hit(u))
+        return sl_net_err_rawptr("timeout");
+    sl_net_set_nonblocking(cfd);
+    SSL *ssl = SSL_new((SSL_CTX *)ctxv);
+    if (!ssl)
+        return sl_net_err_rawptr(sl_tls_last_error());
+    sl_tls_attach_mu(ssl);
+    SSL_set_fd(ssl, cfd);
+    SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+    int hs = sl_tls_handshake_until(ssl, 1, u);
+    if (hs == 0) {
+        char *why = sl_tls_check_client(ssl);
+        if (why) {
+            SSL_free(ssl);
+            return sl_net_err_rawptr(why);
+        }
+        return sl_net_ok_rawptr(ssl);
+    }
+    char *m = hs == -1   ? sl_strdup("interrupted")
+              : hs == -3 ? sl_strdup("timeout")
+                         : sl_tls_last_error();
+    SSL_free(ssl);
+    return sl_net_err_rawptr(m);
+}
+
+/* Remote peer IP address ("127.0.0.1", "::1", ...) for an SSL handle,
+ * or "" if unavailable. Normalises IPv4-mapped IPv6 addresses to IPv4. */
+SL_API const char *sl_net_tls_peer(void *sslv) {
+    SSL *ssl = (SSL *)sslv;
+    if (!ssl)
+        return sl_strdup("");
+    sl_rt_preempt_disable();
+    int fd = SSL_get_fd(ssl);
+    sl_rt_preempt_enable();
+    if (fd < 0)
+        return sl_strdup("");
+    struct sockaddr_storage ss;
+    socklen_t slen = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &slen) != 0)
+        return sl_strdup("");
+    char buf[INET6_ADDRSTRLEN];
+    if (ss.ss_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)&ss;
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)))
+            return sl_strdup(buf);
+    } else if (ss.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)&ss;
+        if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+            struct in_addr v4;
+            memcpy(&v4, &sin6->sin6_addr.s6_addr[12], 4);
+            if (inet_ntop(AF_INET, &v4, buf, sizeof(buf)))
+                return sl_strdup(buf);
+        }
+        if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)))
+            return sl_strdup(buf);
+    }
+    return sl_strdup("");
 }
 
 /* The client half shared by tls_dial and tls_upgrade: handshake on a
