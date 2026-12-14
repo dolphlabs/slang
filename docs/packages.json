@@ -1,6 +1,6 @@
 {
   "project": "slang",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "builtin": [
     {
       "name": "acme",
@@ -427,7 +427,7 @@
       "items": 69,
       "symbols": [
         "negotiate_encoding",
-        "compress_response",
+        "with_encoded_body",
         "Request",
         "WireFrame",
         "Incoming",

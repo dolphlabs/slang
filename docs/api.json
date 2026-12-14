@@ -1,6 +1,6 @@
 {
   "project": "slang",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "maintainer": {
     "name": "Dolphlabs",
     "entity": "Dolph Tech Limited",
@@ -3881,12 +3881,12 @@
           "line": 45
         },
         {
-          "name": "compress_response",
+          "name": "with_encoded_body",
           "decl": "fn",
-          "sig": "fn compress_response(req: Request, resp: Response) -> Response",
-          "doc": "Compress `resp.body` according to `req`'s Accept-Encoding header using zstd, br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and responses that already set Content-Encoding. Adds Content-Encoding and Vary.",
+          "sig": "fn with_encoded_body(resp: Response, enc: str, encoded: bytes) -> Response",
+          "doc": "Attach an already-compressed body to `resp`, setting Content-Encoding and Vary: Accept-Encoding. Returns `resp` unchanged when `encoded` is not smaller than `resp.body`, `enc` is empty, status is 204/304, or Content-Encoding is already present.",
           "file": "stdlib/http/encoding.sl",
-          "line": 95
+          "line": 96
         },
         {
           "name": "Request",

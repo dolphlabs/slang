@@ -105,9 +105,9 @@ any signal-handling program.
 
 Pick the best supported encoding ("zstd", "br", or "gzip") for a client's Accept-Encoding header per RFC 9110 q-values. Among equally weighted encodings, prefers zstd > br > gzip. Returns "" when none is acceptable.
 
-### `fn compress_response(req: Request, resp: Response) -> Response`
+### `fn with_encoded_body(resp: Response, enc: str, encoded: bytes) -> Response`
 
-Compress `resp.body` according to `req`'s Accept-Encoding header using zstd, br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and responses that already set Content-Encoding. Adds Content-Encoding and Vary.
+Attach an already-compressed body to `resp`, setting Content-Encoding and Vary: Accept-Encoding. Returns `resp` unchanged when `encoded` is not smaller than `resp.body`, `enc` is empty, status is 204/304, or Content-Encoding is already present.
 
 ### `gc struct Request`
 
