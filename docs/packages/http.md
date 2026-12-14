@@ -101,6 +101,14 @@ any signal-handling program.
 
 ## API
 
+### `fn negotiate_encoding(accept_encoding: str) -> str`
+
+Pick the best supported encoding ("zstd", "br", or "gzip") for a client's Accept-Encoding header per RFC 9110 q-values. Among equally weighted encodings, prefers zstd > br > gzip. Returns "" when none is acceptable.
+
+### `fn compress_response(req: Request, resp: Response) -> Response`
+
+Compress `resp.body` according to `req`'s Accept-Encoding header using zstd, br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and responses that already set Content-Encoding. Adds Content-Encoding and Vary.
+
 ### `gc struct Request`
 
 `raw_headers` is exactly the CRLF-separated "name: value" lines this request's header block was made of, unparsed -- not a map[str]str. Building a map costs an allocation for the map plus roughly two more per header, on every request, whether or not anything ever reads a header; most requests never do. `header`/`header_or` scan this directly (strings.find_field, no allocation for the search itself); `headers()` builds a map from it on demand for a caller that genuinely wants one. Constructed only by `parse`/`read` (off the wire) or `request` (validated, from a map) -- never assign this field directly from unvalidated bytes; a value containing "\r\n" inside a hand-built block is a second header no map ever held.

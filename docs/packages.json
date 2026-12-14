@@ -146,7 +146,7 @@
       "name": "compress",
       "kind": "native",
       "url": "packages/compress",
-      "items": 10,
+      "items": 40,
       "symbols": [
         "crc32",
         "crc32_update",
@@ -157,7 +157,17 @@
         "deflate_raw_flush",
         "gunzip",
         "inflate",
-        "inflate_raw"
+        "inflate_raw",
+        "zstd",
+        "zstd_level",
+        "unzstd",
+        "zstd_writer",
+        "zstd_write",
+        "zstd_flush",
+        "zstd_finish",
+        "zstd_reader",
+        "zstd_read",
+        "zstd_reader_close"
       ]
     },
     {
@@ -414,8 +424,10 @@
       "name": "http",
       "kind": "source",
       "url": "packages/http",
-      "items": 67,
+      "items": 69,
       "symbols": [
+        "negotiate_encoding",
+        "compress_response",
         "Request",
         "WireFrame",
         "Incoming",
@@ -433,9 +445,7 @@
         "path_param",
         "path_param_at",
         "frame_method",
-        "frame_method_at",
-        "frame_request",
-        "frame_request_at"
+        "frame_method_at"
       ]
     },
     {

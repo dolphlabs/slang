@@ -80,6 +80,66 @@ attacker-controlled input.
 
 ### `compress.inflate_raw(bytes, int) -> result[bytes,str]`
 
+### `compress.zstd(bytes) -> result[bytes,str]`
+
+### `compress.zstd_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unzstd(bytes, int) -> result[bytes,str]`
+
+### `compress.zstd_writer(int) -> result[rawptr,str]`
+
+### `compress.zstd_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.zstd_flush(rawptr) -> result[bytes,str]`
+
+### `compress.zstd_finish(rawptr) -> result[bytes,str]`
+
+### `compress.zstd_reader(int) -> result[rawptr,str]`
+
+### `compress.zstd_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.zstd_reader_close(rawptr)`
+
+### `compress.brotli(bytes) -> result[bytes,str]`
+
+### `compress.brotli_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unbrotli(bytes, int) -> result[bytes,str]`
+
+### `compress.brotli_writer(int) -> result[rawptr,str]`
+
+### `compress.brotli_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.brotli_flush(rawptr) -> result[bytes,str]`
+
+### `compress.brotli_finish(rawptr) -> result[bytes,str]`
+
+### `compress.brotli_reader(int) -> result[rawptr,str]`
+
+### `compress.brotli_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.brotli_reader_close(rawptr)`
+
+### `compress.lz4(bytes) -> result[bytes,str]`
+
+### `compress.lz4_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unlz4(bytes, int) -> result[bytes,str]`
+
+### `compress.lz4_writer(int) -> result[rawptr,str]`
+
+### `compress.lz4_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.lz4_flush(rawptr) -> result[bytes,str]`
+
+### `compress.lz4_finish(rawptr) -> result[bytes,str]`
+
+### `compress.lz4_reader(int) -> result[rawptr,str]`
+
+### `compress.lz4_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.lz4_reader_close(rawptr)`
+
 ---
 
 slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://dolphlabs.com

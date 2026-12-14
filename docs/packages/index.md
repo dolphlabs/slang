@@ -5213,7 +5213,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [byteutil](packages/byteutil.md) -- source package, 6 public items
 - [cache](packages/cache.md) -- source package, 14 public items
 - [cbor](packages/cbor.md) -- source package, 68 public items
-- [compress](packages/compress.md) -- compiler-provided, 10 public items
+- [compress](packages/compress.md) -- compiler-provided, 40 public items
 - [context](packages/context.md) -- source package, 14 public items
 - [crdt](packages/crdt.md) -- source package, 26 public items
 - [crypto](packages/crypto.md) -- compiler-provided, 54 public items
@@ -5224,7 +5224,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [envelope](packages/envelope.md) -- source package, 9 public items
 - [flags](packages/flags.md) -- source package, 23 public items
 - [fs](packages/fs.md) -- compiler-provided, 9 public items
-- [http](packages/http.md) -- source package, 67 public items
+- [http](packages/http.md) -- source package, 69 public items
 - [http2](packages/http2.md) -- source package, 164 public items
 - [httpc](packages/httpc.md) -- source package, 66 public items
 - [idempotency](packages/idempotency.md) -- source package, 8 public items
