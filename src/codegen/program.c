@@ -1345,7 +1345,9 @@ void force_native_result_types(CG *cg) {
         mark_native_res(cg, "link", "fault");
         mark_native_res(cg, "int", "fault");
         mark_native_res(cg, "int", "str"); /* net.get_opt */
-        mark_native_res(cg, "[bytes]", "str"); /* net.recv_from */
+        mark_native_res(cg, "[bytes]", "str"); /* net.recv_from, recv_batch_until */
+        mark_native_res(cg, "str", "str"); /* net.local_addr, peer_addr */
+        mark_native_res(cg, "[i32]", "str"); /* net.unix_pair */
         /* cg->want_tls is only known for certain after the dry run
          * has walked every statement (same "populate now, read back
          * on the real run" pattern as opts/res/spawns above) */

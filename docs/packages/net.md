@@ -460,6 +460,30 @@ the session, one OpenSSL call at a time. A link splits once.
 
 ### `net.udp_leave(int, str, str) -> result[bool,str]`
 
+### `net.shutdown(int, str) -> result[bool,str]`
+
+### `net.shutdown_read(int) -> result[bool,str]`
+
+### `net.shutdown_write(int) -> result[bool,str]`
+
+### `net.local_addr(int) -> result[str,str]`
+
+### `net.peer_addr(int) -> result[str,str]`
+
+### `net.send_batch_until(int, [bytes], bytes, until) -> result[i32,str]`
+
+### `net.recv_batch_until(int, int, int, until) -> result[[bytes],str]`
+
+### `net.unix_dgram_bind(str) -> result[i32,str]`
+
+### `net.unix_dgram_dial(str) -> result[i32,str]`
+
+### `net.unix_pair() -> result[[i32],str]`
+
+### `net.send_fd_until(int, bytes, int, until) -> result[i32,str]`
+
+### `net.recv_fd_until(int, until) -> result[i32,str]`
+
 ### `net.tls_server_ctx(str, str) -> result[rawptr,str]`
 
 ### `net.tls_client_ctx(str) -> result[rawptr,str]`

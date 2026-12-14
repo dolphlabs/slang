@@ -5273,3 +5273,504 @@ SL_API sl_peer sl_link_peer(sl_link *l) {
     p.port = ntohs(addr.sin_port);
     return p;
 }
+
+/* ---- Low-level networking completeness: shutdown, getsockname/getpeername,
+ * batch UDP (sendmmsg/recvmmsg on Linux, portable loop on macOS/BSD),
+ * Unix SOCK_DGRAM, socketpair, and SCM_RIGHTS FD passing. ---- */
+
+static sl_res_str_str *sl_net_ok_str(const char *s) {
+    void *roots[1] = {NULL};
+    sl_safepoint sp;
+    sl_rt_safepoint_enter(&sp, roots, 1);
+    const char *dup = sl_strdup(s ? s : "");
+    roots[0] = (void *)dup;
+    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    r->ok = true;
+    r->v = dup;
+    sl_gc_remember(r);
+    sl_rt_safepoint_exit();
+    return r;
+}
+
+static sl_res_str_str *sl_net_err_str(const char *msg) {
+    void *roots[1] = {NULL};
+    sl_safepoint sp;
+    sl_rt_safepoint_enter(&sp, roots, 1);
+    const char *dup = sl_strdup(msg ? msg : "error");
+    roots[0] = (void *)dup;
+    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    r->ok = false;
+    r->e = dup;
+    sl_gc_remember(r);
+    sl_rt_safepoint_exit();
+    return r;
+}
+
+static sl_res__i32__str *sl_net_err_i32_arr(const char *msg) {
+    void *roots[1] = {NULL};
+    sl_safepoint sp;
+    sl_rt_safepoint_enter(&sp, roots, 1);
+    const char *dup = sl_strdup(msg ? msg : "error");
+    roots[0] = (void *)dup;
+    sl_res__i32__str *r = (sl_res__i32__str *)sl_gc_alloc(
+        sizeof(sl_res__i32__str), sl_gc_trace_sl_res__i32__str);
+    r->ok = false;
+    r->e = dup;
+    sl_gc_remember(r);
+    sl_rt_safepoint_exit();
+    return r;
+}
+
+SL_API sl_res_bool_str *sl_net_shutdown(int fd, const char *how) {
+    int mode = SHUT_RDWR;
+    if (!how || strcmp(how, "both") == 0)
+        mode = SHUT_RDWR;
+    else if (strcmp(how, "read") == 0)
+        mode = SHUT_RD;
+    else if (strcmp(how, "write") == 0)
+        mode = SHUT_WR;
+    else
+        return sl_net_err_bool("shutdown: mode must be \"read\", \"write\", or \"both\"");
+    if (shutdown(fd, mode) != 0)
+        return sl_net_err_bool(strerror(errno));
+    return sl_net_ok_bool(true);
+}
+
+SL_API sl_res_bool_str *sl_net_shutdown_read(int fd) {
+    if (shutdown(fd, SHUT_RD) != 0)
+        return sl_net_err_bool(strerror(errno));
+    return sl_net_ok_bool(true);
+}
+
+SL_API sl_res_bool_str *sl_net_shutdown_write(int fd) {
+    if (shutdown(fd, SHUT_WR) != 0)
+        return sl_net_err_bool(strerror(errno));
+    return sl_net_ok_bool(true);
+}
+
+static sl_res_str_str *sl_net_format_sockaddr(const struct sockaddr_storage *ss,
+                                              socklen_t len) {
+    char out[256];
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *)ss;
+        char ip[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &v4->sin_addr, ip, sizeof(ip)))
+            return sl_net_err_str("inet_ntop failed");
+        snprintf(out, sizeof(out), "%s:%u", ip, (unsigned)ntohs(v4->sin_port));
+        return sl_net_ok_str(out);
+    }
+    if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)ss;
+        char ip[INET6_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET6, &v6->sin6_addr, ip, sizeof(ip)))
+            return sl_net_err_str("inet_ntop failed");
+        snprintf(out, sizeof(out), "[%s]:%u", ip, (unsigned)ntohs(v6->sin6_port));
+        return sl_net_ok_str(out);
+    }
+    if (ss->ss_family == AF_UNIX) {
+        const struct sockaddr_un *un = (const struct sockaddr_un *)ss;
+        size_t base = offsetof(struct sockaddr_un, sun_path);
+        if ((size_t)len > base && un->sun_path[0] != '\0') {
+            snprintf(out, sizeof(out), "unix:%.*s",
+                     (int)sizeof(un->sun_path), un->sun_path);
+        } else {
+            snprintf(out, sizeof(out), "unix:");
+        }
+        return sl_net_ok_str(out);
+    }
+    return sl_net_err_str("unsupported address family");
+}
+
+SL_API sl_res_str_str *sl_net_local_addr(int fd) {
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    if (getsockname(fd, (struct sockaddr *)&ss, &len) != 0)
+        return sl_net_err_str(strerror(errno));
+    return sl_net_format_sockaddr(&ss, len);
+}
+
+SL_API sl_res_str_str *sl_net_peer_addr(int fd) {
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    if (getpeername(fd, (struct sockaddr *)&ss, &len) != 0)
+        return sl_net_err_str(strerror(errno));
+    return sl_net_format_sockaddr(&ss, len);
+}
+
+SL_API sl_res_i32_str *sl_net_send_batch_until(int fd, sl_arr *payloads,
+                                               sl_bytes *to, sl_until u) {
+    sl_udp_addr a;
+    if (sl_udp_addr_of(to, &a) != 0)
+        return sl_net_err_i32("send_batch_until: not an address from udp_addr or recv_from");
+    if (!payloads || payloads->len == 0)
+        return sl_net_ok_i32(0);
+    if (u && sl_until_hit(u))
+        return sl_net_err_i32("timeout");
+
+    int count = (int)payloads->len;
+    if (count > 256) count = 256;
+    int epoch = sl_reactor_close_epoch(fd);
+
+#ifdef __linux__
+    struct mmsghdr *msgs = (struct mmsghdr *)calloc((size_t)count, sizeof(*msgs));
+    struct iovec *iovs = (struct iovec *)calloc((size_t)count, sizeof(*iovs));
+    if (!msgs || !iovs) {
+        free(msgs); free(iovs);
+        return sl_net_err_i32("out of memory");
+    }
+    sl_bytes **items = (sl_bytes **)payloads->data;
+    for (int i = 0; i < count; i++) {
+        iovs[i].iov_base = items[i] ? items[i]->ptr : NULL;
+        iovs[i].iov_len = items[i] ? (size_t)items[i]->len : 0;
+        msgs[i].msg_hdr.msg_name = &a.ss;
+        msgs[i].msg_hdr.msg_namelen = a.len;
+        msgs[i].msg_hdr.msg_iov = &iovs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+    }
+    int sent_total = 0;
+    while (sent_total < count) {
+        int n = sendmmsg(fd, msgs + sent_total, (unsigned int)(count - sent_total), 0);
+        if (n > 0) {
+            sent_total += n;
+            continue;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+            if (sent_total > 0) break;
+            if (sl_net_user_nonblock_contains((void *)(intptr_t)fd)) {
+                free(msgs); free(iovs);
+                return sl_net_err_i32("would block");
+            }
+            int w = sl_reactor_wait_epoch(fd, SL_REACTOR_WRITE, 0, u, epoch);
+            if (w == -2) { free(msgs); free(iovs); return sl_net_err_i32("timeout"); }
+            if (w == SL_REACTOR_CLOSED) { free(msgs); free(iovs); return sl_net_err_i32("closed"); }
+            continue;
+        }
+        int e = errno;
+        free(msgs); free(iovs);
+        return sl_net_err_i32(strerror(e));
+    }
+    free(msgs); free(iovs);
+    return sl_net_ok_i32(sent_total);
+#else
+    sl_bytes **items = (sl_bytes **)payloads->data;
+    int sent_total = 0;
+    while (sent_total < count) {
+        sl_bytes *b = items[sent_total];
+        ssize_t n = sendto(fd, b ? (const void *)b->ptr : (const void *)"",
+                           b ? (size_t)b->len : 0, 0,
+                           (struct sockaddr *)&a.ss, a.len);
+        if (n >= 0) {
+            sent_total++;
+            continue;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+            if (sent_total > 0) break;
+            if (sl_net_user_nonblock_contains((void *)(intptr_t)fd))
+                return sl_net_err_i32("would block");
+            int w = sl_reactor_wait_epoch(fd, SL_REACTOR_WRITE, 0, u, epoch);
+            if (w == -2) return sl_net_err_i32("timeout");
+            if (w == SL_REACTOR_CLOSED) return sl_net_err_i32("closed");
+            continue;
+        }
+        return sl_net_err_i32(strerror(errno));
+    }
+    return sl_net_ok_i32(sent_total);
+#endif
+}
+
+SL_API sl_res__bytes__str *sl_net_recv_batch_until(int fd, int max_msgs,
+                                                   int max_bytes, sl_until u) {
+    if (u && sl_until_hit(u))
+        return sl_net_dgram_err("timeout");
+    if (max_msgs <= 0) max_msgs = 1;
+    if (max_msgs > 64) max_msgs = 64;
+    if (max_bytes <= 0 || max_bytes > SL_UDP_MAX) max_bytes = SL_UDP_MAX;
+
+    unsigned char *bufs = (unsigned char *)malloc((size_t)max_msgs * (size_t)max_bytes);
+    struct sockaddr_storage *addrs =
+        (struct sockaddr_storage *)calloc((size_t)max_msgs, sizeof(*addrs));
+    socklen_t *addrlens = (socklen_t *)calloc((size_t)max_msgs, sizeof(*addrlens));
+    ssize_t *lens = (ssize_t *)calloc((size_t)max_msgs, sizeof(*lens));
+    if (!bufs || !addrs || !addrlens || !lens) {
+        free(bufs); free(addrs); free(addrlens); free(lens);
+        return sl_net_dgram_err("out of memory");
+    }
+
+    int got = 0;
+    int epoch = sl_reactor_close_epoch(fd);
+
+#ifdef __linux__
+    struct mmsghdr *msgs = (struct mmsghdr *)calloc((size_t)max_msgs, sizeof(*msgs));
+    struct iovec *iovs = (struct iovec *)calloc((size_t)max_msgs, sizeof(*iovs));
+    if (!msgs || !iovs) {
+        free(msgs); free(iovs); free(bufs); free(addrs); free(addrlens); free(lens);
+        return sl_net_dgram_err("out of memory");
+    }
+    for (int i = 0; i < max_msgs; i++) {
+        iovs[i].iov_base = bufs + (size_t)i * (size_t)max_bytes;
+        iovs[i].iov_len = (size_t)max_bytes;
+        msgs[i].msg_hdr.msg_name = &addrs[i];
+        msgs[i].msg_hdr.msg_namelen = sizeof(addrs[i]);
+        msgs[i].msg_hdr.msg_iov = &iovs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+    }
+    for (;;) {
+        int n = recvmmsg(fd, msgs, (unsigned int)max_msgs, MSG_DONTWAIT, NULL);
+        if (n > 0) {
+            got = n;
+            for (int i = 0; i < got; i++) {
+                lens[i] = (ssize_t)msgs[i].msg_len;
+                addrlens[i] = msgs[i].msg_hdr.msg_namelen;
+            }
+            break;
+        }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            int e = errno;
+            free(msgs); free(iovs); free(bufs); free(addrs); free(addrlens); free(lens);
+            return sl_net_dgram_err(strerror(e));
+        }
+        if (sl_net_user_nonblock_contains((void *)(intptr_t)fd)) {
+            free(msgs); free(iovs); free(bufs); free(addrs); free(addrlens); free(lens);
+            return sl_net_dgram_err("would block");
+        }
+        int wr = sl_reactor_wait_epoch(fd, SL_REACTOR_READ, 1, u, epoch);
+        if (wr < 0) {
+            free(msgs); free(iovs); free(bufs); free(addrs); free(addrlens); free(lens);
+            return sl_net_dgram_err(wr == -2 ? "timeout"
+                                    : wr == SL_REACTOR_CLOSED ? "closed"
+                                                              : "interrupted");
+        }
+    }
+    free(msgs); free(iovs);
+#else
+    for (;;) {
+        addrlens[got] = sizeof(addrs[got]);
+        ssize_t n = recvfrom(fd, bufs + (size_t)got * (size_t)max_bytes,
+                             (size_t)max_bytes, MSG_DONTWAIT,
+                             (struct sockaddr *)&addrs[got], &addrlens[got]);
+        if (n >= 0) {
+            lens[got] = n;
+            got++;
+            if (got >= max_msgs) break;
+            continue;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (got > 0) break;
+            if (sl_net_user_nonblock_contains((void *)(intptr_t)fd)) {
+                free(bufs); free(addrs); free(addrlens); free(lens);
+                return sl_net_dgram_err("would block");
+            }
+            int wr = sl_reactor_wait_epoch(fd, SL_REACTOR_READ, 1, u, epoch);
+            if (wr < 0) {
+                free(bufs); free(addrs); free(addrlens); free(lens);
+                return sl_net_dgram_err(wr == -2 ? "timeout"
+                                        : wr == SL_REACTOR_CLOSED ? "closed"
+                                                                  : "interrupted");
+            }
+            continue;
+        }
+        int e = errno;
+        free(bufs); free(addrs); free(addrlens); free(lens);
+        return sl_net_dgram_err(strerror(e));
+    }
+#endif
+
+    void *roots[3] = {NULL, NULL, NULL};
+    sl_safepoint sp;
+    sl_rt_safepoint_enter(&sp, roots, 3);
+    sl_arr *out = sl_arr_new(sizeof(sl_bytes *), 1);
+    roots[0] = out;
+    for (int i = 0; i < got; i++) {
+        sl_bytes *data = sl_net_recv_bytes(bufs + (size_t)i * (size_t)max_bytes,
+                                           (long long)lens[i]);
+        roots[1] = data;
+        sl_bytes *addr = sl_udp_addr_bytes(&addrs[i], addrlens[i]);
+        roots[2] = addr;
+        sl_arr_push(out, &data, sizeof(sl_bytes *));
+        sl_arr_push(out, &addr, sizeof(sl_bytes *));
+        roots[1] = NULL;
+        roots[2] = NULL;
+    }
+    sl_res__bytes__str *r = (sl_res__bytes__str *)sl_gc_alloc(
+        sizeof(sl_res__bytes__str), sl_gc_trace_sl_res__bytes__str);
+    r->ok = true;
+    r->v = out;
+    sl_gc_remember(r);
+    sl_rt_safepoint_exit();
+
+    free(bufs); free(addrs); free(addrlens); free(lens);
+    return r;
+}
+
+SL_API sl_res_i32_str *sl_net_unix_dgram_bind(const char *path) {
+    struct sockaddr_un un;
+    if (!path || strlen(path) >= sizeof(un.sun_path))
+        return sl_net_err_i32("unix_dgram_bind: path too long");
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return sl_net_err_i32(strerror(errno));
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    sl_net_set_nonblocking(fd);
+    unlink(path);
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    strcpy(un.sun_path, path);
+    if (bind(fd, (struct sockaddr *)&un, (socklen_t)sizeof(un)) != 0) {
+        int e = errno;
+        close(fd);
+        return sl_net_err_i32(strerror(e));
+    }
+    return sl_net_ok_i32((int32_t)fd);
+}
+
+SL_API sl_res_i32_str *sl_net_unix_dgram_dial(const char *path) {
+    struct sockaddr_un un;
+    if (!path || strlen(path) >= sizeof(un.sun_path))
+        return sl_net_err_i32("unix_dgram_dial: path too long");
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return sl_net_err_i32(strerror(errno));
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    sl_net_set_nonblocking(fd);
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    strcpy(un.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&un, (socklen_t)sizeof(un)) != 0) {
+        int e = errno;
+        close(fd);
+        return sl_net_err_i32(strerror(e));
+    }
+    return sl_net_ok_i32((int32_t)fd);
+}
+
+SL_API sl_res__i32__str *sl_net_unix_pair(void) {
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return sl_net_err_i32_arr(strerror(errno));
+    for (int i = 0; i < 2; i++) {
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        sl_net_set_nonblocking(fds[i]);
+    }
+    void *roots[1] = {NULL};
+    sl_safepoint sp;
+    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_arr *arr = sl_arr_new(sizeof(int32_t), 0);
+    roots[0] = arr;
+    int32_t a = (int32_t)fds[0];
+    int32_t b = (int32_t)fds[1];
+    sl_arr_push(arr, &a, sizeof(int32_t));
+    sl_arr_push(arr, &b, sizeof(int32_t));
+    sl_res__i32__str *r = (sl_res__i32__str *)sl_gc_alloc(
+        sizeof(sl_res__i32__str), sl_gc_trace_sl_res__i32__str);
+    r->ok = true;
+    r->v = arr;
+    sl_gc_remember(r);
+    sl_rt_safepoint_exit();
+    return r;
+}
+
+SL_API sl_res_i32_str *sl_net_send_fd_until(int sock, sl_bytes *payload,
+                                            int fd_to_send, sl_until u) {
+    if (u && sl_until_hit(u))
+        return sl_net_err_i32("timeout");
+    unsigned char fallback = 0;
+    struct iovec iov;
+    if (payload && payload->len > 0) {
+        iov.iov_base = payload->ptr;
+        iov.iov_len = (size_t)payload->len;
+    } else {
+        iov.iov_base = &fallback;
+        iov.iov_len = 1;
+    }
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } cmsg_u;
+    memset(&cmsg_u, 0, sizeof(cmsg_u));
+
+    struct msghdr mh;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = cmsg_u.buf;
+    mh.msg_controllen = sizeof(cmsg_u.buf);
+
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cm), &fd_to_send, sizeof(int));
+
+    int epoch = sl_reactor_close_epoch(sock);
+    for (;;) {
+        ssize_t n = sendmsg(sock, &mh, 0);
+        if (n >= 0)
+            return sl_net_ok_i32((int32_t)n);
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            return sl_net_err_i32(strerror(errno));
+        if (sl_net_user_nonblock_contains((void *)(intptr_t)sock))
+            return sl_net_err_i32("would block");
+        int w = sl_reactor_wait_epoch(sock, SL_REACTOR_WRITE, 0, u, epoch);
+        if (w == -2) return sl_net_err_i32("timeout");
+        if (w == SL_REACTOR_CLOSED) return sl_net_err_i32("closed");
+    }
+}
+
+SL_API sl_res_i32_str *sl_net_recv_fd_until(int sock, sl_until u) {
+    if (u && sl_until_hit(u))
+        return sl_net_err_i32("timeout");
+    unsigned char buf[256];
+    struct iovec iov = {buf, sizeof(buf)};
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } cmsg_u;
+    int flags = 0;
+#ifdef MSG_CMSG_CLOEXEC
+    flags |= MSG_CMSG_CLOEXEC;
+#endif
+    int epoch = sl_reactor_close_epoch(sock);
+    for (;;) {
+        memset(&cmsg_u, 0, sizeof(cmsg_u));
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = cmsg_u.buf;
+        mh.msg_controllen = sizeof(cmsg_u.buf);
+        ssize_t n = recvmsg(sock, &mh, flags);
+        if (n > 0) {
+            int got_fd = -1;
+            for (struct cmsghdr *cm = CMSG_FIRSTHDR(&mh); cm != NULL;
+                 cm = CMSG_NXTHDR(&mh, cm)) {
+                if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
+                    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                    memcpy(&got_fd, CMSG_DATA(cm), sizeof(int));
+                    break;
+                }
+            }
+            if (got_fd < 0)
+                return sl_net_err_i32("recv_fd_until: no file descriptor received");
+            fcntl(got_fd, F_SETFD, FD_CLOEXEC);
+            return sl_net_ok_i32((int32_t)got_fd);
+        }
+        if (n == 0)
+            return sl_net_err_i32("eof");
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            return sl_net_err_i32(strerror(errno));
+        if (sl_net_user_nonblock_contains((void *)(intptr_t)sock))
+            return sl_net_err_i32("would block");
+        int w = sl_reactor_wait_epoch(sock, SL_REACTOR_READ, 1, u, epoch);
+        if (w == -2) return sl_net_err_i32("timeout");
+        if (w == SL_REACTOR_CLOSED) return sl_net_err_i32("closed");
+        if (w < 0) return sl_net_err_i32("interrupted");
+    }
+}

@@ -1071,7 +1071,7 @@
       "name": "net",
       "kind": "native",
       "url": "packages/net",
-      "items": 87,
+      "items": 99,
       "symbols": [
         "listen",
         "port",
