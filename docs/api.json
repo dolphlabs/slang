@@ -21049,20 +21049,21 @@
       "name": "grpc",
       "kind": "package",
       "category": "API & RPC",
-      "version": "0.2.0",
-      "tag": "v0.2.0",
+      "version": "0.3.0",
+      "tag": "v0.3.0",
       "repo": "https://github.com/dolphlabs/grpc",
       "dir": "src/grpc",
-      "summary": "gRPC client and server with bounded protobuf wire codecs, protoc-gen-slang, and multiplexed HTTP/2 calls.",
+      "summary": "gRPC client and server with bounded protobuf wire codecs, protoc-gen-slang, and unary, server-, client-, and bidirectional-streaming HTTP/2 calls.",
       "keywords": [
         "grpc",
         "protobuf",
         "proto",
         "http2",
         "rpc",
-        "protoc"
+        "protoc",
+        "streaming"
       ],
-      "pkg_line": "pkg grpc git https://github.com/dolphlabs/grpc.git tag v0.2.0 dir src/grpc"
+      "pkg_line": "pkg grpc git https://github.com/dolphlabs/grpc.git tag v0.3.0 dir src/grpc"
     },
     {
       "name": "jwt",
