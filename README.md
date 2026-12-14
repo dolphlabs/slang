@@ -3468,6 +3468,36 @@ waved through to desync the stream. No browser has been run against the
 TLS path yet — the machinery is there and tested against slang's own
 client, but a real browser is different evidence.
 
+#### `http3`
+
+HTTP/3 (RFC 9114) and QPACK (RFC 9204) client and server over QUIC
+(`net.quic_*`, OpenSSL 3.5+), written in slang.
+
+```slang
+import "http3";
+import "net";
+
+guard let ctx = net.quic_client_ctx("") else |e| { return; }
+guard let client = http3.dial("example.com", 443, ctx, 5000000000) else |e| { return; }
+guard let resp = http3.get(client, "example.com", "/", 5000000000) else |e| { return; }
+println(resp.status);
+http3.close(client);
+```
+
+- **QUIC varints & framing** (`varint_encode`, `varint_decode`, `encode_frame`,
+  `read_frame`, `encode_settings`, `encode_goaway`, `is_reserved_frame`,
+  `alt_svc_header`): RFC 9000 §16 62-bit variable-length integers and RFC 9114
+  frames with GREASE/unknown-frame skipping.
+- **QPACK** (`qpack_encode`, `qpack_decode`): all 99 RFC 9204 static table
+  entries, literal field lines, and canonical Huffman decoding (reusing
+  `http2.huff_decode`), advertising `SETTINGS_QPACK_MAX_TABLE_CAPACITY = 0` so
+  header blocks never block on encoder/decoder streams.
+- **Client & Server** (`dial`, `request`, `get`, `close`; `listen`, `serve_fn`,
+  `serve_one_conn`, `close_server`): concurrent multiplexed bidirectional QUIC
+  streams per connection, response trailers, and `H3_REQUEST_CANCELLED` stream
+  resets on deadline expiry. On OpenSSL < 3.5, `net.quic_*` returns a clear
+  runtime error while varint/QPACK/frame helpers remain usable everywhere.
+
 #### `strings`
 
 Search, trim, case, split and join on `str`. The package cannot be named
