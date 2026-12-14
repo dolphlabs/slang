@@ -1,0 +1,5 @@
+zstd=ok
+brotli=ok
+lz4=ok
+negotiate=ok
+http_httpc=ok

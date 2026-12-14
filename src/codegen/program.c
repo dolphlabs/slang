@@ -1488,8 +1488,15 @@ void emit_native_runtime(CG *cg) {
         emit_runtime_file(cg, "sl_strings.c");
     if (want_encoding)
         emit_runtime_file(cg, "sl_encoding.c");
-    if (want_compress)
+    if (want_compress) {
+        if (cg->want_compress_ext & 2)
+            emit_line(cg, "#define SLANG_COMPRESS_ZSTD 1");
+        if (cg->want_compress_ext & 4)
+            emit_line(cg, "#define SLANG_COMPRESS_BROTLI 1");
+        if (cg->want_compress_ext & 8)
+            emit_line(cg, "#define SLANG_COMPRESS_LZ4 1");
         emit_runtime_file(cg, "sl_compress.c");
+    }
     if (want_math)
         emit_runtime_file(cg, "sl_math.c");
     if (want_vec)
@@ -2780,7 +2787,7 @@ static void codegen_finish(CG *cg, StrBuf *prog_out, int *out_want_tls,
     *out_want_dns = cg->want_dns;
     *out_want_crypto = want_pkg(cg, "crypto");
     *out_want_sql = want_pkg(cg, "sql");
-    *out_want_compress = want_pkg(cg, "compress");
+    *out_want_compress = want_pkg(cg, "compress") | cg->want_compress_ext;
     if (out_want_fswatch)
         *out_want_fswatch = cg->want_fswatch;
 

@@ -1184,6 +1184,18 @@ fn decode_body(resp: Response) -> result[bool, str] {
             return err("gzip response: " + e);
         }
         resp.body = plain;
+    } else if ce == "zstd" {
+        let zr = compress.unzstd(resp.body, MAX_BODY);
+        guard let plain = zr else let e = err_of(zr) {
+            return err("zstd response: " + e);
+        }
+        resp.body = plain;
+    } else if ce == "br" {
+        let br = compress.unbrotli(resp.body, MAX_BODY);
+        guard let plain = br else let e = err_of(br) {
+            return err("br response: " + e);
+        }
+        resp.body = plain;
     } else if ce == "deflate" {
         // RFC 9110 says "deflate" is the zlib container. A real share of
         // servers send raw DEFLATE under that name anyway, so the zlib
@@ -2947,7 +2959,7 @@ fn run(c: Client, req: Request, deadline: until) -> result[Response, str] {
     let headers = clone_headers(req.headers);
     let we_decode = !caller_set(headers, "accept-encoding");
     if we_decode {
-        headers["Accept-Encoding"] = "gzip, deflate";
+        headers["Accept-Encoding"] = "zstd, br, gzip, deflate";
     }
 
     while true {
