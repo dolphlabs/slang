@@ -1,0 +1,12 @@
+c1 reused=false ocsp=true v1=true
+c2 reused=true
+c3 reused=false ocsp_empty=true
+bad_reload_rejected=true still_v1=true
+reloaded_v2=true
+sni_reloaded=true
+file_reloaded_v1=true
+mtls_resumption_refused=true
+tls10_rejected=true
+tls13 ver=TLSv1.3 cipher=TLS_AES_256_GCM_SHA384
+tls12_vs_tls13_rejected=true
+tls12 ver=TLSv1.2

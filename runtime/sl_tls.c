@@ -1,5 +1,9 @@
 #include <arpa/inet.h>
+#include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/ocsp.h>
+#include <openssl/pem.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <strings.h>
 
@@ -44,6 +48,248 @@ static char *sl_tls_last_error(void) {
 }
 
 typedef struct { unsigned char *wire; unsigned int len; } sl_alpn_list;
+
+#define SL_TLS_CLIENT_SESS_CAP 256
+
+typedef struct sl_tls_client_sess {
+    char *host;
+    SSL_SESSION *sess;
+    struct sl_tls_client_sess *next;
+} sl_tls_client_sess;
+
+typedef struct sl_sni_cert {
+    char *host;
+    SSL_CTX *ctx;
+    struct sl_sni_cert *next;
+} sl_sni_cert;
+
+/* Per-SSL_CTX hardened state: protects zero-downtime cert/SNI hot-reload,
+ * OCSP stapling response bytes, protocol/cipher policy propagation to SNI
+ * leaf contexts, and the client-side session cache. */
+typedef struct sl_tls_ctx_state {
+    pthread_mutex_t mu;
+    int is_server;
+    int mtls;
+    int min_proto;
+    int max_proto;
+    char *tls12_ciphers;
+    char *tls13_ciphers;
+    int client_sess_cache;
+    int client_sess_count;
+    sl_tls_client_sess *client_sessions;
+    int client_request_ocsp;
+    unsigned char *ocsp_der;
+    size_t ocsp_len;
+    sl_alpn_list *alpn;
+    sl_sni_cert *sni;
+} sl_tls_ctx_state;
+
+static int sl_tls_ctx_ex = -1;
+static pthread_once_t sl_tls_ctx_once = PTHREAD_ONCE_INIT;
+
+static void sl_tls_ctx_state_free_cb(void *parent, void *ptr,
+                                     CRYPTO_EX_DATA *ad, int idx, long argl,
+                                     void *argp) {
+    (void)parent; (void)ad; (void)idx; (void)argl; (void)argp;
+    if (!ptr) return;
+    sl_tls_ctx_state *st = (sl_tls_ctx_state *)ptr;
+    free(st->tls12_ciphers);
+    free(st->tls13_ciphers);
+    free(st->ocsp_der);
+    if (st->alpn) {
+        free(st->alpn->wire);
+        free(st->alpn);
+    }
+    sl_tls_client_sess *cs = st->client_sessions;
+    while (cs) {
+        sl_tls_client_sess *nxt = cs->next;
+        free(cs->host);
+        SSL_SESSION_free(cs->sess);
+        free(cs);
+        cs = nxt;
+    }
+    sl_sni_cert *sc = st->sni;
+    while (sc) {
+        sl_sni_cert *nxt = sc->next;
+        free(sc->host);
+        SSL_CTX_free(sc->ctx);
+        free(sc);
+        sc = nxt;
+    }
+    pthread_mutex_destroy(&st->mu);
+    free(st);
+}
+
+static void sl_tls_ctx_init_index(void) {
+    sl_tls_ctx_ex = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL,
+                                             sl_tls_ctx_state_free_cb);
+}
+
+/* Caller holds preempt_disable. */
+static sl_tls_ctx_state *sl_tls_ctx_get_state(SSL_CTX *ctx) {
+    if (!ctx) return NULL;
+    pthread_once(&sl_tls_ctx_once, sl_tls_ctx_init_index);
+    if (sl_tls_ctx_ex < 0) return NULL;
+    sl_tls_ctx_state *st = (sl_tls_ctx_state *)SSL_CTX_get_ex_data(ctx, sl_tls_ctx_ex);
+    if (st) return st;
+    st = (sl_tls_ctx_state *)calloc(1, sizeof(sl_tls_ctx_state));
+    if (!st) return NULL;
+    pthread_mutex_init(&st->mu, NULL);
+    if (SSL_CTX_set_ex_data(ctx, sl_tls_ctx_ex, st) != 1) {
+        pthread_mutex_destroy(&st->mu);
+        free(st);
+        return NULL;
+    }
+    return st;
+}
+
+static int sl_tls_new_session_cb(SSL *ssl, SSL_SESSION *sess) {
+    SSL_CTX *ctx = SSL_get_SSL_CTX(ssl);
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (!st || !st->client_sess_cache) return 0;
+    const char *host = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (!host || !host[0]) return 0;
+
+    pthread_mutex_lock(&st->mu);
+    sl_tls_client_sess *cur = st->client_sessions;
+    for (; cur; cur = cur->next) {
+        if (strcasecmp(cur->host, host) == 0) {
+            SSL_SESSION_free(cur->sess);
+            cur->sess = sess;
+            pthread_mutex_unlock(&st->mu);
+            return 1; /* we own sess */
+        }
+    }
+    /* Evict tail if at capacity. */
+    if (st->client_sess_count >= SL_TLS_CLIENT_SESS_CAP && st->client_sessions) {
+        sl_tls_client_sess **pp = &st->client_sessions;
+        while ((*pp)->next) pp = &(*pp)->next;
+        sl_tls_client_sess *tail = *pp;
+        *pp = NULL;
+        free(tail->host);
+        SSL_SESSION_free(tail->sess);
+        free(tail);
+        st->client_sess_count--;
+    }
+    sl_tls_client_sess *ent = (sl_tls_client_sess *)malloc(sizeof(sl_tls_client_sess));
+    if (!ent) {
+        pthread_mutex_unlock(&st->mu);
+        return 0;
+    }
+    ent->host = strdup(host);
+    if (!ent->host) {
+        free(ent);
+        pthread_mutex_unlock(&st->mu);
+        return 0;
+    }
+    ent->sess = sess;
+    ent->next = st->client_sessions;
+    st->client_sessions = ent;
+    st->client_sess_count++;
+    pthread_mutex_unlock(&st->mu);
+    return 1; /* we own sess */
+}
+
+static int sl_tls_ocsp_cb(SSL *ssl, void *arg) {
+    (void)arg;
+    SSL_CTX *ctx = SSL_get_SSL_CTX(ssl);
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (!st) return SSL_TLSEXT_ERR_NOACK;
+    pthread_mutex_lock(&st->mu);
+    if (!st->ocsp_der || st->ocsp_len == 0) {
+        pthread_mutex_unlock(&st->mu);
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+    unsigned char *copy = (unsigned char *)OPENSSL_malloc(st->ocsp_len);
+    size_t len = st->ocsp_len;
+    if (copy) memcpy(copy, st->ocsp_der, len);
+    pthread_mutex_unlock(&st->mu);
+    if (!copy) return SSL_TLSEXT_ERR_NOACK;
+    if (SSL_set_tlsext_status_ocsp_resp(ssl, copy, (long)len) != 1) {
+        OPENSSL_free(copy);
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+#ifdef SSL_CTRL_SET_TLSEXT_STATUS_REQ_OCSP_RESP_EX
+    {
+        const unsigned char *p = copy;
+        OCSP_RESPONSE *resp = d2i_OCSP_RESPONSE(NULL, &p, (long)len);
+        if (resp) {
+            STACK_OF(OCSP_RESPONSE) *sk = sk_OCSP_RESPONSE_new_null();
+            if (sk && sk_OCSP_RESPONSE_push(sk, resp) > 0) {
+                SSL_set0_tlsext_status_ocsp_resp_ex(ssl, sk);
+            } else {
+                OCSP_RESPONSE_free(resp);
+                sk_OCSP_RESPONSE_free(sk);
+            }
+        }
+    }
+#endif
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static void sl_tls_err_into(char *buf, size_t n);
+
+static int sl_tls_load_pem_into_ctx(SSL_CTX *ctx, const char *chain_pem,
+                                    const char *key_pem, char *why, size_t n) {
+    if (!chain_pem || !chain_pem[0] || !key_pem || !key_pem[0]) {
+        snprintf(why, n, "empty certificate or key PEM");
+        return 0;
+    }
+    BIO *cbio = BIO_new_mem_buf(chain_pem, -1);
+    if (!cbio) { sl_tls_err_into(why, n); return 0; }
+    X509 *leaf = PEM_read_bio_X509_AUX(cbio, NULL, NULL, NULL);
+    if (!leaf) {
+        sl_tls_err_into(why, n);
+        BIO_free(cbio);
+        return 0;
+    }
+    if (SSL_CTX_use_certificate(ctx, leaf) != 1) {
+        sl_tls_err_into(why, n);
+        X509_free(leaf);
+        BIO_free(cbio);
+        return 0;
+    }
+    X509_free(leaf);
+    SSL_CTX_clear_extra_chain_certs(ctx);
+    for (;;) {
+        X509 *ca = PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+        if (!ca) {
+            unsigned long e = ERR_peek_last_error();
+            if (ERR_GET_LIB(e) == ERR_LIB_PEM &&
+                ERR_GET_REASON(e) == PEM_R_NO_START_LINE) {
+                ERR_clear_error();
+                break;
+            }
+            sl_tls_err_into(why, n);
+            BIO_free(cbio);
+            return 0;
+        }
+        if (SSL_CTX_add_extra_chain_cert(ctx, ca) != 1) {
+            sl_tls_err_into(why, n);
+            X509_free(ca);
+            BIO_free(cbio);
+            return 0;
+        }
+    }
+    BIO_free(cbio);
+
+    BIO *kbio = BIO_new_mem_buf(key_pem, -1);
+    if (!kbio) { sl_tls_err_into(why, n); return 0; }
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
+    BIO_free(kbio);
+    if (!pkey) { sl_tls_err_into(why, n); return 0; }
+    if (SSL_CTX_use_PrivateKey(ctx, pkey) != 1) {
+        sl_tls_err_into(why, n);
+        EVP_PKEY_free(pkey);
+        return 0;
+    }
+    EVP_PKEY_free(pkey);
+    if (SSL_CTX_check_private_key(ctx) != 1) {
+        snprintf(why, n, "certificate/key mismatch");
+        return 0;
+    }
+    return 1;
+}
 
 static int sl_tls_mu_ex = -1;
 static pthread_once_t sl_tls_mu_once = PTHREAD_ONCE_INIT;
@@ -106,11 +352,22 @@ static void sl_tls_err_into(char *buf, size_t n) {
  * runs in a preempt bracket: a preempt signal landing in one of those
  * lock waits on macOS loses the wakeup and hangs every worker (#557's
  * class). Each returns NULL with why filled on failure. */
+/* Helper: create SSL from ctx while holding the context's reload mutex so
+ * concurrent hot-reloads never race with SSL_new. Caller holds preempt_disable. */
+static SSL *sl_tls_ssl_new_locked(SSL_CTX *ctx) {
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
+    SSL *ssl = SSL_new(ctx);
+    if (st) pthread_mutex_unlock(&st->mu);
+    return ssl;
+}
+
 static SSL_CTX *sl_tls_server_ctx_raw(const char *cert_path, const char *key_path,
                                       char *why, size_t n) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) { sl_tls_err_into(why, n); return NULL; }
-    if (SSL_CTX_use_certificate_file(ctx, cert_path, SSL_FILETYPE_PEM) != 1 ||
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1 ||
         SSL_CTX_use_PrivateKey_file(ctx, key_path, SSL_FILETYPE_PEM) != 1) {
         sl_tls_err_into(why, n);
         SSL_CTX_free(ctx);
@@ -121,12 +378,27 @@ static SSL_CTX *sl_tls_server_ctx_raw(const char *cert_path, const char *key_pat
         SSL_CTX_free(ctx);
         return NULL;
     }
+    unsigned char sid[16];
+    if (RAND_bytes(sid, sizeof(sid)) != 1) {
+        memset(sid, 0, sizeof(sid));
+        uintptr_t pv = (uintptr_t)ctx;
+        memcpy(sid, &pv, sizeof(pv) < sizeof(sid) ? sizeof(pv) : sizeof(sid));
+    }
+    SSL_CTX_set_session_id_context(ctx, sid, (unsigned int)sizeof(sid));
+    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_SERVER);
+    SSL_CTX_sess_set_cache_size(ctx, 20480);
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) {
+        st->is_server = 1;
+        st->min_proto = TLS1_2_VERSION;
+    }
     return ctx;
 }
 
 static SSL_CTX *sl_tls_client_ctx_raw(const char *ca_path, char *why, size_t n) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) { sl_tls_err_into(why, n); return NULL; }
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     if (ca_path[0] != '\0') {
         if (SSL_CTX_load_verify_locations(ctx, ca_path, NULL) != 1) {
@@ -136,6 +408,11 @@ static SSL_CTX *sl_tls_client_ctx_raw(const char *ca_path, char *why, size_t n) 
         }
     } else {
         SSL_CTX_set_default_verify_paths(ctx);
+    }
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) {
+        st->is_server = 0;
+        st->min_proto = TLS1_2_VERSION;
     }
     return ctx;
 }
@@ -289,7 +566,9 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept(int lfd, void *ctxv) {
             return sl_net_err_rawptr("interrupted");
     }
     sl_net_set_nonblocking(cfd);
-    SSL *ssl = SSL_new((SSL_CTX *)ctxv);
+    sl_rt_preempt_disable();
+    SSL *ssl = sl_tls_ssl_new_locked((SSL_CTX *)ctxv);
+    sl_rt_preempt_enable();
     if (!ssl) {
         close(cfd);
         return sl_net_err_rawptr(sl_tls_last_error());
@@ -328,7 +607,9 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept_fd(int cfd, void *ctxv,
     if (u && sl_until_hit(u))
         return sl_net_err_rawptr("timeout");
     sl_net_set_nonblocking(cfd);
-    SSL *ssl = SSL_new((SSL_CTX *)ctxv);
+    sl_rt_preempt_disable();
+    SSL *ssl = sl_tls_ssl_new_locked((SSL_CTX *)ctxv);
+    sl_rt_preempt_enable();
     if (!ssl)
         return sl_net_err_rawptr(sl_tls_last_error());
     sl_tls_attach_mu(ssl);
@@ -388,7 +669,28 @@ SL_API const char *sl_net_tls_peer(void *sslv) {
  * connected fd, verifying chain and hostname. Never closes the fd. */
 static sl_res_rawptr_str *sl_tls_client_on_fd(int fd, const char *host,
                                               void *ctxv, sl_until u) {
-    SSL *ssl = SSL_new((SSL_CTX *)ctxv);
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    sl_rt_preempt_disable();
+    SSL *ssl = sl_tls_ssl_new_locked(ctx);
+    if (ssl) {
+        sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+        if (st) {
+            pthread_mutex_lock(&st->mu);
+            if (st->client_sess_cache && host && host[0]) {
+                for (sl_tls_client_sess *cs = st->client_sessions; cs; cs = cs->next) {
+                    if (strcasecmp(cs->host, host) == 0 && cs->sess) {
+                        SSL_set_session(ssl, cs->sess);
+                        break;
+                    }
+                }
+            }
+            if (st->client_request_ocsp) {
+                SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp);
+            }
+            pthread_mutex_unlock(&st->mu);
+        }
+    }
+    sl_rt_preempt_enable();
     if (!ssl) return sl_net_err_rawptr(sl_tls_last_error());
     sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, fd);
@@ -640,21 +942,54 @@ SL_API sl_res_bytes_str *sl_net_tls_recv_until(void *sslv, int max,
     return sl_net_tls_recv_u(sslv, max, u);
 }
 
-typedef struct sl_sni_cert {
-    char *host;
-    SSL_CTX *ctx;
-    struct sl_sni_cert *next;
-} sl_sni_cert;
+/* Forward declaration for ALPN propagation to SNI leaf contexts. */
+static int sl_alpn_select_cb(SSL *ssl, const unsigned char **out,
+                             unsigned char *outlen,
+                             const unsigned char *in, unsigned int inlen,
+                             void *arg);
 
-static int sl_sni_ex = -1;
-
-static void sl_tls_copy_verify(SSL_CTX *dst, SSL_CTX *src) {
+/* Copy verify, session, protocol version, cipher, OCSP, and ALPN settings
+ * from `src` to `dst`. Caller holds preempt_disable (and src's state lock if
+ * src is live). */
+static void sl_tls_copy_policy(SSL_CTX *dst, SSL_CTX *src, sl_tls_ctx_state *sst) {
     SSL_CTX_set_verify(dst, SSL_CTX_get_verify_mode(src),
                        SSL_CTX_get_verify_callback(src));
     X509_STORE *store = SSL_CTX_get_cert_store(src);
     if (store)
         SSL_CTX_set1_verify_cert_store(dst, store);
     SSL_CTX_set_session_cache_mode(dst, SSL_CTX_get_session_cache_mode(src));
+    if (SSL_CTX_get_options(src) & SSL_OP_NO_TICKET)
+        SSL_CTX_set_options(dst, SSL_OP_NO_TICKET);
+    else
+        SSL_CTX_clear_options(dst, SSL_OP_NO_TICKET);
+    if (SSL_CTX_get_options(src) & SSL_OP_CIPHER_SERVER_PREFERENCE)
+        SSL_CTX_set_options(dst, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    if (!sst) return;
+    if (sst->mtls)
+        SSL_CTX_set_num_tickets(dst, 0);
+    if (sst->min_proto > 0)
+        SSL_CTX_set_min_proto_version(dst, sst->min_proto);
+    if (sst->max_proto > 0)
+        SSL_CTX_set_max_proto_version(dst, sst->max_proto);
+    if (sst->tls12_ciphers)
+        SSL_CTX_set_cipher_list(dst, sst->tls12_ciphers);
+    if (sst->tls13_ciphers)
+        SSL_CTX_set_ciphersuites(dst, sst->tls13_ciphers);
+    if (sst->alpn && sst->alpn->wire)
+        SSL_CTX_set_alpn_select_cb(dst, sl_alpn_select_cb, sst->alpn);
+    if (sst->ocsp_der && sst->ocsp_len > 0) {
+        sl_tls_ctx_state *dst_st = sl_tls_ctx_get_state(dst);
+        if (dst_st) {
+            unsigned char *cp = (unsigned char *)malloc(sst->ocsp_len);
+            if (cp) {
+                memcpy(cp, sst->ocsp_der, sst->ocsp_len);
+                free(dst_st->ocsp_der);
+                dst_st->ocsp_der = cp;
+                dst_st->ocsp_len = sst->ocsp_len;
+                SSL_CTX_set_tlsext_status_cb(dst, sl_tls_ocsp_cb);
+            }
+        }
+    }
 }
 
 SL_API sl_res_bool_str *sl_net_tls_ctx_require_client(void *ctxv,
@@ -665,17 +1000,24 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_require_client(void *ctxv,
     char why[256];
     int ok = 1;
     sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
                        NULL);
+    /* Disable both session cache and stateless tickets on mTLS contexts so
+     * client certificate verification is never bypassed via resumption. */
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+    SSL_CTX_set_num_tickets(ctx, 0);
+    if (st) st->mtls = 1;
     if (SSL_CTX_load_verify_locations(ctx, ca_path, NULL) != 1) {
         sl_tls_err_into(why, sizeof(why));
         ok = 0;
-    } else if (sl_sni_ex >= 0) {
-        sl_sni_cert *list = (sl_sni_cert *)SSL_CTX_get_ex_data(ctx, sl_sni_ex);
-        for (; list; list = list->next)
-            sl_tls_copy_verify(list->ctx, ctx);
+    } else if (st) {
+        for (sl_sni_cert *list = st->sni; list; list = list->next)
+            sl_tls_copy_policy(list->ctx, ctx, st);
     }
+    if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
     if (!ok) return sl_net_err_bool(sl_strdup(why));
     return sl_net_ok_bool(true);
@@ -689,13 +1031,78 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_use_cert(void *ctxv, const char *cert,
     char why[256];
     int ok = 1;
     sl_rt_preempt_disable();
-    if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) != 1 ||
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert) != 1 ||
         SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1) {
         sl_tls_err_into(why, sizeof(why));
         ok = 0;
     } else if (SSL_CTX_check_private_key(ctx) != 1) {
         snprintf(why, sizeof(why), "certificate/key mismatch");
         ok = 0;
+    }
+    if (st) pthread_mutex_unlock(&st->mu);
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+/* Zero-downtime reload from PEM files: validates on a staging context first
+ * so a bad/mismatched renewal leaves the live context untouched. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_reload_cert(void *ctxv,
+                                                   const char *cert,
+                                                   const char *key) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil tls context");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    SSL_CTX *stage = sl_tls_server_ctx_raw(cert, key, why, sizeof(why));
+    if (!stage) {
+        ok = 0;
+    } else {
+        SSL_CTX_free(stage);
+        sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+        if (st) pthread_mutex_lock(&st->mu);
+        if (SSL_CTX_use_certificate_chain_file(ctx, cert) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ctx) != 1) {
+            sl_tls_err_into(why, sizeof(why));
+            ok = 0;
+        }
+        if (st) pthread_mutex_unlock(&st->mu);
+    }
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+/* Zero-downtime reload of default certificate chain + private key from
+ * in-memory PEM strings (e.g. ACME renewals). Validates on a staging context
+ * before mutating the live context. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_use_cert_pem(void *ctxv,
+                                                    const char *chain_pem,
+                                                    const char *key_pem) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil tls context");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    SSL_CTX *stage = SSL_CTX_new(TLS_server_method());
+    if (!stage) {
+        sl_tls_err_into(why, sizeof(why));
+        ok = 0;
+    } else {
+        ok = sl_tls_load_pem_into_ctx(stage, chain_pem, key_pem, why, sizeof(why));
+        SSL_CTX_free(stage);
+        if (ok) {
+            sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+            if (st) pthread_mutex_lock(&st->mu);
+            ok = sl_tls_load_pem_into_ctx(ctx, chain_pem, key_pem, why, sizeof(why));
+            if (st) pthread_mutex_unlock(&st->mu);
+        }
     }
     sl_rt_preempt_enable();
     if (!ok) return sl_net_err_bool(sl_strdup(why));
@@ -706,17 +1113,67 @@ static int sl_tls_sni_cb(SSL *ssl, int *ad, void *arg) {
     (void)ad;
     (void)arg;
     const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
-    SSL_CTX *base = SSL_get_SSL_CTX(ssl);
-    sl_sni_cert *list = (sl_sni_cert *)SSL_CTX_get_ex_data(base, sl_sni_ex);
     if (!name)
         return SSL_TLSEXT_ERR_OK;
-    for (; list; list = list->next) {
+    SSL_CTX *base = SSL_get_SSL_CTX(ssl);
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(base);
+    if (!st)
+        return SSL_TLSEXT_ERR_OK;
+    pthread_mutex_lock(&st->mu);
+    for (sl_sni_cert *list = st->sni; list; list = list->next) {
         if (strcasecmp(list->host, name) == 0) {
             SSL_set_SSL_CTX(ssl, list->ctx);
+            pthread_mutex_unlock(&st->mu);
             return SSL_TLSEXT_ERR_OK;
         }
     }
+    pthread_mutex_unlock(&st->mu);
     return SSL_TLSEXT_ERR_OK;
+}
+
+/* Install or atomically replace an SNI leaf context on `base`. Caller holds
+ * preempt_disable and owns `leaf` (consumed on success, freed on error). */
+static int sl_tls_install_sni_leaf(SSL_CTX *base, const char *host,
+                                   SSL_CTX *leaf, char *why, size_t n) {
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(base);
+    if (!st) {
+        SSL_CTX_free(leaf);
+        snprintf(why, n, "out of memory");
+        return 0;
+    }
+    pthread_mutex_lock(&st->mu);
+    sl_tls_copy_policy(leaf, base, st);
+    for (sl_sni_cert *cur = st->sni; cur; cur = cur->next) {
+        if (strcasecmp(cur->host, host) == 0) {
+            SSL_CTX *old = cur->ctx;
+            cur->ctx = leaf;
+            pthread_mutex_unlock(&st->mu);
+            /* OpenSSL refcounting keeps `old` alive for active SSLs. */
+            SSL_CTX_free(old);
+            return 1;
+        }
+    }
+    sl_sni_cert *ent = (sl_sni_cert *)malloc(sizeof(sl_sni_cert));
+    if (!ent) {
+        pthread_mutex_unlock(&st->mu);
+        SSL_CTX_free(leaf);
+        snprintf(why, n, "out of memory");
+        return 0;
+    }
+    ent->host = strdup(host);
+    if (!ent->host) {
+        pthread_mutex_unlock(&st->mu);
+        free(ent);
+        SSL_CTX_free(leaf);
+        snprintf(why, n, "out of memory");
+        return 0;
+    }
+    ent->ctx = leaf;
+    ent->next = st->sni;
+    st->sni = ent;
+    SSL_CTX_set_tlsext_servername_callback(base, sl_tls_sni_cb);
+    pthread_mutex_unlock(&st->mu);
+    return 1;
 }
 
 SL_API sl_res_bool_str *sl_net_tls_ctx_add_sni(void *ctxv, const char *host,
@@ -725,28 +1182,47 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_add_sni(void *ctxv, const char *host,
     sl_rt_need_fat_stack();
     SSL_CTX *base = (SSL_CTX *)ctxv;
     if (!base) return sl_net_err_bool("nil tls context");
-    if (!host[0]) return sl_net_err_bool("empty SNI hostname");
-    sl_res_rawptr_str *made = sl_net_tls_server_ctx(cert, key);
-    if (!made->ok) return sl_net_err_bool(made->e);
-    SSL_CTX *leaf = (SSL_CTX *)made->v;
-    if (sl_sni_ex < 0)
-        sl_sni_ex = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
-    sl_sni_cert *ent = (sl_sni_cert *)malloc(sizeof(sl_sni_cert));
-    if (!ent) {
-        SSL_CTX_free(leaf);
-        return sl_net_err_bool("out of memory");
+    if (!host || !host[0]) return sl_net_err_bool("empty SNI hostname");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    SSL_CTX *leaf = sl_tls_server_ctx_raw(cert, key, why, sizeof(why));
+    if (!leaf) {
+        ok = 0;
+    } else {
+        ok = sl_tls_install_sni_leaf(base, host, leaf, why, sizeof(why));
     }
-    ent->host = strdup(host);
-    if (!ent->host) {
-        SSL_CTX_free(leaf);
-        free(ent);
-        return sl_net_err_bool("out of memory");
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+/* Zero-downtime SNI add/replace from in-memory PEM strings. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_set_sni_pem(void *ctxv, const char *host,
+                                                   const char *chain_pem,
+                                                   const char *key_pem) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *base = (SSL_CTX *)ctxv;
+    if (!base) return sl_net_err_bool("nil tls context");
+    if (!host || !host[0]) return sl_net_err_bool("empty SNI hostname");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    SSL_CTX *leaf = SSL_CTX_new(TLS_server_method());
+    if (!leaf) {
+        sl_tls_err_into(why, sizeof(why));
+        ok = 0;
+    } else {
+        SSL_CTX_set_min_proto_version(leaf, TLS1_2_VERSION);
+        ok = sl_tls_load_pem_into_ctx(leaf, chain_pem, key_pem, why, sizeof(why));
+        if (!ok) {
+            SSL_CTX_free(leaf);
+        } else {
+            ok = sl_tls_install_sni_leaf(base, host, leaf, why, sizeof(why));
+        }
     }
-    sl_tls_copy_verify(leaf, base);
-    ent->ctx = leaf;
-    ent->next = (sl_sni_cert *)SSL_CTX_get_ex_data(base, sl_sni_ex);
-    SSL_CTX_set_ex_data(base, sl_sni_ex, ent);
-    SSL_CTX_set_tlsext_servername_callback(base, sl_tls_sni_cb);
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
     return sl_net_ok_bool(true);
 }
 
@@ -832,26 +1308,50 @@ static int sl_alpn_select_cb(SSL *ssl, const unsigned char **out,
 /* Offer a protocol list on a CLIENT context, or advertise one on a
  * SERVER context. The list is owned by the context for its lifetime. */
 SL_API sl_res_bool_str *sl_net_tls_ctx_alpn(void *ctxv, const char *protos) {
+    sl_rt_need_fat_stack();
     SSL_CTX *ctx = (SSL_CTX *)ctxv;
     if (!ctx) return sl_net_err_bool("nil TLS context");
     if (!protos || !protos[0]) return sl_net_err_bool("empty protocol list");
+    sl_rt_preempt_disable();
     unsigned int wlen = 0;
     unsigned char *wire = sl_alpn_wire(protos, &wlen);
-    if (!wire)
+    if (!wire) {
+        sl_rt_preempt_enable();
         return sl_net_err_bool("bad ALPN list (items must be 1..255 bytes)");
+    }
 
     /* Client side: this is the offer sent in the ClientHello. Harmless on
      * a server context, where the select callback below does the work. */
     if (SSL_CTX_set_alpn_protos(ctx, wire, wlen) != 0) {
         free(wire);
+        sl_rt_preempt_enable();
         return sl_net_err_bool("SSL_CTX_set_alpn_protos failed");
     }
 
     sl_alpn_list *l = (sl_alpn_list *)malloc(sizeof(sl_alpn_list));
-    if (!l) { free(wire); return sl_net_err_bool("out of memory"); }
+    if (!l) {
+        free(wire);
+        sl_rt_preempt_enable();
+        return sl_net_err_bool("out of memory");
+    }
     l->wire = wire;
     l->len = wlen;
-    SSL_CTX_set_alpn_select_cb(ctx, sl_alpn_select_cb, l);
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) {
+        pthread_mutex_lock(&st->mu);
+        if (st->alpn) {
+            free(st->alpn->wire);
+            free(st->alpn);
+        }
+        st->alpn = l;
+        SSL_CTX_set_alpn_select_cb(ctx, sl_alpn_select_cb, l);
+        for (sl_sni_cert *sc = st->sni; sc; sc = sc->next)
+            SSL_CTX_set_alpn_select_cb(sc->ctx, sl_alpn_select_cb, l);
+        pthread_mutex_unlock(&st->mu);
+    } else {
+        SSL_CTX_set_alpn_select_cb(ctx, sl_alpn_select_cb, l);
+    }
+    sl_rt_preempt_enable();
     return sl_net_ok_bool(true);
 }
 
@@ -1157,7 +1657,7 @@ SL_API sl_res_int_fault sl_link_tls_accept(sl_link *l, void *ctxv,
     sl_link_tls_peer_certs_fn = sl_link_tls_peer_certs;
     sl_rt_preempt_disable();
     ERR_clear_error();
-    SSL *ssl = SSL_new((SSL_CTX *)ctxv);
+    SSL *ssl = sl_tls_ssl_new_locked((SSL_CTX *)ctxv);
     const char *why = ssl ? NULL : sl_link_tls_reason();
     sl_rt_preempt_enable();
     if (!ssl)
@@ -1218,4 +1718,348 @@ SL_API sl_res_int_fault sl_link_tls_accept(sl_link *l, void *ctxv,
     t->down = 0;
     l->tls = t;
     return sl_link_ok_int(0);
+}
+
+/* ---- Production TLS hardening APIs ---------------------------------- */
+
+static int sl_tls_parse_version(const char *ver, int allow_empty) {
+    if (!ver || !ver[0]) return allow_empty ? 0 : -1;
+    if (strcmp(ver, "1.2") == 0 || strcasecmp(ver, "TLS1.2") == 0 ||
+        strcasecmp(ver, "TLSv1.2") == 0)
+        return TLS1_2_VERSION;
+    if (strcmp(ver, "1.3") == 0 || strcasecmp(ver, "TLS1.3") == 0 ||
+        strcasecmp(ver, "TLSv1.3") == 0)
+        return TLS1_3_VERSION;
+    return -1;
+}
+
+/* Enable or disable TLS session resumption (server cache/tickets or client
+ * per-host session cache). Refuses enabling on mTLS server contexts so peer
+ * certificate verification is never weakened. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_session_cache(void *ctxv, int enabled) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (!st) {
+        snprintf(why, sizeof(why), "out of memory");
+        ok = 0;
+    } else {
+        pthread_mutex_lock(&st->mu);
+        if (st->is_server) {
+            if (enabled) {
+                if (st->mtls || (SSL_CTX_get_verify_mode(ctx) & SSL_VERIFY_PEER)) {
+                    snprintf(why, sizeof(why),
+                             "cannot enable session resumption on mTLS context");
+                    ok = 0;
+                } else {
+                    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_SERVER);
+                    SSL_CTX_clear_options(ctx, SSL_OP_NO_TICKET);
+                    SSL_CTX_set_num_tickets(ctx, 2);
+                    for (sl_sni_cert *sc = st->sni; sc; sc = sc->next) {
+                        SSL_CTX_set_session_cache_mode(sc->ctx, SSL_SESS_CACHE_SERVER);
+                        SSL_CTX_clear_options(sc->ctx, SSL_OP_NO_TICKET);
+                        SSL_CTX_set_num_tickets(sc->ctx, 2);
+                    }
+                }
+            } else {
+                SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+                SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+                SSL_CTX_set_num_tickets(ctx, 0);
+                for (sl_sni_cert *sc = st->sni; sc; sc = sc->next) {
+                    SSL_CTX_set_session_cache_mode(sc->ctx, SSL_SESS_CACHE_OFF);
+                    SSL_CTX_set_options(sc->ctx, SSL_OP_NO_TICKET);
+                    SSL_CTX_set_num_tickets(sc->ctx, 0);
+                }
+            }
+        } else {
+            if (enabled) {
+                st->client_sess_cache = 1;
+                SSL_CTX_set_session_cache_mode(
+                    ctx, SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_NO_INTERNAL_STORE);
+                SSL_CTX_sess_set_new_cb(ctx, sl_tls_new_session_cb);
+            } else {
+                st->client_sess_cache = 0;
+                SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+                SSL_CTX_sess_set_new_cb(ctx, NULL);
+                sl_tls_client_sess *cs = st->client_sessions;
+                st->client_sessions = NULL;
+                st->client_sess_count = 0;
+                while (cs) {
+                    sl_tls_client_sess *nxt = cs->next;
+                    free(cs->host);
+                    SSL_SESSION_free(cs->sess);
+                    free(cs);
+                    cs = nxt;
+                }
+            }
+        }
+        pthread_mutex_unlock(&st->mu);
+    }
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+SL_API bool sl_net_tls_reused(void *sslv) {
+    SSL *ssl = (SSL *)sslv;
+    if (!ssl) return false;
+    sl_rt_preempt_disable();
+    long r = SSL_session_reused(ssl);
+    sl_rt_preempt_enable();
+    return r != 0;
+}
+
+SL_API const char *sl_net_tls_version(void *sslv) {
+    SSL *ssl = (SSL *)sslv;
+    if (!ssl) return sl_strdup("");
+    sl_rt_preempt_disable();
+    const char *v = SSL_get_version(ssl);
+    sl_rt_preempt_enable();
+    return sl_strdup(v ? v : "");
+}
+
+SL_API const char *sl_net_tls_cipher(void *sslv) {
+    SSL *ssl = (SSL *)sslv;
+    if (!ssl) return sl_strdup("");
+    sl_rt_preempt_disable();
+    const char *c = SSL_get_cipher_name(ssl);
+    sl_rt_preempt_enable();
+    return sl_strdup(c ? c : "");
+}
+
+SL_API sl_res_bool_str *sl_net_tls_ctx_min_version(void *ctxv,
+                                                   const char *ver) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    int v = sl_tls_parse_version(ver, 0);
+    if (v < 0)
+        return sl_net_err_bool("unsupported min TLS version (use \"1.2\" or \"1.3\")");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
+    if (st && st->max_proto > 0 && v > st->max_proto) {
+        snprintf(why, sizeof(why), "min TLS version exceeds max TLS version");
+        ok = 0;
+    } else if (SSL_CTX_set_min_proto_version(ctx, v) != 1) {
+        sl_tls_err_into(why, sizeof(why));
+        ok = 0;
+    } else if (st) {
+        st->min_proto = v;
+        for (sl_sni_cert *sc = st->sni; sc; sc = sc->next)
+            SSL_CTX_set_min_proto_version(sc->ctx, v);
+    }
+    if (st) pthread_mutex_unlock(&st->mu);
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+SL_API sl_res_bool_str *sl_net_tls_ctx_max_version(void *ctxv,
+                                                   const char *ver) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    int v = sl_tls_parse_version(ver, 1);
+    if (v < 0)
+        return sl_net_err_bool("unsupported max TLS version (use \"1.2\", \"1.3\", or \"\")");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
+    if (v > 0 && st && st->min_proto > 0 && v < st->min_proto) {
+        snprintf(why, sizeof(why), "max TLS version is below min TLS version");
+        ok = 0;
+    } else if (SSL_CTX_set_max_proto_version(ctx, v) != 1) {
+        sl_tls_err_into(why, sizeof(why));
+        ok = 0;
+    } else if (st) {
+        st->max_proto = v;
+        for (sl_sni_cert *sc = st->sni; sc; sc = sc->next)
+            SSL_CTX_set_max_proto_version(sc->ctx, v);
+    }
+    if (st) pthread_mutex_unlock(&st->mu);
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+SL_API sl_res_bool_str *sl_net_tls_ctx_ciphers(void *ctxv,
+                                               const char *tls12_list,
+                                               const char *tls13_suites) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    if ((!tls12_list || !tls12_list[0]) && (!tls13_suites || !tls13_suites[0]))
+        return sl_net_err_bool("empty cipher specification");
+    char why[256];
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (st) pthread_mutex_lock(&st->mu);
+    if (tls12_list && tls12_list[0]) {
+        if (SSL_CTX_set_cipher_list(ctx, tls12_list) != 1) {
+            sl_tls_err_into(why, sizeof(why));
+            ok = 0;
+        }
+    }
+    if (ok && tls13_suites && tls13_suites[0]) {
+        if (SSL_CTX_set_ciphersuites(ctx, tls13_suites) != 1) {
+            sl_tls_err_into(why, sizeof(why));
+            ok = 0;
+        }
+    }
+    if (ok) {
+        SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+        if (st) {
+            if (tls12_list && tls12_list[0]) {
+                free(st->tls12_ciphers);
+                st->tls12_ciphers = strdup(tls12_list);
+            }
+            if (tls13_suites && tls13_suites[0]) {
+                free(st->tls13_ciphers);
+                st->tls13_ciphers = strdup(tls13_suites);
+            }
+            for (sl_sni_cert *sc = st->sni; sc; sc = sc->next) {
+                if (tls12_list && tls12_list[0])
+                    SSL_CTX_set_cipher_list(sc->ctx, tls12_list);
+                if (tls13_suites && tls13_suites[0])
+                    SSL_CTX_set_ciphersuites(sc->ctx, tls13_suites);
+                SSL_CTX_set_options(sc->ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+            }
+        }
+    }
+    if (st) pthread_mutex_unlock(&st->mu);
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    return sl_net_ok_bool(true);
+}
+
+/* Server-side OCSP stapling (RFC 6066): set or clear the DER OCSP response
+ * stapled during handshakes when clients send status_request. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_set_ocsp_staple(void *ctxv,
+                                                       sl_bytes *der) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    size_t dlen = (der && der->len > 0) ? (size_t)der->len : 0;
+    if (dlen > 1048576)
+        return sl_net_err_bool("OCSP staple exceeds 1 MiB limit");
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (!st) {
+        ok = 0;
+    } else {
+        unsigned char *copy = NULL;
+        if (dlen > 0) {
+            copy = (unsigned char *)malloc(dlen);
+            if (!copy) ok = 0;
+            else memcpy(copy, der->ptr, dlen);
+        }
+        if (ok) {
+            pthread_mutex_lock(&st->mu);
+            free(st->ocsp_der);
+            st->ocsp_der = copy;
+            st->ocsp_len = dlen;
+            if (dlen > 0)
+                SSL_CTX_set_tlsext_status_cb(ctx, sl_tls_ocsp_cb);
+            else
+                SSL_CTX_set_tlsext_status_cb(ctx, NULL);
+            for (sl_sni_cert *sc = st->sni; sc; sc = sc->next) {
+                sl_tls_ctx_state *lst = sl_tls_ctx_get_state(sc->ctx);
+                if (lst) {
+                    unsigned char *lcopy = NULL;
+                    if (dlen > 0) {
+                        lcopy = (unsigned char *)malloc(dlen);
+                        if (lcopy) memcpy(lcopy, der->ptr, dlen);
+                    }
+                    pthread_mutex_lock(&lst->mu);
+                    free(lst->ocsp_der);
+                    lst->ocsp_der = lcopy;
+                    lst->ocsp_len = lcopy ? dlen : 0;
+                    if (lcopy)
+                        SSL_CTX_set_tlsext_status_cb(sc->ctx, sl_tls_ocsp_cb);
+                    else
+                        SSL_CTX_set_tlsext_status_cb(sc->ctx, NULL);
+                    pthread_mutex_unlock(&lst->mu);
+                }
+            }
+            pthread_mutex_unlock(&st->mu);
+        }
+    }
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool("out of memory");
+    return sl_net_ok_bool(true);
+}
+
+/* Client-side OCSP stapling request toggle. */
+SL_API sl_res_bool_str *sl_net_tls_ctx_request_ocsp(void *ctxv, int enabled) {
+    sl_rt_need_fat_stack();
+    SSL_CTX *ctx = (SSL_CTX *)ctxv;
+    if (!ctx) return sl_net_err_bool("nil TLS context");
+    int ok = 1;
+    sl_rt_preempt_disable();
+    sl_tls_ctx_state *st = sl_tls_ctx_get_state(ctx);
+    if (!st) {
+        ok = 0;
+    } else {
+        pthread_mutex_lock(&st->mu);
+        st->client_request_ocsp = enabled ? 1 : 0;
+        pthread_mutex_unlock(&st->mu);
+    }
+    sl_rt_preempt_enable();
+    if (!ok) return sl_net_err_bool("out of memory");
+    return sl_net_ok_bool(true);
+}
+
+/* Stapled DER OCSP response received on a client TLS connection, or empty. */
+SL_API sl_bytes *sl_net_tls_ocsp_response(void *sslv) {
+    SSL *ssl = (SSL *)sslv;
+    if (!ssl) return sl_bytes_new(NULL, 0);
+    sl_rt_need_fat_stack();
+    unsigned char *copy = NULL;
+    long len = 0;
+    sl_rt_preempt_disable();
+    const unsigned char *p = NULL;
+    len = SSL_get_tlsext_status_ocsp_resp(ssl, &p);
+    if (p && len > 0) {
+        copy = (unsigned char *)malloc((size_t)len);
+        if (copy) memcpy(copy, p, (size_t)len);
+    }
+#ifdef SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP_EX
+    if (!copy) {
+        STACK_OF(OCSP_RESPONSE) *sk = NULL;
+        if (SSL_get0_tlsext_status_ocsp_resp_ex(ssl, &sk) > 0 && sk &&
+            sk_OCSP_RESPONSE_num(sk) > 0) {
+            OCSP_RESPONSE *resp = sk_OCSP_RESPONSE_value(sk, 0);
+            if (resp) {
+                int dlen = i2d_OCSP_RESPONSE(resp, NULL);
+                if (dlen > 0) {
+                    copy = (unsigned char *)malloc((size_t)dlen);
+                    if (copy) {
+                        unsigned char *out = copy;
+                        if (i2d_OCSP_RESPONSE(resp, &out) == dlen) {
+                            len = dlen;
+                        } else {
+                            free(copy);
+                            copy = NULL;
+                            len = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+    sl_rt_preempt_enable();
+    if (!copy || len <= 0) return sl_bytes_new(NULL, 0);
+    return sl_tls_peer_bytes(copy, (size_t)len);
 }

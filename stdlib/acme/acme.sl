@@ -22,6 +22,7 @@ import "builder";
 import "crypto";
 import "encoding";
 import "httpc";
+import "net";
 import "strings";
 import "time";
 import "x509";
@@ -168,6 +169,52 @@ pub fn renew_due(chain_pem: str, days: int) -> bool {
     if len(certs) == 0 { return true; }
     let now = (time.wall() as int) / 1000000000;
     return certs[0].not_after - now < days * 86400;
+}
+
+// Install or hot-reload `cert` into a live server TLS context for every SNI
+// hostname in `names`, with zero downtime and no disk writes.
+pub fn apply(ctx: rawptr, names: [str], cert: Certificate) -> result[bool, str] {
+    if len(names) == 0 { return err("acme: no names"); }
+    for name in names {
+        let r = net.tls_ctx_set_sni_pem(ctx, name, cert.chain_pem, cert.key_pem);
+        guard let _ok = r else let e = err_of(r) {
+            return err("acme: apply " + name + ": " + e);
+        }
+    }
+    return ok(true);
+}
+
+// Hot-reload the default (non-SNI) certificate chain and private key on a
+// live server TLS context.
+pub fn apply_default(ctx: rawptr, cert: Certificate) -> result[bool, str] {
+    let r = net.tls_ctx_use_cert_pem(ctx, cert.chain_pem, cert.key_pem);
+    guard let _ok = r else let e = err_of(r) {
+        return err("acme: apply_default: " + e);
+    }
+    return ok(true);
+}
+
+// If `current_chain_pem` is due for renewal within `renew_before_days`,
+// obtain a new certificate and hot-reload it into `ctx` for `names`.
+// Returns ok(none) when renewal is not yet due.
+pub fn renew_and_apply(
+    a: Account,
+    store: Challenges,
+    ctx: rawptr,
+    names: [str],
+    current_chain_pem: str,
+    renew_before_days: int,
+    deadline: until,
+) -> result[opt[Certificate], str] {
+    if !renew_due(current_chain_pem, renew_before_days) {
+        let no_cert: opt[Certificate] = none;
+        return ok(no_cert);
+    }
+    let cr = obtain(a, store, names, deadline);
+    guard let cert = cr else let e = err_of(cr) { return err(e); }
+    let ar = apply(ctx, names, cert);
+    guard let _ok = ar else let e = err_of(ar) { return err(e); }
+    return ok(some(cert));
 }
 
 // ---- internals -------------------------------------------------------------
