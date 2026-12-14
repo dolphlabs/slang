@@ -5660,7 +5660,7 @@ SL_API sl_res__i32__str *sl_net_unix_pair(void) {
     void *roots[1] = {NULL};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    sl_arr *arr = sl_arr_new(sizeof(int32_t), 0);
+    sl_arr *arr = sl_arr_new(sizeof(int32_t), SL_ELEM_NOPTR);
     roots[0] = arr;
     int32_t a = (int32_t)fds[0];
     int32_t b = (int32_t)fds[1];

@@ -130,7 +130,16 @@ fn serve_compressed(lfd: i32, body: bytes) {
                     body: br_bytes,
                 };
             } else {
-                resp = http.compress_response(req, base_resp);
+                let enc = http.negotiate_encoding(http.header_or(req, "accept-encoding", ""));
+                let encoded = b"";
+                if enc == "zstd" {
+                    if let b = compress.zstd(base_resp.body) { encoded = b; }
+                } else if enc == "br" {
+                    if let b = compress.brotli(base_resp.body) { encoded = b; }
+                } else if enc == "gzip" {
+                    if let b = compress.gzip(base_resp.body) { encoded = b; }
+                }
+                resp = http.with_encoded_body(base_resp, enc, encoded);
             }
             let _ = net.send(fd, http.serialize(resp));
         }

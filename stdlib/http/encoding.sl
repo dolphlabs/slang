@@ -1,7 +1,7 @@
-// HTTP Content-Encoding negotiation (RFC 9110) and response compression
-// supporting zstd, br (brotli), and gzip.
+// HTTP Content-Encoding negotiation (RFC 9110) and encoded response helper.
+// Deliberately imports no compression library so `import "http"` stays
+// dependency-free (including for static cross-compilation).
 
-import "compress";
 import "strings";
 
 // Parse an optional ";q=..." weight from an Accept-Encoding item, returning
@@ -89,35 +89,15 @@ fn has_extra_header(extra: [str], lname: str) -> bool {
     return false;
 }
 
-// Compress `resp.body` according to `req`'s Accept-Encoding header using zstd,
-// br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and
-// responses that already set Content-Encoding. Adds Content-Encoding and Vary.
-pub fn compress_response(req: Request, resp: Response) -> Response {
-    if resp.status == 204 || resp.status == 304 || len(resp.body) < 256 {
+// Attach an already-compressed body to `resp`, setting Content-Encoding and
+// Vary: Accept-Encoding. Returns `resp` unchanged when `encoded` is not smaller
+// than `resp.body`, `enc` is empty, status is 204/304, or Content-Encoding is
+// already present.
+pub fn with_encoded_body(resp: Response, enc: str, encoded: bytes) -> Response {
+    if len(enc) == 0 || resp.status == 204 || resp.status == 304 {
         return resp;
     }
-    if has_extra_header(resp.extra, "content-encoding") {
-        return resp;
-    }
-    let ae = header_or(req, "accept-encoding", "");
-    let enc = negotiate_encoding(ae);
-    if len(enc) == 0 {
-        return resp;
-    }
-    let encoded = b"";
-    if enc == "zstd" {
-        guard let b = compress.zstd(resp.body) else { return resp; }
-        encoded = b;
-    } else if enc == "br" {
-        guard let b = compress.brotli(resp.body) else { return resp; }
-        encoded = b;
-    } else if enc == "gzip" {
-        guard let b = compress.gzip(resp.body) else { return resp; }
-        encoded = b;
-    } else {
-        return resp;
-    }
-    if len(encoded) >= len(resp.body) {
+    if len(encoded) >= len(resp.body) || has_extra_header(resp.extra, "content-encoding") {
         return resp;
     }
     let extra: [str] = [];
