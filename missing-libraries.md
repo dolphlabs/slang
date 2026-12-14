@@ -101,15 +101,11 @@ standalone repo under `slangpackages/`.
 ## 6. Data and integrations
 
 - [x] **SMTP client and MIME** (stdlib): STARTTLS, AUTH, multipart mail. PR #609 (open).
-- [ ] **ClickHouse client** (package).
-  Status: needs a new slangpackages repository; not created without approval.
-- [ ] **OpenSearch / Elasticsearch client** (package).
-  Status: needs a new slangpackages repository; not created without approval.
-- [ ] **Cassandra / Scylla client** (package).
-  Status: needs a new slangpackages repository; not created without approval.
+- [x] **ClickHouse client** (package `dolphlabs/clickhouse`, `v0.1.1`).
+- [x] **OpenSearch / Elasticsearch client** (package `dolphlabs/opensearch`, `v0.1.0`).
+- [x] **Cassandra / Scylla client** (package `dolphlabs/cassandra`, `v0.1.0`).
 - [x] **memcached client** (stdlib or package). PR #619 (open).
-- [ ] **etcd and Consul** (package): key/value, watches, service discovery.
-  Status: needs a new slangpackages repository; not created without approval.
+- [x] **etcd and Consul** (package `dolphlabs/discovery`, `v0.1.0`): key/value, watches, service discovery.
 
 ## 7. Distributed systems
 

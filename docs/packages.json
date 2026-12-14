@@ -1872,6 +1872,66 @@
       "pkg_line": "pkg argon git https://github.com/dolphlabs/argon.git tag v0.1.0 dir src/argon"
     },
     {
+      "name": "cassandra",
+      "kind": "package",
+      "category": "Databases",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/cassandra",
+      "dir": "src/cassandra",
+      "summary": "CQL Native Protocol v4 client for Apache Cassandra and ScyllaDB over TCP/TLS with SASL auth, prepared statements, paging, and batches.",
+      "keywords": [
+        "cassandra",
+        "scylla",
+        "scylladb",
+        "cql",
+        "database",
+        "nosql",
+        "wide-column"
+      ],
+      "pkg_line": "pkg cassandra git https://github.com/dolphlabs/cassandra.git tag v0.1.0 dir src/cassandra"
+    },
+    {
+      "name": "clickhouse",
+      "kind": "package",
+      "category": "Databases",
+      "version": "0.1.1",
+      "tag": "v0.1.1",
+      "repo": "https://github.com/dolphlabs/clickhouse",
+      "dir": "src/clickhouse",
+      "summary": "ClickHouse HTTP client with typed JSONEachRow queries, server-side parameters, bulk/batch inserts, gzip compression, and multi-node failover.",
+      "keywords": [
+        "clickhouse",
+        "analytics",
+        "olap",
+        "sql",
+        "database",
+        "columnar"
+      ],
+      "pkg_line": "pkg clickhouse git https://github.com/dolphlabs/clickhouse.git tag v0.1.1 dir src/clickhouse"
+    },
+    {
+      "name": "discovery",
+      "kind": "package",
+      "category": "Distributed Systems",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/discovery",
+      "dir": "src/discovery",
+      "summary": "etcd v3 and Consul v1 client package for key/value stores, CAS, leases/sessions, watches, distributed locks, and service discovery.",
+      "keywords": [
+        "etcd",
+        "consul",
+        "kv",
+        "watch",
+        "discovery",
+        "locks",
+        "coordination",
+        "service-discovery"
+      ],
+      "pkg_line": "pkg discovery git https://github.com/dolphlabs/discovery.git tag v0.1.0 dir src/discovery"
+    },
+    {
       "name": "gcs",
       "kind": "package",
       "category": "Cloud & Storage",
@@ -1986,6 +2046,26 @@
         "atlas"
       ],
       "pkg_line": "pkg mongo git https://github.com/dolphlabs/mongo.git tag v0.1.0 dir src/mongo"
+    },
+    {
+      "name": "opensearch",
+      "kind": "package",
+      "category": "Databases",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/opensearch",
+      "dir": "src/opensearch",
+      "summary": "OpenSearch and Elasticsearch REST client with index/document CRUD, typed search and scroll, NDJSON bulk batches, and Basic/API Key/Bearer/SigV4 auth.",
+      "keywords": [
+        "opensearch",
+        "elasticsearch",
+        "search",
+        "fulltext",
+        "bulk",
+        "sigv4",
+        "database"
+      ],
+      "pkg_line": "pkg opensearch git https://github.com/dolphlabs/opensearch.git tag v0.1.0 dir src/opensearch"
     },
     {
       "name": "sns",
