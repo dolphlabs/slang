@@ -14032,6 +14032,123 @@
           "sig": "net.udp_leave(int, str, str) -> result[bool,str]"
         },
         {
+          "name": "shutdown",
+          "params": [
+            "int",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": false,
+          "sig": "net.shutdown(int, str) -> result[bool,str]"
+        },
+        {
+          "name": "shutdown_read",
+          "params": [
+            "int"
+          ],
+          "ret": "result[bool,str]",
+          "tls": false,
+          "sig": "net.shutdown_read(int) -> result[bool,str]"
+        },
+        {
+          "name": "shutdown_write",
+          "params": [
+            "int"
+          ],
+          "ret": "result[bool,str]",
+          "tls": false,
+          "sig": "net.shutdown_write(int) -> result[bool,str]"
+        },
+        {
+          "name": "local_addr",
+          "params": [
+            "int"
+          ],
+          "ret": "result[str,str]",
+          "tls": false,
+          "sig": "net.local_addr(int) -> result[str,str]"
+        },
+        {
+          "name": "peer_addr",
+          "params": [
+            "int"
+          ],
+          "ret": "result[str,str]",
+          "tls": false,
+          "sig": "net.peer_addr(int) -> result[str,str]"
+        },
+        {
+          "name": "send_batch_until",
+          "params": [
+            "int",
+            "[bytes]",
+            "bytes",
+            "until"
+          ],
+          "ret": "result[i32,str]",
+          "tls": false,
+          "sig": "net.send_batch_until(int, [bytes], bytes, until) -> result[i32,str]"
+        },
+        {
+          "name": "recv_batch_until",
+          "params": [
+            "int",
+            "int",
+            "int",
+            "until"
+          ],
+          "ret": "result[[bytes],str]",
+          "tls": false,
+          "sig": "net.recv_batch_until(int, int, int, until) -> result[[bytes],str]"
+        },
+        {
+          "name": "unix_dgram_bind",
+          "params": [
+            "str"
+          ],
+          "ret": "result[i32,str]",
+          "tls": false,
+          "sig": "net.unix_dgram_bind(str) -> result[i32,str]"
+        },
+        {
+          "name": "unix_dgram_dial",
+          "params": [
+            "str"
+          ],
+          "ret": "result[i32,str]",
+          "tls": false,
+          "sig": "net.unix_dgram_dial(str) -> result[i32,str]"
+        },
+        {
+          "name": "unix_pair",
+          "params": [],
+          "ret": "result[[i32],str]",
+          "tls": false,
+          "sig": "net.unix_pair() -> result[[i32],str]"
+        },
+        {
+          "name": "send_fd_until",
+          "params": [
+            "int",
+            "bytes",
+            "int",
+            "until"
+          ],
+          "ret": "result[i32,str]",
+          "tls": false,
+          "sig": "net.send_fd_until(int, bytes, int, until) -> result[i32,str]"
+        },
+        {
+          "name": "recv_fd_until",
+          "params": [
+            "int",
+            "until"
+          ],
+          "ret": "result[i32,str]",
+          "tls": false,
+          "sig": "net.recv_fd_until(int, until) -> result[i32,str]"
+        },
+        {
           "name": "tls_server_ctx",
           "params": [
             "str",
