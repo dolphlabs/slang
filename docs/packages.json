@@ -6,7 +6,7 @@
       "name": "acme",
       "kind": "source",
       "url": "packages/acme",
-      "items": 12,
+      "items": 15,
       "symbols": [
         "LETSENCRYPT",
         "LETSENCRYPT_STAGING",
@@ -19,6 +19,9 @@
         "account",
         "obtain",
         "renew_due",
+        "apply",
+        "apply_default",
+        "renew_and_apply",
         "JValue"
       ]
     },
@@ -1030,7 +1033,7 @@
       "name": "net",
       "kind": "native",
       "url": "packages/net",
-      "items": 56,
+      "items": 69,
       "symbols": [
         "listen",
         "port",
