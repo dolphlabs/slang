@@ -5249,7 +5249,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [multipart](packages/multipart.md) -- source package, 19 public items
 - [mysql](packages/mysql.md) -- source package, 49 public items
 - [nats](packages/nats.md) -- source package, 31 public items
-- [net](packages/net.md) -- compiler-provided, 69 public items
+- [net](packages/net.md) -- compiler-provided, 87 public items
 - [oidc](packages/oidc.md) -- source package, 15 public items
 - [os](packages/os.md) -- compiler-provided, 18 public items
 - [otp](packages/otp.md) -- source package, 10 public items

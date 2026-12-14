@@ -532,6 +532,42 @@ the session, one OpenSSL call at a time. A link splits once.
 
 ### `net.tls_ocsp_response(rawptr) -> bytes`
 
+### `net.quic_client_ctx(str) -> result[rawptr,str]`
+
+### `net.quic_server_ctx(str, str) -> result[rawptr,str]`
+
+### `net.quic_dial(str, int, rawptr, until) -> result[rawptr,str]`
+
+### `net.quic_listen(str, int, rawptr) -> result[rawptr,str]`
+
+### `net.quic_listener_port(rawptr) -> int`
+
+### `net.quic_accept(rawptr, until) -> result[rawptr,str]`
+
+### `net.quic_listener_close(rawptr)`
+
+### `net.quic_alpn(rawptr) -> str`
+
+### `net.quic_close(rawptr, int, str)`
+
+### `net.quic_open_stream(rawptr, int) -> result[rawptr,str]`
+
+### `net.quic_accept_stream(rawptr, until) -> result[rawptr,str]`
+
+### `net.quic_stream_id(rawptr) -> int`
+
+### `net.quic_stream_is_uni(rawptr) -> bool`
+
+### `net.quic_stream_read(rawptr, int, until) -> result[bytes,str]`
+
+### `net.quic_stream_write(rawptr, bytes, until) -> result[i32,str]`
+
+### `net.quic_stream_conclude(rawptr) -> result[bool,str]`
+
+### `net.quic_stream_reset(rawptr, int)`
+
+### `net.quic_stream_close(rawptr)`
+
 ---
 
 slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://dolphlabs.com

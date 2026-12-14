@@ -13884,6 +13884,184 @@
           "ret": "bytes",
           "tls": true,
           "sig": "net.tls_ocsp_response(rawptr) -> bytes"
+        },
+        {
+          "name": "quic_client_ctx",
+          "params": [
+            "str"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_client_ctx(str) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_server_ctx",
+          "params": [
+            "str",
+            "str"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_server_ctx(str, str) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_dial",
+          "params": [
+            "str",
+            "int",
+            "rawptr",
+            "until"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_dial(str, int, rawptr, until) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_listen",
+          "params": [
+            "str",
+            "int",
+            "rawptr"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_listen(str, int, rawptr) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_listener_port",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "int",
+          "tls": true,
+          "sig": "net.quic_listener_port(rawptr) -> int"
+        },
+        {
+          "name": "quic_accept",
+          "params": [
+            "rawptr",
+            "until"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_accept(rawptr, until) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_listener_close",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": true,
+          "sig": "net.quic_listener_close(rawptr)"
+        },
+        {
+          "name": "quic_alpn",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "str",
+          "tls": true,
+          "sig": "net.quic_alpn(rawptr) -> str"
+        },
+        {
+          "name": "quic_close",
+          "params": [
+            "rawptr",
+            "int",
+            "str"
+          ],
+          "ret": null,
+          "tls": true,
+          "sig": "net.quic_close(rawptr, int, str)"
+        },
+        {
+          "name": "quic_open_stream",
+          "params": [
+            "rawptr",
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_open_stream(rawptr, int) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_accept_stream",
+          "params": [
+            "rawptr",
+            "until"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": true,
+          "sig": "net.quic_accept_stream(rawptr, until) -> result[rawptr,str]"
+        },
+        {
+          "name": "quic_stream_id",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "int",
+          "tls": true,
+          "sig": "net.quic_stream_id(rawptr) -> int"
+        },
+        {
+          "name": "quic_stream_is_uni",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "bool",
+          "tls": true,
+          "sig": "net.quic_stream_is_uni(rawptr) -> bool"
+        },
+        {
+          "name": "quic_stream_read",
+          "params": [
+            "rawptr",
+            "int",
+            "until"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": true,
+          "sig": "net.quic_stream_read(rawptr, int, until) -> result[bytes,str]"
+        },
+        {
+          "name": "quic_stream_write",
+          "params": [
+            "rawptr",
+            "bytes",
+            "until"
+          ],
+          "ret": "result[i32,str]",
+          "tls": true,
+          "sig": "net.quic_stream_write(rawptr, bytes, until) -> result[i32,str]"
+        },
+        {
+          "name": "quic_stream_conclude",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.quic_stream_conclude(rawptr) -> result[bool,str]"
+        },
+        {
+          "name": "quic_stream_reset",
+          "params": [
+            "rawptr",
+            "int"
+          ],
+          "ret": null,
+          "tls": true,
+          "sig": "net.quic_stream_reset(rawptr, int)"
+        },
+        {
+          "name": "quic_stream_close",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": true,
+          "sig": "net.quic_stream_close(rawptr)"
         }
       ]
     },
