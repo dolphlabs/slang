@@ -1043,7 +1043,7 @@
       "name": "net",
       "kind": "native",
       "url": "packages/net",
-      "items": 69,
+      "items": 87,
       "symbols": [
         "listen",
         "port",
