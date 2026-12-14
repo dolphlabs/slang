@@ -76,9 +76,9 @@ standalone repo under `slangpackages/`.
   outside gRPC. PR #605 (open).
 - [x] **HTTP extras** (stdlib, `http`): Server-Sent Events, streaming
   multipart/form-data uploads, and range requests. PR #610 (open).
-- [ ] **gRPC streaming** (package `slangpackages/grpc`): server, client and
-  bidirectional streams; the package is unary only.
-  Status: in progress on feat/grpc-streaming in the grpc repo; left alone here.
+- [x] **gRPC streaming** (package `dolphlabs/grpc` `v0.3.0`, PR #4): server,
+  client, and bidirectional streams over HTTP/2 with `grpc-timeout` deadlines,
+  `RST_STREAM` cancellation, and Go TLS+HTTP/2 interop tests.
 - [ ] **HTTP/3 and QUIC** (stdlib): after UDP.
   Status: not started; after UDP.
 
