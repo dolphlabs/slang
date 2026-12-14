@@ -115,6 +115,21 @@ const NatSig NET_SIGS[] = {
     /* The peer's certificate chain, leaf first, as concatenated DER
        (x509.parse_der reads it): the client's identity under mTLS */
     {"net", "tls_peer_certs", 1, {NA_RAWPTR}, "bytes", 1},
+    /* Production TLS hardening: session resumption, protocol/cipher policy,
+       zero-downtime cert hot-reload (files and PEM), and OCSP stapling. */
+    {"net", "tls_ctx_session_cache", 2, {NA_RAWPTR, NA_INT}, "result[bool,str]", 1},
+    {"net", "tls_reused", 1, {NA_RAWPTR}, "bool", 1},
+    {"net", "tls_version", 1, {NA_RAWPTR}, "str", 1},
+    {"net", "tls_cipher", 1, {NA_RAWPTR}, "str", 1},
+    {"net", "tls_ctx_min_version", 2, {NA_RAWPTR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_max_version", 2, {NA_RAWPTR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_ciphers", 3, {NA_RAWPTR, NA_STR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_use_cert_pem", 3, {NA_RAWPTR, NA_STR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_reload_cert", 3, {NA_RAWPTR, NA_STR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_set_sni_pem", 4, {NA_RAWPTR, NA_STR, NA_STR, NA_STR}, "result[bool,str]", 1},
+    {"net", "tls_ctx_set_ocsp_staple", 2, {NA_RAWPTR, NA_BYTES}, "result[bool,str]", 1},
+    {"net", "tls_ctx_request_ocsp", 2, {NA_RAWPTR, NA_INT}, "result[bool,str]", 1},
+    {"net", "tls_ocsp_response", 1, {NA_RAWPTR}, "bytes", 1},
 };
 
 const int NET_SIGS_LEN = sizeof(NET_SIGS) / sizeof(NET_SIGS[0]);

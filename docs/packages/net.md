@@ -506,6 +506,32 @@ the session, one OpenSSL call at a time. A link splits once.
 
 ### `net.tls_peer_certs(rawptr) -> bytes`
 
+### `net.tls_ctx_session_cache(rawptr, int) -> result[bool,str]`
+
+### `net.tls_reused(rawptr) -> bool`
+
+### `net.tls_version(rawptr) -> str`
+
+### `net.tls_cipher(rawptr) -> str`
+
+### `net.tls_ctx_min_version(rawptr, str) -> result[bool,str]`
+
+### `net.tls_ctx_max_version(rawptr, str) -> result[bool,str]`
+
+### `net.tls_ctx_ciphers(rawptr, str, str) -> result[bool,str]`
+
+### `net.tls_ctx_use_cert_pem(rawptr, str, str) -> result[bool,str]`
+
+### `net.tls_ctx_reload_cert(rawptr, str, str) -> result[bool,str]`
+
+### `net.tls_ctx_set_sni_pem(rawptr, str, str, str) -> result[bool,str]`
+
+### `net.tls_ctx_set_ocsp_staple(rawptr, bytes) -> result[bool,str]`
+
+### `net.tls_ctx_request_ocsp(rawptr, int) -> result[bool,str]`
+
+### `net.tls_ocsp_response(rawptr) -> bytes`
+
 ---
 
 slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://dolphlabs.com

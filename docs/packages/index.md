@@ -5207,7 +5207,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 
 ## Built-in packages
 
-- [acme](packages/acme.md) -- source package, 12 public items
+- [acme](packages/acme.md) -- source package, 15 public items
 - [balance](packages/balance.md) -- source package, 17 public items
 - [builder](packages/builder.md) -- source package, 20 public items
 - [byteutil](packages/byteutil.md) -- source package, 6 public items
@@ -5249,7 +5249,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [multipart](packages/multipart.md) -- source package, 19 public items
 - [mysql](packages/mysql.md) -- source package, 49 public items
 - [nats](packages/nats.md) -- source package, 31 public items
-- [net](packages/net.md) -- compiler-provided, 56 public items
+- [net](packages/net.md) -- compiler-provided, 69 public items
 - [oidc](packages/oidc.md) -- source package, 15 public items
 - [os](packages/os.md) -- compiler-provided, 18 public items
 - [otp](packages/otp.md) -- source package, 10 public items

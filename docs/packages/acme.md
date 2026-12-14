@@ -63,6 +63,18 @@ Orders a certificate for names (DNS names), answers their http-01 challenges thr
 
 Whether a certificate expires within days.
 
+### `fn apply(ctx: rawptr, names: [str], cert: Certificate) -> result[bool, str]`
+
+Install or hot-reload `cert` into a live server TLS context for every SNI hostname in `names`, with zero downtime and no disk writes.
+
+### `fn apply_default(ctx: rawptr, cert: Certificate) -> result[bool, str]`
+
+Hot-reload the default (non-SNI) certificate chain and private key on a live server TLS context.
+
+### `fn renew_and_apply(a: Account, store: Challenges, ctx: rawptr, names: [str], current_chain_pem: str, renew_before_days: int, deadline: until) -> result[opt[Certificate], str]`
+
+If `current_chain_pem` is due for renewal within `renew_before_days`, obtain a new certificate and hot-reload it into `ctx` for `names`. Returns ok(none) when renewal is not yet due.
+
 ### `gc struct JValue`
 
 ---

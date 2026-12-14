@@ -17,7 +17,7 @@
           "sig": "let LETSENCRYPT = \"https://acme-v02.api.letsencrypt.org/directory\";",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 29
+          "line": 30
         },
         {
           "name": "LETSENCRYPT_STAGING",
@@ -25,7 +25,7 @@
           "sig": "let LETSENCRYPT_STAGING = \"https://acme-staging-v02.api.letsencrypt.org/directory\";",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 30
+          "line": 31
         },
         {
           "name": "Account",
@@ -33,7 +33,7 @@
           "sig": "gc struct Account",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 32
+          "line": 33
         },
         {
           "name": "Dir",
@@ -41,7 +41,7 @@
           "sig": "struct Dir",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 42
+          "line": 43
         },
         {
           "name": "Certificate",
@@ -49,7 +49,7 @@
           "sig": "struct Certificate",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 48
+          "line": 49
         },
         {
           "name": "Challenges",
@@ -57,7 +57,7 @@
           "sig": "gc struct Challenges",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 54
+          "line": 55
         },
         {
           "name": "challenges",
@@ -65,7 +65,7 @@
           "sig": "fn challenges() -> Challenges",
           "doc": "",
           "file": "stdlib/acme/acme.sl",
-          "line": 59
+          "line": 60
         },
         {
           "name": "http01",
@@ -73,7 +73,7 @@
           "sig": "fn http01(c: Challenges, path: str) -> opt[str]",
           "doc": "The body to answer a GET for path with, if it is a pending http-01 challenge (\"/.well-known/acme-challenge/<token>\").",
           "file": "stdlib/acme/acme.sl",
-          "line": 66
+          "line": 67
         },
         {
           "name": "account",
@@ -81,7 +81,7 @@
           "sig": "fn account(directory_url: str, key: bytes, contact: [str], deadline: until) -> result[Account, str]",
           "doc": "Registers (or finds) the account for key at the CA, agreeing to its terms of service.",
           "file": "stdlib/acme/acme.sl",
-          "line": 81
+          "line": 82
         },
         {
           "name": "obtain",
@@ -89,7 +89,7 @@
           "sig": "fn obtain(a: Account, store: Challenges, names: [str], deadline: until) -> result[Certificate, str]",
           "doc": "Orders a certificate for names (DNS names), answers their http-01 challenges through store, and returns the issued chain with its new key.",
           "file": "stdlib/acme/acme.sl",
-          "line": 109
+          "line": 110
         },
         {
           "name": "renew_due",
@@ -97,7 +97,31 @@
           "sig": "fn renew_due(chain_pem: str, days: int) -> bool",
           "doc": "Whether a certificate expires within days.",
           "file": "stdlib/acme/acme.sl",
-          "line": 165
+          "line": 166
+        },
+        {
+          "name": "apply",
+          "decl": "fn",
+          "sig": "fn apply(ctx: rawptr, names: [str], cert: Certificate) -> result[bool, str]",
+          "doc": "Install or hot-reload `cert` into a live server TLS context for every SNI hostname in `names`, with zero downtime and no disk writes.",
+          "file": "stdlib/acme/acme.sl",
+          "line": 176
+        },
+        {
+          "name": "apply_default",
+          "decl": "fn",
+          "sig": "fn apply_default(ctx: rawptr, cert: Certificate) -> result[bool, str]",
+          "doc": "Hot-reload the default (non-SNI) certificate chain and private key on a live server TLS context.",
+          "file": "stdlib/acme/acme.sl",
+          "line": 189
+        },
+        {
+          "name": "renew_and_apply",
+          "decl": "fn",
+          "sig": "fn renew_and_apply(a: Account, store: Challenges, ctx: rawptr, names: [str], current_chain_pem: str, renew_before_days: int, deadline: until) -> result[opt[Certificate], str]",
+          "doc": "If `current_chain_pem` is due for renewal within `renew_before_days`, obtain a new certificate and hot-reload it into `ctx` for `names`. Returns ok(none) when renewal is not yet due.",
+          "file": "stdlib/acme/acme.sl",
+          "line": 200
         },
         {
           "name": "JValue",
@@ -13431,6 +13455,137 @@
           "ret": "bytes",
           "tls": true,
           "sig": "net.tls_peer_certs(rawptr) -> bytes"
+        },
+        {
+          "name": "tls_ctx_session_cache",
+          "params": [
+            "rawptr",
+            "int"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_session_cache(rawptr, int) -> result[bool,str]"
+        },
+        {
+          "name": "tls_reused",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "bool",
+          "tls": true,
+          "sig": "net.tls_reused(rawptr) -> bool"
+        },
+        {
+          "name": "tls_version",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "str",
+          "tls": true,
+          "sig": "net.tls_version(rawptr) -> str"
+        },
+        {
+          "name": "tls_cipher",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "str",
+          "tls": true,
+          "sig": "net.tls_cipher(rawptr) -> str"
+        },
+        {
+          "name": "tls_ctx_min_version",
+          "params": [
+            "rawptr",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_min_version(rawptr, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_max_version",
+          "params": [
+            "rawptr",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_max_version(rawptr, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_ciphers",
+          "params": [
+            "rawptr",
+            "str",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_ciphers(rawptr, str, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_use_cert_pem",
+          "params": [
+            "rawptr",
+            "str",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_use_cert_pem(rawptr, str, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_reload_cert",
+          "params": [
+            "rawptr",
+            "str",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_reload_cert(rawptr, str, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_set_sni_pem",
+          "params": [
+            "rawptr",
+            "str",
+            "str",
+            "str"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_set_sni_pem(rawptr, str, str, str) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_set_ocsp_staple",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_set_ocsp_staple(rawptr, bytes) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ctx_request_ocsp",
+          "params": [
+            "rawptr",
+            "int"
+          ],
+          "ret": "result[bool,str]",
+          "tls": true,
+          "sig": "net.tls_ctx_request_ocsp(rawptr, int) -> result[bool,str]"
+        },
+        {
+          "name": "tls_ocsp_response",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "bytes",
+          "tls": true,
+          "sig": "net.tls_ocsp_response(rawptr) -> bytes"
         }
       ]
     },
