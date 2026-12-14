@@ -237,6 +237,14 @@ const char *native_check(CG *cg, const char *pkg, const char *fname,
         cg->want_shutdown = 1;
     if (!strcmp(pkg, "os") && (!strcmp(fname, "watch") || !strcmp(fname, "watch_next") || !strcmp(fname, "watch_close")))
         cg->want_fswatch = 1;
+    if (!strcmp(pkg, "compress")) {
+        if (!strncmp(fname, "zstd", 4) || !strcmp(fname, "unzstd"))
+            cg->want_compress_ext |= 2;
+        else if (!strncmp(fname, "brotli", 6) || !strcmp(fname, "unbrotli"))
+            cg->want_compress_ext |= 4;
+        else if (!strncmp(fname, "lz4", 3) || !strcmp(fname, "unlz4"))
+            cg->want_compress_ext |= 8;
+    }
 
     const char *argt[8] = {0};
     for (int i = 0; i < n; i++) {

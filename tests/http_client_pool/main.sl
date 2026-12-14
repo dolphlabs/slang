@@ -337,7 +337,7 @@ println("chunked responses leave the connection clean for the next request");
 // ---- I: decompression -------------------------------------------------
 
 let ci = httpc.new_client();
-expect(get_body(ci, base + "/ae", "I ae"), "gzip, deflate", "I: advertised encodings");
+expect(get_body(ci, base + "/ae", "I ae"), "zstd, br, gzip, deflate", "I: advertised encodings");
 
 let gzr = httpc.client_get(ci, base + "/gz", dl());
 guard let gzresp = gzr else let e = err_of(gzr) { die("I gz: " + e); }

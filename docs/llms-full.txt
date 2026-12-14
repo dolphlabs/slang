@@ -8587,7 +8587,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [byteutil](packages/byteutil.md) -- source package, 6 public items
 - [cache](packages/cache.md) -- source package, 14 public items
 - [cbor](packages/cbor.md) -- source package, 68 public items
-- [compress](packages/compress.md) -- compiler-provided, 10 public items
+- [compress](packages/compress.md) -- compiler-provided, 40 public items
 - [context](packages/context.md) -- source package, 14 public items
 - [crdt](packages/crdt.md) -- source package, 26 public items
 - [crypto](packages/crypto.md) -- compiler-provided, 54 public items
@@ -8598,7 +8598,7 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [envelope](packages/envelope.md) -- source package, 9 public items
 - [flags](packages/flags.md) -- source package, 23 public items
 - [fs](packages/fs.md) -- compiler-provided, 9 public items
-- [http](packages/http.md) -- source package, 67 public items
+- [http](packages/http.md) -- source package, 69 public items
 - [http2](packages/http2.md) -- source package, 164 public items
 - [httpc](packages/httpc.md) -- source package, 66 public items
 - [idempotency](packages/idempotency.md) -- source package, 8 public items
@@ -9892,6 +9892,66 @@ attacker-controlled input.
 ### `compress.inflate(bytes, int) -> result[bytes,str]`
 
 ### `compress.inflate_raw(bytes, int) -> result[bytes,str]`
+
+### `compress.zstd(bytes) -> result[bytes,str]`
+
+### `compress.zstd_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unzstd(bytes, int) -> result[bytes,str]`
+
+### `compress.zstd_writer(int) -> result[rawptr,str]`
+
+### `compress.zstd_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.zstd_flush(rawptr) -> result[bytes,str]`
+
+### `compress.zstd_finish(rawptr) -> result[bytes,str]`
+
+### `compress.zstd_reader(int) -> result[rawptr,str]`
+
+### `compress.zstd_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.zstd_reader_close(rawptr)`
+
+### `compress.brotli(bytes) -> result[bytes,str]`
+
+### `compress.brotli_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unbrotli(bytes, int) -> result[bytes,str]`
+
+### `compress.brotli_writer(int) -> result[rawptr,str]`
+
+### `compress.brotli_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.brotli_flush(rawptr) -> result[bytes,str]`
+
+### `compress.brotli_finish(rawptr) -> result[bytes,str]`
+
+### `compress.brotli_reader(int) -> result[rawptr,str]`
+
+### `compress.brotli_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.brotli_reader_close(rawptr)`
+
+### `compress.lz4(bytes) -> result[bytes,str]`
+
+### `compress.lz4_level(bytes, int) -> result[bytes,str]`
+
+### `compress.unlz4(bytes, int) -> result[bytes,str]`
+
+### `compress.lz4_writer(int) -> result[rawptr,str]`
+
+### `compress.lz4_write(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.lz4_flush(rawptr) -> result[bytes,str]`
+
+### `compress.lz4_finish(rawptr) -> result[bytes,str]`
+
+### `compress.lz4_reader(int) -> result[rawptr,str]`
+
+### `compress.lz4_read(rawptr, bytes) -> result[bytes,str]`
+
+### `compress.lz4_reader_close(rawptr)`
 
 ---
 
@@ -11557,6 +11617,14 @@ disposition (immediate termination) instead of graceful handling, same as
 any signal-handling program.
 
 ## API
+
+### `fn negotiate_encoding(accept_encoding: str) -> str`
+
+Pick the best supported encoding ("zstd", "br", or "gzip") for a client's Accept-Encoding header per RFC 9110 q-values. Among equally weighted encodings, prefers zstd > br > gzip. Returns "" when none is acceptable.
+
+### `fn compress_response(req: Request, resp: Response) -> Response`
+
+Compress `resp.body` according to `req`'s Accept-Encoding header using zstd, br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and responses that already set Content-Encoding. Adds Content-Encoding and Vary.
 
 ### `gc struct Request`
 

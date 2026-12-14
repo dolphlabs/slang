@@ -69,6 +69,42 @@ const NatSig COMPRESS_SIGS[] = {
     {"compress", "gunzip", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
     {"compress", "inflate", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
     {"compress", "inflate_raw", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+
+    /* Zstandard (RFC 8878): one-shot and streaming encode/decode. */
+    {"compress", "zstd", 1, {NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "zstd_level", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "unzstd", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "zstd_writer", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "zstd_write", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "zstd_flush", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "zstd_finish", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "zstd_reader", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "zstd_read", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "zstd_reader_close", 1, {NA_RAWPTR}, NULL, 0},
+
+    /* Brotli (RFC 7932): one-shot and streaming encode/decode. */
+    {"compress", "brotli", 1, {NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "brotli_level", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "unbrotli", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "brotli_writer", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "brotli_write", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "brotli_flush", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "brotli_finish", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "brotli_reader", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "brotli_read", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "brotli_reader_close", 1, {NA_RAWPTR}, NULL, 0},
+
+    /* LZ4 Frame format (standard wire format for Kafka, files, HTTP). */
+    {"compress", "lz4", 1, {NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "lz4_level", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "unlz4", 2, {NA_BYTES, NA_I64}, "result[bytes,str]", 0},
+    {"compress", "lz4_writer", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "lz4_write", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "lz4_flush", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "lz4_finish", 1, {NA_RAWPTR}, "result[bytes,str]", 0},
+    {"compress", "lz4_reader", 1, {NA_I64}, "result[rawptr,str]", 0},
+    {"compress", "lz4_read", 2, {NA_RAWPTR, NA_BYTES}, "result[bytes,str]", 0},
+    {"compress", "lz4_reader_close", 1, {NA_RAWPTR}, NULL, 0},
 };
 
 const int COMPRESS_SIGS_LEN =

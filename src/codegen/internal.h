@@ -620,6 +620,7 @@ struct CG {
     int want_inspect; /* set once inspect() is type-checked */
     int want_link; /* set once link_* / link methods are type-checked */
     int want_fswatch; /* set once os.watch is type-checked */
+    int want_compress_ext; /* bitmask: 2=zstd, 4=brotli, 8=lz4 */
     int stack_box;
     MirTable mirs;
     DeferInfo **fn_defers;

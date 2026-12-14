@@ -1261,6 +1261,288 @@
           "ret": "result[bytes,str]",
           "tls": false,
           "sig": "compress.inflate_raw(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd",
+          "params": [
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd(bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_level",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd_level(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "unzstd",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.unzstd(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_writer",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.zstd_writer(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "zstd_write",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd_write(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_flush",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd_flush(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_finish",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd_finish(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_reader",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.zstd_reader(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "zstd_read",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.zstd_read(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "zstd_reader_close",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": false,
+          "sig": "compress.zstd_reader_close(rawptr)"
+        },
+        {
+          "name": "brotli",
+          "params": [
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli(bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_level",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli_level(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "unbrotli",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.unbrotli(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_writer",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.brotli_writer(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "brotli_write",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli_write(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_flush",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli_flush(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_finish",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli_finish(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_reader",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.brotli_reader(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "brotli_read",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.brotli_read(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "brotli_reader_close",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": false,
+          "sig": "compress.brotli_reader_close(rawptr)"
+        },
+        {
+          "name": "lz4",
+          "params": [
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4(bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_level",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4_level(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "unlz4",
+          "params": [
+            "bytes",
+            "int"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.unlz4(bytes, int) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_writer",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.lz4_writer(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "lz4_write",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4_write(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_flush",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4_flush(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_finish",
+          "params": [
+            "rawptr"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4_finish(rawptr) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_reader",
+          "params": [
+            "int"
+          ],
+          "ret": "result[rawptr,str]",
+          "tls": false,
+          "sig": "compress.lz4_reader(int) -> result[rawptr,str]"
+        },
+        {
+          "name": "lz4_read",
+          "params": [
+            "rawptr",
+            "bytes"
+          ],
+          "ret": "result[bytes,str]",
+          "tls": false,
+          "sig": "compress.lz4_read(rawptr, bytes) -> result[bytes,str]"
+        },
+        {
+          "name": "lz4_reader_close",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": false,
+          "sig": "compress.lz4_reader_close(rawptr)"
         }
       ]
     },
@@ -3591,6 +3873,22 @@
       "kind": "source",
       "items": [
         {
+          "name": "negotiate_encoding",
+          "decl": "fn",
+          "sig": "fn negotiate_encoding(accept_encoding: str) -> str",
+          "doc": "Pick the best supported encoding (\"zstd\", \"br\", or \"gzip\") for a client's Accept-Encoding header per RFC 9110 q-values. Among equally weighted encodings, prefers zstd > br > gzip. Returns \"\" when none is acceptable.",
+          "file": "stdlib/http/encoding.sl",
+          "line": 45
+        },
+        {
+          "name": "compress_response",
+          "decl": "fn",
+          "sig": "fn compress_response(req: Request, resp: Response) -> Response",
+          "doc": "Compress `resp.body` according to `req`'s Accept-Encoding header using zstd, br, or gzip. Skips empty/small bodies (< 256 bytes), 204/304 responses, and responses that already set Content-Encoding. Adds Content-Encoding and Vary.",
+          "file": "stdlib/http/encoding.sl",
+          "line": 95
+        },
+        {
           "name": "Request",
           "decl": "struct",
           "sig": "gc struct Request",
@@ -5496,7 +5794,7 @@
           "sig": "gc struct Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1263
+          "line": 1275
         },
         {
           "name": "new_client",
@@ -5504,7 +5802,7 @@
           "sig": "fn new_client() -> Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1289
+          "line": 1301
         },
         {
           "name": "enable_http2",
@@ -5512,7 +5810,7 @@
           "sig": "fn enable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1301
+          "line": 1313
         },
         {
           "name": "disable_http2",
@@ -5520,7 +5818,7 @@
           "sig": "fn disable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1307
+          "line": 1319
         },
         {
           "name": "set_proxy",
@@ -5528,7 +5826,7 @@
           "sig": "fn set_proxy(c: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1313
+          "line": 1325
         },
         {
           "name": "set_no_proxy",
@@ -5536,7 +5834,7 @@
           "sig": "fn set_no_proxy(c: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1326
+          "line": 1338
         },
         {
           "name": "disable_proxy",
@@ -5544,7 +5842,7 @@
           "sig": "fn disable_proxy(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1332
+          "line": 1344
         },
         {
           "name": "h2_count",
@@ -5552,7 +5850,7 @@
           "sig": "fn h2_count(c: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1339
+          "line": 1351
         },
         {
           "name": "StreamResponse",
@@ -5560,7 +5858,7 @@
           "sig": "gc struct StreamResponse",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1608
+          "line": 1620
         },
         {
           "name": "stream_header",
@@ -5568,7 +5866,7 @@
           "sig": "fn stream_header(sr: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1653
+          "line": 1665
         },
         {
           "name": "stream_close",
@@ -5576,7 +5874,7 @@
           "sig": "fn stream_close(sr: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1661
+          "line": 1673
         },
         {
           "name": "stream_read",
@@ -5584,7 +5882,7 @@
           "sig": "fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1680
+          "line": 1692
         },
         {
           "name": "stream_read_all",
@@ -5592,7 +5890,7 @@
           "sig": "fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1860
+          "line": 1872
         },
         {
           "name": "Cookie",
@@ -5600,7 +5898,7 @@
           "sig": "gc struct Cookie",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2263
+          "line": 2275
         },
         {
           "name": "enable_cookies",
@@ -5608,7 +5906,7 @@
           "sig": "fn enable_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2282
+          "line": 2294
         },
         {
           "name": "clear_cookies",
@@ -5616,7 +5914,7 @@
           "sig": "fn clear_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2288
+          "line": 2300
         },
         {
           "name": "parse_cookie_date",
@@ -5624,7 +5922,7 @@
           "sig": "fn parse_cookie_date(s: str) -> int",
           "doc": "Unix nanoseconds, or -1 when the string is not a cookie date.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2494
+          "line": 2506
         },
         {
           "name": "set_cookie",
@@ -5632,7 +5930,7 @@
           "sig": "fn set_cookie(c: Client, url: str, line: str)",
           "doc": "Record a Set-Cookie line as if `url` had sent it, under exactly the rules a real response gets -- the same function does both. For a program restoring a session it saved, or seeding a jar for a test. Has no effect unless enable_cookies was called, the same as a response would not.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2782
+          "line": 2794
         },
         {
           "name": "cookies",
@@ -5640,7 +5938,7 @@
           "sig": "fn cookies(c: Client, url: str) -> [Cookie]",
           "doc": "What the jar would send to `url` right now. For inspection and tests; a request does this itself.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2857
+          "line": 2869
         },
         {
           "name": "new_request",
@@ -5648,7 +5946,7 @@
           "sig": "fn new_request(method: str, url: str) -> Request",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2882
+          "line": 2894
         },
         {
           "name": "set_body_stream",
@@ -5656,7 +5954,7 @@
           "sig": "fn set_body_stream(req: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2889
+          "line": 2901
         },
         {
           "name": "client_send",
@@ -5664,7 +5962,7 @@
           "sig": "fn client_send(c: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3087
+          "line": 3099
         },
         {
           "name": "client_get",
@@ -5672,7 +5970,7 @@
           "sig": "fn client_get(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3092
+          "line": 3104
         },
         {
           "name": "client_head",
@@ -5680,7 +5978,7 @@
           "sig": "fn client_head(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3097
+          "line": 3109
         },
         {
           "name": "client_open",
@@ -5688,7 +5986,7 @@
           "sig": "fn client_open(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3102
+          "line": 3114
         },
         {
           "name": "client_post",
@@ -5696,7 +5994,7 @@
           "sig": "fn client_post(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3107
+          "line": 3119
         },
         {
           "name": "idle_count",
@@ -5704,7 +6002,7 @@
           "sig": "fn idle_count(c: Client) -> int",
           "doc": "How many connections are idle in the pool right now. With dials and reuses, the third number that makes the pool's behaviour checkable rather than asserted -- and the only one that shows a reuse DECISION before the server's own close can mask it.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3119
+          "line": 3131
         },
         {
           "name": "close_idle",
@@ -5712,7 +6010,7 @@
           "sig": "fn close_idle(c: Client)",
           "doc": "Close every idle connection now. A long-lived service does not need this -- idle_timeout reaps them -- but a program about to exit, or a test counting connections, does.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3129
+          "line": 3141
         },
         {
           "name": "open",
@@ -5720,7 +6018,7 @@
           "sig": "fn open(req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3157
+          "line": 3169
         },
         {
           "name": "send",
@@ -5728,7 +6026,7 @@
           "sig": "fn send(req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3161
+          "line": 3173
         },
         {
           "name": "get",
@@ -5736,7 +6034,7 @@
           "sig": "fn get(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3165
+          "line": 3177
         },
         {
           "name": "head",
@@ -5744,7 +6042,7 @@
           "sig": "fn head(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3169
+          "line": 3181
         },
         {
           "name": "post",
@@ -5752,7 +6050,7 @@
           "sig": "fn post(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3173
+          "line": 3185
         },
         {
           "name": "Request.set_body_stream",
@@ -5760,7 +6058,7 @@
           "sig": "fn set_body_stream(self: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3190
+          "line": 3202
         },
         {
           "name": "Client.send",
@@ -5768,7 +6066,7 @@
           "sig": "fn send(self: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3196
+          "line": 3208
         },
         {
           "name": "Client.open",
@@ -5776,7 +6074,7 @@
           "sig": "fn open(self: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3201
+          "line": 3213
         },
         {
           "name": "Client.get",
@@ -5784,7 +6082,7 @@
           "sig": "fn get(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3206
+          "line": 3218
         },
         {
           "name": "Client.head",
@@ -5792,7 +6090,7 @@
           "sig": "fn head(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3211
+          "line": 3223
         },
         {
           "name": "Client.post",
@@ -5800,7 +6098,7 @@
           "sig": "fn post(self: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3216
+          "line": 3228
         },
         {
           "name": "Client.idle_count",
@@ -5808,7 +6106,7 @@
           "sig": "fn idle_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3221
+          "line": 3233
         },
         {
           "name": "Client.h2_count",
@@ -5816,7 +6114,7 @@
           "sig": "fn h2_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3225
+          "line": 3237
         },
         {
           "name": "Client.enable_http2",
@@ -5824,7 +6122,7 @@
           "sig": "fn enable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3229
+          "line": 3241
         },
         {
           "name": "Client.disable_http2",
@@ -5832,7 +6130,7 @@
           "sig": "fn disable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3233
+          "line": 3245
         },
         {
           "name": "Client.set_proxy",
@@ -5840,7 +6138,7 @@
           "sig": "fn set_proxy(self: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3237
+          "line": 3249
         },
         {
           "name": "Client.set_no_proxy",
@@ -5848,7 +6146,7 @@
           "sig": "fn set_no_proxy(self: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3241
+          "line": 3253
         },
         {
           "name": "Client.disable_proxy",
@@ -5856,7 +6154,7 @@
           "sig": "fn disable_proxy(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3245
+          "line": 3257
         },
         {
           "name": "Client.close_idle",
@@ -5864,7 +6162,7 @@
           "sig": "fn close_idle(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3249
+          "line": 3261
         },
         {
           "name": "Client.enable_cookies",
@@ -5872,7 +6170,7 @@
           "sig": "fn enable_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3253
+          "line": 3265
         },
         {
           "name": "Client.clear_cookies",
@@ -5880,7 +6178,7 @@
           "sig": "fn clear_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3257
+          "line": 3269
         },
         {
           "name": "Client.set_cookie",
@@ -5888,7 +6186,7 @@
           "sig": "fn set_cookie(self: Client, url: str, line: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3261
+          "line": 3273
         },
         {
           "name": "Client.cookies",
@@ -5896,7 +6194,7 @@
           "sig": "fn cookies(self: Client, url: str) -> [Cookie]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3265
+          "line": 3277
         },
         {
           "name": "Response.header",
@@ -5904,7 +6202,7 @@
           "sig": "fn header(self: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3271
+          "line": 3283
         },
         {
           "name": "StreamResponse.read",
@@ -5912,7 +6210,7 @@
           "sig": "fn read(self: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3277
+          "line": 3289
         },
         {
           "name": "StreamResponse.read_all",
@@ -5920,7 +6218,7 @@
           "sig": "fn read_all(self: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3282
+          "line": 3294
         },
         {
           "name": "StreamResponse.close",
@@ -5928,7 +6226,7 @@
           "sig": "fn close(self: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3287
+          "line": 3299
         },
         {
           "name": "StreamResponse.header",
@@ -5936,7 +6234,7 @@
           "sig": "fn header(self: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3291
+          "line": 3303
         },
         {
           "name": "ReverseProxy",

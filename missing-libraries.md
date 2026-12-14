@@ -69,10 +69,7 @@ standalone repo under `slangpackages/`.
 
 ## 4. Compression and formats
 
-- [ ] **zstd, brotli and lz4** (stdlib, `compress`): streaming encode and
-  decode; zstd and brotli as HTTP `Content-Encoding`, lz4 for Kafka.
-  Status: needs a decision. The libraries are not on the build machines;
-  system dependencies or vendored sources?
+- [x] **zstd, brotli and lz4** (stdlib, `compress`): streaming and one-shot encode/decode with bounded decompression limits; `zstd` and `br` wired into `http` (`negotiate_encoding`, `compress_response`) and `httpc` (`Accept-Encoding` / `Content-Encoding`), LZ4 Frame format ready for Kafka; per-codec system-library link gating (`-lzstd`, `-lbrotlienc -lbrotlidec`, `-llz4`).
 - [x] **MessagePack and CBOR** (stdlib): encode and decode, structs
   included, with size limits. PR #615 (open).
 - [x] **Protobuf codec** (stdlib or package): wire-format encode and decode

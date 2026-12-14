@@ -2062,6 +2062,15 @@ static int build(const char *input, const char *outname, int emit_c,
                 }
             }
         }
+        if ((want_compress & 14) && target_is_darwin(target_triple)) {
+            if (exists("/opt/homebrew/include")) {
+                if (tcflags.len) sb_append(&tcflags, " ");
+                sb_append(&tcflags, "-I/opt/homebrew/include");
+            } else if (exists("/usr/local/include")) {
+                if (tcflags.len) sb_append(&tcflags, " ");
+                sb_append(&tcflags, "-I/usr/local/include");
+            }
+        }
         const char *tc = tcflags.data ? tcflags.data : "";
         const char *cflags = "-O0 -fwrapv -DSL_DEV_BUILD=1";
         SlSha256 hs;
@@ -2148,8 +2157,21 @@ static int build(const char *input, const char *outname, int emit_c,
         sb_append(&ltail, " -lresolv");
     if (want_sql)
         sb_append(&ltail, " -lsqlite3");
-    if (want_compress)
+    if (want_compress) {
         sb_append(&ltail, " -lz");
+        if ((want_compress & 14) && target_is_darwin(target_triple)) {
+            if (exists("/opt/homebrew/include"))
+                sb_append(&ltail, " -I/opt/homebrew/include -L/opt/homebrew/lib");
+            else if (exists("/usr/local/include"))
+                sb_append(&ltail, " -I/usr/local/include -L/usr/local/lib");
+        }
+        if (want_compress & 2)
+            sb_append(&ltail, " -lzstd");
+        if (want_compress & 4)
+            sb_append(&ltail, " -lbrotlienc -lbrotlidec");
+        if (want_compress & 8)
+            sb_append(&ltail, " -llz4");
+    }
     if (want_fswatch && target_is_darwin(target_triple))
         sb_append(&ltail, " -framework CoreServices");
     for (int i = 0; i < nlinks; i++) {

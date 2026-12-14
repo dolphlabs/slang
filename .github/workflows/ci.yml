@@ -55,14 +55,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev libsqlite3-dev \
-            zlib1g-dev git python3
+            zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev git python3
 
       # No PKG_CONFIG_PATH: slangc locates Homebrew's keg-only OpenSSL
       # itself (find_openssl, src/main.c), and the suite should run the way
       # a user's machine would.
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install pkg-config openssl@3
+        run: brew install pkg-config openssl@3 zstd brotli lz4
 
       - name: Toolchain
         run: |
@@ -164,7 +164,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev
+            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 
       - name: Build slangc
         run: make slangc
@@ -278,7 +278,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev
+            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 
       - name: Build slangc
         run: make slangc
@@ -335,7 +335,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev
+            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 
       - name: Build slangc
         run: make slangc
@@ -372,7 +372,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev
+            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 
       - name: Build slangc
         run: make slangc
@@ -427,7 +427,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev
+            build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 
       - name: Build slangc
         run: make slangc
