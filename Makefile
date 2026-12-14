@@ -69,7 +69,7 @@ HDRS = src/common.h src/lexer.h src/ast.h src/parser.h src/codegen.h \
 RT_SRCS = runtime/sl_core.c runtime/sl_gc.c runtime/sl_ryu_tables.c \
          runtime/sl_ryu.c runtime/sl_containers.c \
          runtime/sl_sched.c runtime/sl_pool.c runtime/sl_time.c \
-         runtime/sl_dns.c runtime/sl_resolver.c runtime/sl_net.c runtime/sl_tls.c runtime/sl_json.c \
+         runtime/sl_dns.c runtime/sl_resolver.c runtime/sl_net.c runtime/sl_tls.c runtime/sl_quic.c runtime/sl_json.c \
          runtime/sl_proc.c runtime/sl_fs.c runtime/sl_log.c \
          runtime/sl_crypto.c runtime/sl_sql.c runtime/sl_regex.c runtime/sl_os.c runtime/sl_io.c runtime/sl_strings.c \
          runtime/sl_encoding.c runtime/sl_compress.c runtime/sl_pg_rows.c \

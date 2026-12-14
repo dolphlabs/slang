@@ -1460,6 +1460,8 @@ void emit_native_runtime(CG *cg) {
     }
     if (cg->want_tls)
         emit_runtime_file(cg, "sl_tls.c");
+    if (cg->want_quic)
+        emit_runtime_file(cg, "sl_quic.c");
     if (want_proc)
         emit_runtime_file(cg, "sl_proc.c");
     if (want_fs)

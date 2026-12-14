@@ -130,6 +130,25 @@ const NatSig NET_SIGS[] = {
     {"net", "tls_ctx_set_ocsp_staple", 2, {NA_RAWPTR, NA_BYTES}, "result[bool,str]", 1},
     {"net", "tls_ctx_request_ocsp", 2, {NA_RAWPTR, NA_INT}, "result[bool,str]", 1},
     {"net", "tls_ocsp_response", 1, {NA_RAWPTR}, "bytes", 1},
+    /* QUIC transport (RFC 9000/9001/9002 over OpenSSL 3.5+). */
+    {"net", "quic_client_ctx", 1, {NA_STR}, "result[rawptr,str]", 1},
+    {"net", "quic_server_ctx", 2, {NA_STR, NA_STR}, "result[rawptr,str]", 1},
+    {"net", "quic_dial", 4, {NA_STR, NA_INT, NA_RAWPTR, NA_UNTIL}, "result[rawptr,str]", 1},
+    {"net", "quic_listen", 3, {NA_STR, NA_INT, NA_RAWPTR}, "result[rawptr,str]", 1},
+    {"net", "quic_listener_port", 1, {NA_RAWPTR}, "int", 1},
+    {"net", "quic_accept", 2, {NA_RAWPTR, NA_UNTIL}, "result[rawptr,str]", 1},
+    {"net", "quic_listener_close", 1, {NA_RAWPTR}, NULL, 1},
+    {"net", "quic_alpn", 1, {NA_RAWPTR}, "str", 1},
+    {"net", "quic_close", 3, {NA_RAWPTR, NA_I64, NA_STR}, NULL, 1},
+    {"net", "quic_open_stream", 2, {NA_RAWPTR, NA_INT}, "result[rawptr,str]", 1},
+    {"net", "quic_accept_stream", 2, {NA_RAWPTR, NA_UNTIL}, "result[rawptr,str]", 1},
+    {"net", "quic_stream_id", 1, {NA_RAWPTR}, "int", 1},
+    {"net", "quic_stream_is_uni", 1, {NA_RAWPTR}, "bool", 1},
+    {"net", "quic_stream_read", 3, {NA_RAWPTR, NA_INT, NA_UNTIL}, "result[bytes,str]", 1},
+    {"net", "quic_stream_write", 3, {NA_RAWPTR, NA_BYTES, NA_UNTIL}, "result[i32,str]", 1},
+    {"net", "quic_stream_conclude", 1, {NA_RAWPTR}, "result[bool,str]", 1},
+    {"net", "quic_stream_reset", 2, {NA_RAWPTR, NA_I64}, NULL, 1},
+    {"net", "quic_stream_close", 1, {NA_RAWPTR}, NULL, 1},
 };
 
 const int NET_SIGS_LEN = sizeof(NET_SIGS) / sizeof(NET_SIGS[0]);
