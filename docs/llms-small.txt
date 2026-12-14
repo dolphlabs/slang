@@ -497,6 +497,7 @@ Each package's functions, first 12 at most. Signatures: `/packages/<name>.md`.
 - fs: open, create, read, pread, write, close, mkdir, realpath, fstat
 - http: negotiate_encoding, compress_response, header, header_or, headers, request, parse_frame, method_is, method_is_at, path_is, path_is_at, path_param (+50 more)
 - http2: client_settings, client_preface, client_request_msg, client_stream_open_msg, client_read_response, client_is_closed, client_start, client_max_streams, client_call_until, client_call, client_open_stream, stream_read (+82 more)
+- http3: dial, request, get, close, is_reserved_frame, encode_frame, encode_settings, encode_goaway, read_frame, alt_svc_header, qpack_encode, qpack_decode (+9 more)
 - httpc: parse_url, header, new_client, enable_http2, disable_http2, set_proxy, set_no_proxy, disable_proxy, h2_count, stream_header, stream_close, stream_read (+47 more)
 - idempotency: begin, complete, abandon
 - io: read_line, read_all, eprint, eprintln, flush, is_tty, term_width, term_height, read_secret, raw_on, raw_off, read_key

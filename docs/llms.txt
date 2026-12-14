@@ -38,6 +38,7 @@ Start with /llms-small.txt: the whole language on one page, about 3k tokens, eno
 - [fs](packages/fs.md): Package fs.
 - [http](packages/http.md): Package http.
 - [http2](packages/http2.md): Package http2.
+- [http3](packages/http3.md): Package http3.
 - [httpc](packages/httpc.md): Package httpc.
 - [idempotency](packages/idempotency.md): Package idempotency.
 - [io](packages/io.md): Package io.

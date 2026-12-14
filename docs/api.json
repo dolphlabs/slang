@@ -5744,6 +5744,524 @@
         }
       ]
     },
+    "http3": {
+      "name": "http3",
+      "kind": "source",
+      "items": [
+        {
+          "name": "Response",
+          "decl": "struct",
+          "sig": "gc struct Response",
+          "doc": "",
+          "file": "stdlib/http3/client.sl",
+          "line": 7
+        },
+        {
+          "name": "Client",
+          "decl": "struct",
+          "sig": "gc struct Client",
+          "doc": "",
+          "file": "stdlib/http3/client.sl",
+          "line": 14
+        },
+        {
+          "name": "dial",
+          "decl": "fn",
+          "sig": "fn dial(host: str, port: int, ctx: rawptr, timeout_ns: int) -> result[Client, str]",
+          "doc": "Connect to an HTTP/3 server over QUIC, negotiate ALPN \"h3\", and send the client control stream SETTINGS frame.",
+          "file": "stdlib/http3/client.sl",
+          "line": 86
+        },
+        {
+          "name": "request",
+          "decl": "fn",
+          "sig": "fn request(c: Client, method: str, authority: str, path: str, headers: [Header], body: bytes, timeout_ns: int) -> result[Response, str]",
+          "doc": "Send one HTTP/3 request on a fresh bidirectional QUIC stream and read the complete response (status, headers, body, and optional trailers).",
+          "file": "stdlib/http3/client.sl",
+          "line": 130
+        },
+        {
+          "name": "get",
+          "decl": "fn",
+          "sig": "fn get(c: Client, authority: str, path: str, timeout_ns: int) -> result[Response, str]",
+          "doc": "",
+          "file": "stdlib/http3/client.sl",
+          "line": 261
+        },
+        {
+          "name": "close",
+          "decl": "fn",
+          "sig": "fn close(c: Client)",
+          "doc": "",
+          "file": "stdlib/http3/client.sl",
+          "line": 266
+        },
+        {
+          "name": "F_DATA",
+          "decl": "let",
+          "sig": "let F_DATA = 0x00;",
+          "doc": "Frame types (RFC 9114 \u00a77.2)",
+          "file": "stdlib/http3/frame.sl",
+          "line": 4
+        },
+        {
+          "name": "F_HEADERS",
+          "decl": "let",
+          "sig": "let F_HEADERS = 0x01;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 5
+        },
+        {
+          "name": "F_CANCEL_PUSH",
+          "decl": "let",
+          "sig": "let F_CANCEL_PUSH = 0x03;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 6
+        },
+        {
+          "name": "F_SETTINGS",
+          "decl": "let",
+          "sig": "let F_SETTINGS = 0x04;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 7
+        },
+        {
+          "name": "F_PUSH_PROMISE",
+          "decl": "let",
+          "sig": "let F_PUSH_PROMISE = 0x05;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 8
+        },
+        {
+          "name": "F_GOAWAY",
+          "decl": "let",
+          "sig": "let F_GOAWAY = 0x07;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 9
+        },
+        {
+          "name": "F_MAX_PUSH_ID",
+          "decl": "let",
+          "sig": "let F_MAX_PUSH_ID = 0x0d;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 10
+        },
+        {
+          "name": "STREAM_CONTROL",
+          "decl": "let",
+          "sig": "let STREAM_CONTROL = 0x00;",
+          "doc": "Unidirectional stream types (RFC 9114 \u00a76.2 & RFC 9204 \u00a74.2)",
+          "file": "stdlib/http3/frame.sl",
+          "line": 13
+        },
+        {
+          "name": "STREAM_PUSH",
+          "decl": "let",
+          "sig": "let STREAM_PUSH = 0x01;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 14
+        },
+        {
+          "name": "STREAM_QPACK_ENCODER",
+          "decl": "let",
+          "sig": "let STREAM_QPACK_ENCODER = 0x02;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 15
+        },
+        {
+          "name": "STREAM_QPACK_DECODER",
+          "decl": "let",
+          "sig": "let STREAM_QPACK_DECODER = 0x03;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 16
+        },
+        {
+          "name": "SETTINGS_QPACK_MAX_TABLE_CAPACITY",
+          "decl": "let",
+          "sig": "let SETTINGS_QPACK_MAX_TABLE_CAPACITY = 0x01;",
+          "doc": "Settings identifiers (RFC 9114 \u00a77.2.4.1 & RFC 9204 \u00a75)",
+          "file": "stdlib/http3/frame.sl",
+          "line": 19
+        },
+        {
+          "name": "SETTINGS_MAX_FIELD_SECTION_SIZE",
+          "decl": "let",
+          "sig": "let SETTINGS_MAX_FIELD_SECTION_SIZE = 0x06;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 20
+        },
+        {
+          "name": "SETTINGS_QPACK_BLOCKED_STREAMS",
+          "decl": "let",
+          "sig": "let SETTINGS_QPACK_BLOCKED_STREAMS = 0x07;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 21
+        },
+        {
+          "name": "H3_NO_ERROR",
+          "decl": "let",
+          "sig": "let H3_NO_ERROR = 0x100;",
+          "doc": "HTTP/3 error codes (RFC 9114 \u00a78.1)",
+          "file": "stdlib/http3/frame.sl",
+          "line": 24
+        },
+        {
+          "name": "H3_GENERAL_PROTOCOL_ERROR",
+          "decl": "let",
+          "sig": "let H3_GENERAL_PROTOCOL_ERROR = 0x101;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 25
+        },
+        {
+          "name": "H3_INTERNAL_ERROR",
+          "decl": "let",
+          "sig": "let H3_INTERNAL_ERROR = 0x102;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 26
+        },
+        {
+          "name": "H3_STREAM_CREATION_ERROR",
+          "decl": "let",
+          "sig": "let H3_STREAM_CREATION_ERROR = 0x103;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 27
+        },
+        {
+          "name": "H3_CLOSED_CRITICAL_STREAM",
+          "decl": "let",
+          "sig": "let H3_CLOSED_CRITICAL_STREAM = 0x104;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 28
+        },
+        {
+          "name": "H3_FRAME_UNEXPECTED",
+          "decl": "let",
+          "sig": "let H3_FRAME_UNEXPECTED = 0x105;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 29
+        },
+        {
+          "name": "H3_FRAME_ERROR",
+          "decl": "let",
+          "sig": "let H3_FRAME_ERROR = 0x106;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 30
+        },
+        {
+          "name": "H3_EXCESSIVE_LOAD",
+          "decl": "let",
+          "sig": "let H3_EXCESSIVE_LOAD = 0x107;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 31
+        },
+        {
+          "name": "H3_ID_ERROR",
+          "decl": "let",
+          "sig": "let H3_ID_ERROR = 0x108;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 32
+        },
+        {
+          "name": "H3_SETTINGS_ERROR",
+          "decl": "let",
+          "sig": "let H3_SETTINGS_ERROR = 0x109;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 33
+        },
+        {
+          "name": "H3_MISSING_SETTINGS",
+          "decl": "let",
+          "sig": "let H3_MISSING_SETTINGS = 0x10a;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 34
+        },
+        {
+          "name": "H3_REQUEST_REJECTED",
+          "decl": "let",
+          "sig": "let H3_REQUEST_REJECTED = 0x10b;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 35
+        },
+        {
+          "name": "H3_REQUEST_CANCELLED",
+          "decl": "let",
+          "sig": "let H3_REQUEST_CANCELLED = 0x10c;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 36
+        },
+        {
+          "name": "H3_REQUEST_INCOMPLETE",
+          "decl": "let",
+          "sig": "let H3_REQUEST_INCOMPLETE = 0x10d;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 37
+        },
+        {
+          "name": "H3_MESSAGE_ERROR",
+          "decl": "let",
+          "sig": "let H3_MESSAGE_ERROR = 0x10e;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 38
+        },
+        {
+          "name": "H3_CONNECT_ERROR",
+          "decl": "let",
+          "sig": "let H3_CONNECT_ERROR = 0x10f;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 39
+        },
+        {
+          "name": "H3_VERSION_FALLBACK",
+          "decl": "let",
+          "sig": "let H3_VERSION_FALLBACK = 0x110;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 40
+        },
+        {
+          "name": "DEFAULT_MAX_HEADER_BYTES",
+          "decl": "let",
+          "sig": "let DEFAULT_MAX_HEADER_BYTES = 65536;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 42
+        },
+        {
+          "name": "DEFAULT_MAX_BODY_BYTES",
+          "decl": "let",
+          "sig": "let DEFAULT_MAX_BODY_BYTES = 16777216;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 43
+        },
+        {
+          "name": "DEFAULT_MAX_HEADERS",
+          "decl": "let",
+          "sig": "let DEFAULT_MAX_HEADERS = 128;",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 44
+        },
+        {
+          "name": "Frame",
+          "decl": "struct",
+          "sig": "gc struct Frame",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 46
+        },
+        {
+          "name": "is_reserved_frame",
+          "decl": "fn",
+          "sig": "fn is_reserved_frame(ftype: int) -> bool",
+          "doc": "RFC 9114 \u00a79: reserved GREASE frame types (0x1f * N + 0x21) must be ignored.",
+          "file": "stdlib/http3/frame.sl",
+          "line": 52
+        },
+        {
+          "name": "encode_frame",
+          "decl": "fn",
+          "sig": "fn encode_frame(ftype: int, payload: bytes) -> result[bytes, str]",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 59
+        },
+        {
+          "name": "encode_settings",
+          "decl": "fn",
+          "sig": "fn encode_settings(max_field_section_size: int) -> bytes",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 67
+        },
+        {
+          "name": "encode_goaway",
+          "decl": "fn",
+          "sig": "fn encode_goaway(stream_id: int) -> bytes",
+          "doc": "",
+          "file": "stdlib/http3/frame.sl",
+          "line": 84
+        },
+        {
+          "name": "read_frame",
+          "decl": "fn",
+          "sig": "fn read_frame(stream: rawptr, max_payload: int, dl: until) -> result[opt[Frame], str]",
+          "doc": "Read one HTTP/3 frame from a QUIC stream. Returns ok(none) on clean FIN.",
+          "file": "stdlib/http3/frame.sl",
+          "line": 91
+        },
+        {
+          "name": "alt_svc_header",
+          "decl": "fn",
+          "sig": "fn alt_svc_header(port: int, max_age_sec: int) -> str",
+          "doc": "Format an Alt-Svc response header value advertising HTTP/3 on the given UDP port.",
+          "file": "stdlib/http3/frame.sl",
+          "line": 108
+        },
+        {
+          "name": "Header",
+          "decl": "struct",
+          "sig": "gc struct Header",
+          "doc": "",
+          "file": "stdlib/http3/qpack.sl",
+          "line": 7
+        },
+        {
+          "name": "qpack_encode",
+          "decl": "fn",
+          "sig": "fn qpack_encode(headers: [Header]) -> bytes",
+          "doc": "",
+          "file": "stdlib/http3/qpack.sl",
+          "line": 246
+        },
+        {
+          "name": "qpack_decode",
+          "decl": "fn",
+          "sig": "fn qpack_decode(block: bytes, max_headers: int) -> result[[Header], str]",
+          "doc": "",
+          "file": "stdlib/http3/qpack.sl",
+          "line": 272
+        },
+        {
+          "name": "Req",
+          "decl": "struct",
+          "sig": "gc struct Req",
+          "doc": "",
+          "file": "stdlib/http3/server.sl",
+          "line": 7
+        },
+        {
+          "name": "Resp",
+          "decl": "struct",
+          "sig": "gc struct Resp",
+          "doc": "",
+          "file": "stdlib/http3/server.sl",
+          "line": 18
+        },
+        {
+          "name": "Server",
+          "decl": "struct",
+          "sig": "gc struct Server",
+          "doc": "",
+          "file": "stdlib/http3/server.sl",
+          "line": 25
+        },
+        {
+          "name": "listen",
+          "decl": "fn",
+          "sig": "fn listen(host: str, port: int, ctx: rawptr) -> result[Server, str]",
+          "doc": "",
+          "file": "stdlib/http3/server.sl",
+          "line": 33
+        },
+        {
+          "name": "close_server",
+          "decl": "fn",
+          "sig": "fn close_server(srv: Server)",
+          "doc": "",
+          "file": "stdlib/http3/server.sl",
+          "line": 46
+        },
+        {
+          "name": "serve_fn",
+          "decl": "fn",
+          "sig": "fn serve_fn(srv: Server, handler: fn(Req) -> Resp)",
+          "doc": "Accept and serve HTTP/3 connections until close_server(srv) is called.",
+          "file": "stdlib/http3/server.sl",
+          "line": 254
+        },
+        {
+          "name": "serve_one_conn",
+          "decl": "fn",
+          "sig": "fn serve_one_conn(srv: Server, timeout_ns: int, handler: fn(Req) -> Resp) -> result[bool, str]",
+          "doc": "Accept and serve a single HTTP/3 connection until it closes (useful in tests).",
+          "file": "stdlib/http3/server.sl",
+          "line": 268
+        },
+        {
+          "name": "VARINT_MAX",
+          "decl": "let",
+          "sig": "let VARINT_MAX = 4611686018427387903; // (1 << 62) - 1",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 5
+        },
+        {
+          "name": "VarintRes",
+          "decl": "struct",
+          "sig": "gc struct VarintRes",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 7
+        },
+        {
+          "name": "varint_encode",
+          "decl": "fn",
+          "sig": "fn varint_encode(v: int) -> result[bytes, str]",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 12
+        },
+        {
+          "name": "varint_decode",
+          "decl": "fn",
+          "sig": "fn varint_decode(b: bytes, off: int) -> result[VarintRes, str]",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 47
+        },
+        {
+          "name": "stream_read_exact",
+          "decl": "fn",
+          "sig": "fn stream_read_exact(stream: rawptr, n: int, dl: until) -> result[bytes, str]",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 64
+        },
+        {
+          "name": "stream_write_all",
+          "decl": "fn",
+          "sig": "fn stream_write_all(stream: rawptr, data: bytes, dl: until) -> result[bool, str]",
+          "doc": "",
+          "file": "stdlib/http3/varint.sl",
+          "line": 81
+        },
+        {
+          "name": "varint_read_stream",
+          "decl": "fn",
+          "sig": "fn varint_read_stream(stream: rawptr, dl: until) -> result[opt[int], str]",
+          "doc": "Read one QUIC varint from a QUIC stream. Returns ok(none) on clean EOF before the first byte; returns err on a truncated varint or transport error.",
+          "file": "stdlib/http3/varint.sl",
+          "line": 96
+        }
+      ]
+    },
     "httpc": {
       "name": "httpc",
       "kind": "source",

@@ -32,6 +32,7 @@
   <url><loc>https://slang.dolphlabs.com/packages/fs</loc></url>
   <url><loc>https://slang.dolphlabs.com/packages/http</loc></url>
   <url><loc>https://slang.dolphlabs.com/packages/http2</loc></url>
+  <url><loc>https://slang.dolphlabs.com/packages/http3</loc></url>
   <url><loc>https://slang.dolphlabs.com/packages/httpc</loc></url>
   <url><loc>https://slang.dolphlabs.com/packages/idempotency</loc></url>
   <url><loc>https://slang.dolphlabs.com/packages/io</loc></url>
