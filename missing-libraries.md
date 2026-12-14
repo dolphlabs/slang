@@ -79,8 +79,9 @@ standalone repo under `slangpackages/`.
 - [x] **gRPC streaming** (package `dolphlabs/grpc` `v0.3.0`, PR #4): server,
   client, and bidirectional streams over HTTP/2 with `grpc-timeout` deadlines,
   `RST_STREAM` cancellation, and Go TLS+HTTP/2 interop tests.
-- [ ] **HTTP/3 and QUIC** (stdlib): after UDP.
-  Status: not started; after UDP.
+- [x] **HTTP/3 and QUIC** (`runtime/sl_quic.c`, `stdlib/http3/`): QUIC transport
+  (`net.quic_*` over OpenSSL 3.5+, PR #729) and pure-Slang HTTP/3 client &
+  server (`stdlib/http3`, RFC 9114 + RFC 9204 QPACK).
 
 ## 5. Identity and security
 

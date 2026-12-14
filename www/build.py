@@ -196,6 +196,7 @@ PACKAGE_SECTIONS = {
     "sql": ["`sql`"],
     "regex": ["`regex`"],
     "http2": ["`http2`"],
+    "http3": ["`http3`"],
     "strings": ["`strings`"],
     "unicode": ["`unicode`"],
     "encoding": ["`encoding`"],

@@ -477,6 +477,34 @@
       ]
     },
     {
+      "name": "http3",
+      "kind": "source",
+      "url": "packages/http3",
+      "items": 64,
+      "symbols": [
+        "Response",
+        "Client",
+        "dial",
+        "request",
+        "get",
+        "close",
+        "F_DATA",
+        "F_HEADERS",
+        "F_CANCEL_PUSH",
+        "F_SETTINGS",
+        "F_PUSH_PROMISE",
+        "F_GOAWAY",
+        "F_MAX_PUSH_ID",
+        "STREAM_CONTROL",
+        "STREAM_PUSH",
+        "STREAM_QPACK_ENCODER",
+        "STREAM_QPACK_DECODER",
+        "SETTINGS_QPACK_MAX_TABLE_CAPACITY",
+        "SETTINGS_MAX_FIELD_SECTION_SIZE",
+        "SETTINGS_QPACK_BLOCKED_STREAMS"
+      ]
+    },
+    {
       "name": "httpc",
       "kind": "source",
       "url": "packages/httpc",
