@@ -37,6 +37,18 @@
       "pkg_line": "pkg argon git https://github.com/dolphlabs/argon.git tag v0.1.0 dir src/argon"
     },
     {
+      "name": "bachs",
+      "kind": "package",
+      "category": "Payments",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/bachs",
+      "dir": "src/bachs",
+      "summary": "Bachs (bachs.io) API client with automatic live/sandbox routing, checkout sessions, collections, payouts, and constant-time HMAC-SHA256 webhook verification.",
+      "keywords": ["bachs", "payments", "checkout", "billing", "payouts", "webhooks", "africa"],
+      "pkg_line": "pkg bachs git https://github.com/dolphlabs/bachs.git tag v0.1.0 dir src/bachs"
+    },
+    {
       "name": "cassandra",
       "kind": "package",
       "category": "Databases",
@@ -71,6 +83,18 @@
       "summary": "etcd v3 and Consul v1 client package for key/value stores, CAS, leases/sessions, watches, distributed locks, and service discovery.",
       "keywords": ["etcd", "consul", "kv", "watch", "discovery", "locks", "coordination", "service-discovery"],
       "pkg_line": "pkg discovery git https://github.com/dolphlabs/discovery.git tag v0.1.0 dir src/discovery"
+    },
+    {
+      "name": "flutterwave",
+      "kind": "package",
+      "category": "Payments",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/flutterwave",
+      "dir": "src/flutterwave",
+      "summary": "Flutterwave v3 API client with hosted payments, transaction verification, refunds, transfers, virtual accounts, and v3/v4 webhook verification.",
+      "keywords": ["flutterwave", "payments", "transfers", "virtual-accounts", "webhooks", "africa"],
+      "pkg_line": "pkg flutterwave git https://github.com/dolphlabs/flutterwave.git tag v0.1.0 dir src/flutterwave"
     },
     {
       "name": "gcs",
@@ -157,6 +181,18 @@
       "pkg_line": "pkg opensearch git https://github.com/dolphlabs/opensearch.git tag v0.1.0 dir src/opensearch"
     },
     {
+      "name": "paystack",
+      "kind": "package",
+      "category": "Payments",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/paystack",
+      "dir": "src/paystack",
+      "summary": "Paystack API client with transactions, recurring charges, customers, plans, subscriptions, transfers, refunds, and HMAC-SHA512 webhook verification.",
+      "keywords": ["paystack", "payments", "subscriptions", "transfers", "webhooks", "africa"],
+      "pkg_line": "pkg paystack git https://github.com/dolphlabs/paystack.git tag v0.1.0 dir src/paystack"
+    },
+    {
       "name": "sns",
       "kind": "package",
       "category": "Cloud & Storage",
@@ -181,6 +217,18 @@
       "pkg_line": "pkg sqs git https://github.com/dolphlabs/sqs.git tag v0.1.0 dir src/sqs"
     },
     {
+      "name": "stripe",
+      "kind": "package",
+      "category": "Payments",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/stripe",
+      "dir": "src/stripe",
+      "summary": "Stripe API client with PaymentIntents, Checkout Sessions, Customers, Subscriptions, Refunds, Idempotency-Key, and Stripe-Signature HMAC-SHA256 webhook verification.",
+      "keywords": ["stripe", "payments", "checkout", "subscriptions", "billing", "webhooks"],
+      "pkg_line": "pkg stripe git https://github.com/dolphlabs/stripe.git tag v0.1.0 dir src/stripe"
+    },
+    {
       "name": "zokor_cli",
       "kind": "tool",
       "category": "Developer Tools",
@@ -194,8 +242,8 @@
       "name": "slang-analyser",
       "kind": "tool",
       "category": "Developer Tools",
-      "version": "0.2.0",
-      "tag": "v0.2.0",
+      "version": "0.2.1",
+      "tag": "v0.2.1",
       "repo": "https://github.com/dolphlabs/slang-analyser",
       "summary": "Language server and VS Code extension providing diagnostics, hover types, go-to-definition, completion, and formatting.",
       "keywords": ["lsp", "ide", "vscode", "autocomplete", "formatter", "analyser"]

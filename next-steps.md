@@ -7,13 +7,13 @@ Work top to bottom and tick items off as each package ships:
 
 ## 1. Payments & SaaS Primitives
 
-- [ ] **1. `dolphlabs/stripe`**:
-  Typed Stripe API client (Checkout Sessions, PaymentIntents, Customers, Subscriptions, Refunds, Invoices) with pooled `httpc.Client`, automatic `Idempotency-Key` support, form-encoded POST requests, and constant-time `Stripe-Signature` (`t=...,v1=...` HMAC-SHA256) webhook verification with replay-window protection (`zokor` compatible).
-- [ ] **2. `dolphlabs/paystack`**:
-  Typed Paystack API client (Initialize/Verify Transaction, Charge Authorization, Customers, Plans, Subscriptions, Transfers, Refunds, Banks) with pooled `httpc.Client` and constant-time `X-Paystack-Signature` (HMAC-SHA512) webhook verification (`zokor` compatible).
-- [ ] **3. `dolphlabs/flutterwave`**:
-  Typed Flutterwave v3 API client (Standard Payments, Verify Transaction, Customers, Subscriptions, Transfers, Refunds, Virtual Accounts) with pooled `httpc.Client` and constant-time `verif-hash` / HMAC webhook verification (`zokor` compatible).
-- [ ] **4. `dolphlabs/bachs`**:
+- [x] **1. `dolphlabs/stripe`** (`v0.1.0`):
+  Typed Stripe API client (Checkout Sessions, PaymentIntents, Customers, Subscriptions, Refunds) with pooled `httpc.Client`, automatic `Idempotency-Key` support, form-encoded POST requests, and constant-time `Stripe-Signature` (`t=...,v1=...` HMAC-SHA256) webhook verification with replay-window protection (`zokor` compatible).
+- [x] **2. `dolphlabs/paystack`** (`v0.1.0`):
+  Typed Paystack API client (Initialize/Verify Transaction, Charge Authorization, Customers, Plans, Subscriptions, Transfers, Refunds) with pooled `httpc.Client` and constant-time `X-Paystack-Signature` (HMAC-SHA512) webhook verification (`zokor` compatible).
+- [x] **3. `dolphlabs/flutterwave`** (`v0.1.0`):
+  Typed Flutterwave v3 API client (Standard Payments, Verify Transaction, Subscriptions, Transfers, Refunds, Virtual Accounts) with pooled `httpc.Client` and constant-time `verif-hash` / HMAC webhook verification (`zokor` compatible).
+- [x] **4. `dolphlabs/bachs`** (`v0.1.0`):
   Typed Bachs (`bachs.io`) API client with automatic `sk_live_` / `sk_sandbox_` environment routing (`api.bachs.io` / `sandbox-api.bachs.io`), Checkout Sessions (`/v1/checkout-sessions`), Customers, Subscriptions, Collections, Payouts, Idempotency keys, and constant-time `X-Bachs-Signature` / `X-Bachs-Signature-V2` (`t=...,v1=...`) webhook verification with replay-window protection (`zokor` compatible).
 - [ ] **5. `dolphlabs/push`**:
   Mobile & web push notifications: APNs (over `stdlib/http2` + JWT), FCM (OAuth2 service account), and Web Push (VAPID).
