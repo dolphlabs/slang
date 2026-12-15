@@ -533,7 +533,7 @@ static void sl_gc_mark_minor(void *ptr);
  * to call every iteration, including on arm64 where the compiler
  * caches thread pointers. Generated code calls this rather than
  * inlining three atomic loads, so the flag set stays in one place. */
-static inline int sl_gc_poll_needed(void) {
+SL_API_INLINE int sl_gc_poll_needed(void) {
     return atomic_load_explicit(&sl_gc_stop_requested,
                                 memory_order_acquire) ||
            atomic_load_explicit(&sl_gc_collect_pending,
