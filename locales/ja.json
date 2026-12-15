@@ -269,6 +269,7 @@
   "eco.paystack": "Paystack API：決済、プラン、送金、HMAC-SHA512 Webhook検証",
   "eco.flutterwave": "Flutterwave v3：決済、送金、バーチャル口座、Webhook検証",
   "eco.bachs": "Bachs (bachs.io)：チェックアウト、回収、出金、live/sandbox自動切替",
+  "eco.push": "モバイル・Webプッシュ：APNs (HTTP/2)、FCM HTTP v1 (OAuth2)、Web Push (VAPID)",
   "eco.sendbyte": "SendByte のメール API。Webhook は zokor で検証",
   "eco.any_git_name": "任意の git リポジトリ",
   "eco.any_git": "<code>pkg</code> の行とタグだけ。ハッシュは <code>slang.lock</code> が保持",
