@@ -275,6 +275,8 @@
   "eco.image": "纯 Slang 图像处理：PNG/BMP、缩放、缩略图、裁剪与无损 EXIF 清除",
   "eco.pdf": "编程式 PDF 1.4 生成：发票、表格、FlateDecode 压缩与 RGB 图像嵌入",
   "eco.secrets": "统一密钥管理：Vault (KV v2/v1)、AWS/GCP Secret Manager 与 TTL 缓存",
+  "eco.otlp": "OpenTelemetry OTLP/HTTP：向 Tempo、Datadog、Honeycomb 上报链路、指标与日志",
+  "eco.sentry": "Sentry Envelope API：带标签与面包屑的错误和 Panic 上报 SDK",
   "eco.sendbyte": "SendByte 邮件 API；webhook 在 zokor 中验证",
   "eco.any_git_name": "任意 git 仓库",
   "eco.any_git": "一行 <code>pkg</code> 加一个标签；哈希由 <code>slang.lock</code> 保存",
