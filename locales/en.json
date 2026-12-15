@@ -30,7 +30,7 @@
   "search.empty": "Nothing matches “{query}”.",
   "search.unavailable": "Search is available once the docs are deployed with the site.",
   "search.pages": "Pages",
-  "hero.pill_long": "319k req/s HTTP (1.39ms p99), kqueue worker netpoll, and faster --dev builds",
+  "hero.pill_long": "QUIC & HTTP/3, production TLS hardening, zstd/brotli/lz4, and low-level net",
   "hero.pill_short": "What's new",
   "hero.title_1": "Say it in slang.",
   "hero.title_2": "Ship it as C.",
