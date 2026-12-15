@@ -29,10 +29,10 @@ Work top to bottom and tick items off as each package ships:
 
 ## 3. Production Observability & Secrets
 
-- [ ] **9. `dolphlabs/otlp`**:
-  Standalone OpenTelemetry OTLP/HTTP (protobuf + JSON) exporter for traces, metrics, and logs to Grafana Tempo/Loki/Mimir, Datadog, or Honeycomb.
-- [ ] **10. `dolphlabs/sentry`**:
-  Error & panic reporting SDK (Sentry Envelope API, tags, breadcrumbs, `zokor` middleware hook).
+- [x] **9. `dolphlabs/otlp`** (`v0.1.0`):
+  Standalone OpenTelemetry OTLP/HTTP JSON exporter for traces, metrics, and logs to Grafana Tempo/Loki/Mimir, Datadog, or Honeycomb.
+- [x] **10. `dolphlabs/sentry`** (`v0.1.0`):
+  Error & panic reporting SDK (Sentry Envelope API, tags, breadcrumbs, `zokor` HTTP error capture helper).
 - [x] **11. `dolphlabs/secrets`** (`v0.1.0`):
   Unified secret-manager client for HashiCorp Vault (KV v2/v1 + Enterprise namespaces), AWS Secrets Manager (`stdlib/sigv4`), GCP Secret Manager (RS256 OAuth2), and Memory with mutex-guarded TTL caching and rotation.
 
