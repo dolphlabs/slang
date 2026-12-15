@@ -15,8 +15,8 @@ Work top to bottom and tick items off as each package ships:
   Typed Flutterwave v3 API client (Standard Payments, Verify Transaction, Subscriptions, Transfers, Refunds, Virtual Accounts) with pooled `httpc.Client` and constant-time `verif-hash` / HMAC webhook verification (`zokor` compatible).
 - [x] **4. `dolphlabs/bachs`** (`v0.1.0`):
   Typed Bachs (`bachs.io`) API client with automatic `sk_live_` / `sk_sandbox_` environment routing (`api.bachs.io` / `sandbox-api.bachs.io`), Checkout Sessions (`/v1/checkout-sessions`), Customers, Subscriptions, Collections, Payouts, Idempotency keys, and constant-time `X-Bachs-Signature` / `X-Bachs-Signature-V2` (`t=...,v1=...`) webhook verification with replay-window protection (`zokor` compatible).
-- [ ] **5. `dolphlabs/push`**:
-  Mobile & web push notifications: APNs (over `stdlib/http2` + JWT), FCM (OAuth2 service account), and Web Push (VAPID).
+- [x] **5. `dolphlabs/push`** (`v0.1.0`):
+  Mobile & web push notifications: APNs (over pooled HTTP/2 + cached ES256 JWT), FCM HTTP v1 (RS256 OAuth2 service account + token cache), and Web Push (RFC 8292 VAPID ES256).
 
 ## 2. AI / LLM & Agent Ecosystem
 
