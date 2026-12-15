@@ -1,35 +1,51 @@
 # next steps
 
-Active networking and ecosystem queue for `slang` and `zokor`, written `2026-12-04`.
-Follow `AGENTS.md` on every item: one branch off an up-to-date `dev` per item, never stack PRs, prove fixes with failing-then-passing tests (`make test`), update docs (`make docs`) when public APIs change, and tick items here with the PR number (plus before/after measurements on hot-path or latency work) once merged to `dev`.
+Active ecosystem roadmap for `slang` and `zokor`, updated `2026-12-15`.
+Every package is built for **efficiency** (low latency, high throughput, pooled HTTP/2+TLS via `httpc`), **low memory** (less memory than Go, minimal allocations per request), **AI-friendliness** (small, uniform, predictable APIs requiring fewer tokens to call), and **full `zokor` compatibility** (drop-in request/webhook helpers, typed responses, zero global mutable state).
 
-> **Already landed (`pprof`):** Built-in CPU/heap profiling and `SIGQUIT` live task dumps already shipped in commit `dffc40d1` (`runtime.task_dump()`, `runtime.cpu_profile(duration_ms)`, `runtime.heap_profile()`, and `runtime.pprof_text(path)` serving `/debug/pprof/`, `/debug/pprof/tasks`, `/debug/pprof/heap`, `/debug/pprof/cpu?ms=500`, and `/debug/pprof/stats`). Only optional follow-ups remain (binary `pprof.pb.gz` export for `go tool pprof` and a convenience route helper in `zokor`).
+Work top to bottom and tick items off as each package ships:
 
-Work top to bottom:
+## 1. Payments & SaaS Primitives
 
-- [x] **1. `httpc` streaming bodies, ALPN HTTP/2 pooling, and proxy support** (`stdlib/httpc/httpc.sl`, `stdlib/http2/`, `docs/packages/httpc.md`, landed on `feat/httpc-stream-h2-proxy`):
-  Added streaming request/response bodies (`open`, `client_open`, `StreamResponse`, `set_body_stream`), automatic TLS ALPN `h2` vs `http/1.1` negotiation with multiplexed `http2` connection pooling, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` and HTTPS `CONNECT` tunneling, tests, and `make docs`.
+- [ ] **1. `dolphlabs/stripe`**:
+  Typed Stripe API client (Checkout Sessions, PaymentIntents, Customers, Subscriptions, Refunds, Invoices) with pooled `httpc.Client`, automatic `Idempotency-Key` support, form-encoded POST requests, and constant-time `Stripe-Signature` (`t=...,v1=...` HMAC-SHA256) webhook verification with replay-window protection (`zokor` compatible).
+- [ ] **2. `dolphlabs/paystack`**:
+  Typed Paystack API client (Initialize/Verify Transaction, Charge Authorization, Customers, Plans, Subscriptions, Transfers, Refunds, Banks) with pooled `httpc.Client` and constant-time `X-Paystack-Signature` (HMAC-SHA512) webhook verification (`zokor` compatible).
+- [ ] **3. `dolphlabs/flutterwave`**:
+  Typed Flutterwave v3 API client (Standard Payments, Verify Transaction, Customers, Subscriptions, Transfers, Refunds, Virtual Accounts) with pooled `httpc.Client` and constant-time `verif-hash` / HMAC webhook verification (`zokor` compatible).
+- [ ] **4. `dolphlabs/bachs`**:
+  Typed Bachs (`bachs.io`) API client with automatic `sk_live_` / `sk_sandbox_` environment routing (`api.bachs.io` / `sandbox-api.bachs.io`), Checkout Sessions (`/v1/checkout-sessions`), Customers, Subscriptions, Collections, Payouts, Idempotency keys, and constant-time `X-Bachs-Signature` / `X-Bachs-Signature-V2` (`t=...,v1=...`) webhook verification with replay-window protection (`zokor` compatible).
+- [ ] **5. `dolphlabs/push`**:
+  Mobile & web push notifications: APNs (over `stdlib/http2` + JWT), FCM (OAuth2 service account), and Web Push (VAPID).
 
-- [x] **2. Non-blocking `stdlib/dns` + Happy Eyeballs (RFC 8305) inside `net.dial` and `tls_dial`** (`runtime/sl_resolver.c`, `runtime/sl_net.c`, `stdlib/dns/`, `docs/packages/`):
-  Added reactor-native non-blocking UDP/TCP DNS resolution with TTL + RFC 2308 negative caching, `/etc/resolv.conf` + `/etc/hosts` + `nsswitch.conf` + macOS `/etc/resolver` OS fallback, RFC 8305 Happy Eyeballs (50 ms resolution delay + 250 ms connect stagger) across `net.dial`, `net.dial_until`, `net.tls_dial`, `net.tls_dial_until`, `link_dial`, and `net.udp_dial`/`udp_addr`, plus `dns.dial_until` in `stdlib/dns`. Before/after (macOS): 200 `localhost` dials improved from `67,712 µs` (`OS getaddrinfo`) to `12,390 µs` (`5.46x`), cached DNS dials averaged `58.9 µs` (`11,785 µs` / 200 dials vs `1,521 µs` uncached), slow 1500 ms `AAAA` + fast `A` connected in `51 ms`, blackholed primary IP failover took `252 ms`, and 8 concurrent `100 ms`-deadline silent lookups cancelled cleanly in `100 ms` wall time.
+## 2. AI / LLM & Agent Ecosystem
 
-- [x] **3. Unified HTTP/1.1 + HTTP/2 TLS server (ALPN auto-dispatch) & streaming reverse proxy** (`stdlib/http/`, `stdlib/http2/`, `stdlib/httpc/`, `src/codegen/pkg_net/`, `runtime/sl_tls.c`):
-  Added `net.tls_accept_fd` and `net.tls_peer`, pure HTTP/1.1 framing & RFC 9110 hop-by-hop helpers (`http.parse_stream`, `http.is_hop_by_hop`, `http.connection_tokens`, `http.header_pairs`, `http.reason_phrase`, `http.serialize_for`), flow-controlled `http2` streaming response acks (`stream_data_sync_msg`, `stream_open_response_msg`, and RFC 9113 `HEAD` content-length fix in `stdlib/http2/client.sl`), the unified TLS ALPN `"h2,http/1.1"` server (`http2.serve_tls`, `serve_tls_conn`, `serve_tls_fn`, `ServerConfig`, `ResponseWriter`), and `httpc.ReverseProxy` (`new_reverse_proxy`, `new_reverse_proxy_with_client`, `proxy_serve`) with upstream H1/H2 pooling, hop-by-hop stripping, `X-Forwarded-*`, incremental streaming + backpressure, `make docs`, and `tests/http2_unified_tls` + `tests/httpc_reverse_proxy`.
+- [ ] **6. `dolphlabs/ai`**:
+  Unified typed client for OpenAI, Anthropic, and Gemini APIs — chat completions, streaming SSE (`stdlib/httpc` + `stdlib/sse`), tool/function calling, structured JSON outputs, and embeddings.
+- [ ] **7. `dolphlabs/mcp`**:
+  Model Context Protocol (MCP) server & client SDK (JSON-RPC 2.0 over stdio and Streamable HTTP/SSE) so `slang` and `zokor` services expose tools/resources directly to AI agents.
+- [ ] **8. `dolphlabs/qdrant`**:
+  Typed Qdrant HTTP/gRPC vector-database client for semantic search & RAG, pairing with `stdlib/math/vec`.
 
-- [x] **4. Production TLS hardening** (`runtime/sl_tls.c`, `src/codegen/pkg_net/`, `stdlib/acme/`, `docs/packages/net.md`, `tests/tls_hardening/`):
-  Added per-`SSL_CTX` thread-safe hardened state, TLS 1.2+ floor, server & client session cache/ticket resumption (`net.tls_ctx_session_cache`, `net.tls_reused`, refusing resumption on mTLS contexts and disabling tickets under `tls_ctx_require_client`), explicit min/max TLS version and cipher suite configuration (`net.tls_ctx_min_version`, `net.tls_ctx_max_version`, `net.tls_ctx_ciphers`, `net.tls_version`, `net.tls_cipher`), zero-downtime certificate hot-reload (`net.tls_ctx_use_cert_pem`, `net.tls_ctx_reload_cert`, `net.tls_ctx_set_sni_pem`, plus `acme.apply`, `acme.apply_default`, and `acme.renew_and_apply`), and OCSP stapling for both TLS 1.2 and TLS 1.3 multi-stapling (`net.tls_ctx_set_ocsp_staple`, `net.tls_ctx_request_ocsp`, `net.tls_ocsp_response`), with `tests/tls_hardening` and `make docs`.
+## 3. Production Observability & Secrets
 
-- [x] **5. Modern wire compression (`zstd`, `brotli`, `lz4`)** (`runtime/sl_compress.c`, `src/codegen/pkg_compress/`, `src/main.c`, `stdlib/http/encoding.sl`, `stdlib/httpc/httpc.sl`, `tests/compress_modern/`):
-  Implemented one-shot and streaming encode/decode for Zstandard (`zstd`, `zstd_level`, `unzstd`, `zstd_writer`/`write`/`flush`/`finish`, `zstd_reader`/`read`/`reader_close`), Brotli (`brotli`, `brotli_level`, `unbrotli`, `brotli_writer`/`reader`), and LZ4 Frame (`lz4`, `lz4_level`, `unlz4`, `lz4_writer`/`reader`) with per-codec system-library link gating (`-lzstd`, `-lbrotlienc -lbrotlidec`, `-llz4`) and strict in-loop `max_out` decompression-bomb limits; wired `zstd` and `br` into `http.negotiate_encoding`, `http.compress_response`, and `httpc` automatic `Accept-Encoding: zstd, br, gzip, deflate` + transparent `Content-Encoding` decoding, with `tests/compress_modern`, CI deps, and `make docs`.
+- [ ] **9. `dolphlabs/otlp`**:
+  Standalone OpenTelemetry OTLP/HTTP (protobuf + JSON) exporter for traces, metrics, and logs to Grafana Tempo/Loki/Mimir, Datadog, or Honeycomb.
+- [ ] **10. `dolphlabs/sentry`**:
+  Error & panic reporting SDK (Sentry Envelope API, tags, breadcrumbs, `zokor` middleware hook).
+- [ ] **11. `dolphlabs/secrets`**:
+  Unified secret-manager client for HashiCorp Vault, AWS Secrets Manager (`stdlib/sigv4`), and GCP Secret Manager with TTL caching and rotation.
 
-- [x] **6. Streaming gRPC (`dolphlabs/grpc` `v0.3.0`, PR #4)**:
-  Implemented server-streaming, client-streaming, and bidirectional-streaming gRPC in `src/grpc/stream.sl` (`GrpcFrameDecoder`, `grpc_server_stream`, `grpc_open_stream`, `grpc_stream_send`, `grpc_stream_close_send`, `grpc_stream_recv`, `grpc_stream_close_and_recv`, `grpc_stream_cancel`, `grpc_parse_stream_headers`, and `GrpcServerStream` helpers) over `stdlib/http2` streaming APIs with `grpc-timeout` deadline propagation and HTTP/2 `RST_STREAM(CANCEL)`, unit tests (`20/20` passed, `SLANG_GC_VERIFY_MINOR=1` `minors=6 missed=0`), and Go TLS+HTTP/2 interop tests covering unary, multiplexed unary, server-streaming, client-streaming, bidi-streaming, deadline expiration, and cancellation.
+## 4. Cloud & Background Jobs
 
-- [x] **7. QUIC and HTTP/3** (`runtime/sl_quic.c`, `src/codegen/pkg_net/`, `stdlib/http3/`, `tests/quic_transport/`, `tests/http3/`):
-  Evaluated OpenSSL 3.5+ built-in QUIC vs. `ngtcp2`/`quiche`/native and chose OpenSSL 3.5+ QUIC transport (zero new system dependencies, matching `THIRD_PARTY.md`, with compile-time fallback on OpenSSL < 3.5) + pure-Slang `stdlib/http3`. Landed Phase 1 (`net.quic_*` transport in PR #729) and Phase 2 (`stdlib/http3` RFC 9000 varints, RFC 9204 QPACK static table + Huffman decode, RFC 9114 frames + GREASE skipping, `Alt-Svc` helper, multiplexed `http3.Client`, and `http3.Server`, verified with `tests/http3` and `SLANG_GC_VERIFY_MINOR=1` `minors=14 missed=0`).
+- [ ] **12. `dolphlabs/dynamodb`**:
+  AWS DynamoDB client over `stdlib/sigv4` (queries, scans, conditional writes, transactions, streams).
+- [ ] **13. `dolphlabs/queue`**:
+  Standalone Redis- or Postgres-backed background job queue with retries, exponential backoff, cron schedules, dead-letter queues, and worker pools.
 
-- [x] **8. Low-level networking completeness & network chaos/soak suite** (`runtime/sl_net.c`, `src/codegen/pkg_net/sigs.c`, `stress_test/scripts/net_chaos_soak.sh`, `tests/net_chaos/`):
-  Exposed `shutdown` / `shutdown_read` / `shutdown_write` half-close, `local_addr` / `peer_addr` (`getsockname`/`getpeername` for IPv4, IPv6, and Unix), `send_batch_until` / `recv_batch_until` (`sendmmsg`/`recvmmsg` on Linux with non-blocking fallback loop on macOS/BSD), and Unix `SOCK_DGRAM` (`unix_dgram_bind`/`unix_dgram_dial`), `unix_pair`, and `SCM_RIGHTS` FD passing (`send_fd_until`/`recv_fd_until`); added `tests/net_chaos/` and `stress_test/scripts/net_chaos_soak.sh` verifying slowloris deadline enforcement, abrupt `RST` (`SO_LINGER=0`), half-closed sockets, DNS/dial timeouts, zero FD leaks (`fd_after == fd_before`), zero wedged tasks, and `SLANG_GC_VERIFY_MINOR=1` (`minors=1 missed=0`).
+## 5. Media & Documents
 
-- [x] **9. `zokor` dynamic-route RPS parity** (`dolphlabs/zokor` + `slang`):
-  Eliminated all 3 excess per-request heap allocations on `zokor`'s dynamic route path: shared immutable `Security.lines` when `resp.extra` is empty (copy-on-write in `closing()`), reused one per-connection `Ctx[S]` across keep-alive requests via `serve_frame_with_ctx` + `clear_transient`, made `UserOut`/`MessageOut` value structs, and short-circuited method dispatch; also fixed `result[rawptr, str]` codegen emission in `slang` when `compress` is imported without `tls`. Before/after (macOS, `c=50`, `latgen`): `/users/42` dropped from `15.00` to `12.00 allocs/req` (`1430.3 -> 1078.3 B/req`, `-352 B/req`, matching `plain`'s `12.00 allocs/req`; ABBA `zokor/plain = 0.96x`), `/echo` dropped from `17.00` to `14.00 allocs/req` (`1587.3 -> 1243.3 B/req`, `-344 B/req`, matching `plain`'s `14.00 allocs/req`; ABBA `zokor/plain = 1.01x`, `81.0k` vs `79.9k` rps). Ready for 16-vCPU Linux VPS re-verification to update published benchmark tables.
+- [ ] **14. `dolphlabs/image`**:
+  Image resize, crop, thumbnail, format conversion (PNG/JPEG/WebP), and EXIF stripping for user uploads.
+- [ ] **15. `dolphlabs/pdf`**:
+  Programmatic PDF generation for invoices, receipts, and reports.
