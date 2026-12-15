@@ -45,7 +45,7 @@ Work top to bottom and tick items off as each package ships:
 
 ## 5. Media & Documents
 
-- [ ] **14. `dolphlabs/image`**:
-  Image resize, crop, thumbnail, format conversion (PNG/JPEG/WebP), and EXIF stripping for user uploads.
-- [ ] **15. `dolphlabs/pdf`**:
-  Programmatic PDF generation for invoices, receipts, and reports.
+- [x] **14. `dolphlabs/image`** (`v0.1.0`):
+  Pure-Slang image resize, crop, thumbnail, PNG/BMP codecs, header-only format/dimension probe (PNG/JPEG/WebP/GIF/BMP), and lossless EXIF/metadata stripping for user uploads.
+- [x] **15. `dolphlabs/pdf`** (`v0.1.0`):
+  Pure-Slang programmatic PDF 1.4 generation with Standard 14 fonts, styled tables, FlateDecode compression, and RGB image embedding for invoices, receipts, and reports.
