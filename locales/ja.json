@@ -274,6 +274,7 @@
   "eco.queue": "バックグラウンドジョブ（Memory/Redis/Postgres）：cron、バックオフ、DLQ、ワーカー",
   "eco.image": "純Slang画像処理：PNG/BMP、リサイズ、サムネイル、トリミング、EXIF削除",
   "eco.pdf": "PDF 1.4生成：請求書、テーブル、FlateDecode圧縮、RGB画像埋込み",
+  "eco.secrets": "統合シークレット管理：Vault (KV v2/v1)、AWS/GCP Secret Manager、TTLキャッシュ",
   "eco.sendbyte": "SendByte のメール API。Webhook は zokor で検証",
   "eco.any_git_name": "任意の git リポジトリ",
   "eco.any_git": "<code>pkg</code> の行とタグだけ。ハッシュは <code>slang.lock</code> が保持",
