@@ -1993,6 +1993,25 @@
       "pkg_line": "pkg discovery git https://github.com/dolphlabs/discovery.git tag v0.1.0 dir src/discovery"
     },
     {
+      "name": "dynamodb",
+      "kind": "package",
+      "category": "Cloud & Storage",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/dynamodb",
+      "dir": "src/dynamodb",
+      "summary": "AWS DynamoDB client over stdlib/sigv4 with Get/Put/Update/Delete, conditional writes, Query/Scan, Batch, and TransactWriteItems.",
+      "keywords": [
+        "aws",
+        "dynamodb",
+        "nosql",
+        "sigv4",
+        "database",
+        "cloud"
+      ],
+      "pkg_line": "pkg dynamodb git https://github.com/dolphlabs/dynamodb.git tag v0.1.0 dir src/dynamodb"
+    },
+    {
       "name": "flutterwave",
       "kind": "package",
       "category": "Payments",
@@ -2186,6 +2205,27 @@
         "notifications"
       ],
       "pkg_line": "pkg push git https://github.com/dolphlabs/push.git tag v0.1.0 dir src/push"
+    },
+    {
+      "name": "queue",
+      "kind": "package",
+      "category": "Background Jobs",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/queue",
+      "dir": "src/queue",
+      "summary": "Background job queue (Memory, Redis, Postgres SKIP LOCKED) with retries, exponential backoff, 5-field cron schedules, DLQ, and worker pools.",
+      "keywords": [
+        "queue",
+        "jobs",
+        "worker",
+        "cron",
+        "backoff",
+        "dlq",
+        "redis",
+        "postgres"
+      ],
+      "pkg_line": "pkg queue git https://github.com/dolphlabs/queue.git tag v0.1.0 dir src/queue"
     },
     {
       "name": "sns",
