@@ -38,10 +38,10 @@ Work top to bottom and tick items off as each package ships:
 
 ## 4. Cloud & Background Jobs
 
-- [ ] **12. `dolphlabs/dynamodb`**:
-  AWS DynamoDB client over `stdlib/sigv4` (queries, scans, conditional writes, transactions, streams).
-- [ ] **13. `dolphlabs/queue`**:
-  Standalone Redis- or Postgres-backed background job queue with retries, exponential backoff, cron schedules, dead-letter queues, and worker pools.
+- [x] **12. `dolphlabs/dynamodb`** (`v0.1.0`):
+  AWS DynamoDB client over `stdlib/sigv4` (GetItem, PutItem, UpdateItem, DeleteItem, Query, Scan, conditional writes, batch, transactions).
+- [x] **13. `dolphlabs/queue`** (`v0.1.0`):
+  Standalone Memory-, Redis-, or Postgres-backed background job queue with retries, exponential backoff, 5-field cron schedules, dead-letter queues, and concurrent worker pools.
 
 ## 5. Media & Documents
 
