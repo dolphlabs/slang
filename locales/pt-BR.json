@@ -269,6 +269,7 @@
   "eco.paystack": "API Paystack: transações, planos, transferências e webhooks HMAC-SHA512",
   "eco.flutterwave": "Flutterwave v3: pagamentos, transferências, contas virtuais e webhooks",
   "eco.bachs": "Bachs (bachs.io): checkout, cobranças, repasses e roteamento live/sandbox",
+  "eco.push": "Push mobile e web: APNs via HTTP/2, FCM HTTP v1 (OAuth2) e Web Push (VAPID)",
   "eco.sendbyte": "API de e-mail SendByte; webhooks verificados no zokor",
   "eco.any_git_name": "qualquer repositório git",
   "eco.any_git": "Uma linha <code>pkg</code> e uma tag; o <code>slang.lock</code> guarda o hash",
