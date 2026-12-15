@@ -2089,6 +2089,27 @@
       "pkg_line": "pkg grpc git https://github.com/dolphlabs/grpc.git tag v0.3.0 dir src/grpc"
     },
     {
+      "name": "image",
+      "kind": "package",
+      "category": "Media & Documents",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/image",
+      "dir": "src/image",
+      "summary": "Pure-Slang image processing: PNG/BMP codecs, bilinear resize, thumbnail, crop, rotate, header probing, and lossless EXIF/metadata stripping.",
+      "keywords": [
+        "image",
+        "png",
+        "bmp",
+        "jpeg",
+        "exif",
+        "resize",
+        "thumbnail",
+        "crop"
+      ],
+      "pkg_line": "pkg image git https://github.com/dolphlabs/image.git tag v0.1.0 dir src/image"
+    },
+    {
       "name": "jwt",
       "kind": "package",
       "category": "Auth & Security",
@@ -2185,6 +2206,25 @@
         "africa"
       ],
       "pkg_line": "pkg paystack git https://github.com/dolphlabs/paystack.git tag v0.1.0 dir src/paystack"
+    },
+    {
+      "name": "pdf",
+      "kind": "package",
+      "category": "Media & Documents",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/pdf",
+      "dir": "src/pdf",
+      "summary": "Pure-Slang programmatic PDF 1.4 generator with Standard 14 fonts, styled tables, FlateDecode streams, and RGB image embedding.",
+      "keywords": [
+        "pdf",
+        "invoice",
+        "receipt",
+        "report",
+        "document",
+        "table"
+      ],
+      "pkg_line": "pkg pdf git https://github.com/dolphlabs/pdf.git tag v0.1.0 dir src/pdf"
     },
     {
       "name": "push",
