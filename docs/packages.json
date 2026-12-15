@@ -2268,6 +2268,27 @@
       "pkg_line": "pkg queue git https://github.com/dolphlabs/queue.git tag v0.1.0 dir src/queue"
     },
     {
+      "name": "secrets",
+      "kind": "package",
+      "category": "Auth & Security",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/secrets",
+      "dir": "src/secrets",
+      "summary": "Unified secret-manager client for HashiCorp Vault (KV v2/v1), AWS Secrets Manager (SigV4), and GCP Secret Manager (OAuth2) with TTL caching and rotation.",
+      "keywords": [
+        "secrets",
+        "vault",
+        "aws",
+        "gcp",
+        "kms",
+        "rotation",
+        "cache",
+        "security"
+      ],
+      "pkg_line": "pkg secrets git https://github.com/dolphlabs/secrets.git tag v0.1.0 dir src/secrets"
+    },
+    {
       "name": "sns",
       "kind": "package",
       "category": "Cloud & Storage",
