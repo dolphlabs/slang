@@ -274,6 +274,7 @@
   "eco.queue": "Trabajos en segundo plano (Memoria, Redis, Postgres): cron, reintentos, DLQ y workers",
   "eco.image": "Imágenes en Slang puro: PNG/BMP, redimensionar, miniaturas, recorte y limpieza EXIF",
   "eco.pdf": "PDF 1.4 programático: facturas, tablas, FlateDecode e imágenes RGB",
+  "eco.secrets": "Secretos unificados: Vault (KV v2/v1), AWS Secrets Manager, GCP Secret Manager y caché TTL",
   "eco.sendbyte": "API de correo SendByte; webhooks verificados en zokor",
   "eco.any_git_name": "cualquier repositorio git",
   "eco.any_git": "Una línea <code>pkg</code> y una etiqueta; <code>slang.lock</code> guarda el hash",
