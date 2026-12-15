@@ -2168,6 +2168,26 @@
       "pkg_line": "pkg paystack git https://github.com/dolphlabs/paystack.git tag v0.1.0 dir src/paystack"
     },
     {
+      "name": "push",
+      "kind": "package",
+      "category": "Messaging",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/push",
+      "dir": "src/push",
+      "summary": "Mobile and web push notifications: APNs over HTTP/2 (cached ES256 JWT), FCM HTTP v1 (RS256 OAuth2 service account), and Web Push (VAPID ES256).",
+      "keywords": [
+        "push",
+        "apns",
+        "fcm",
+        "firebase",
+        "webpush",
+        "vapid",
+        "notifications"
+      ],
+      "pkg_line": "pkg push git https://github.com/dolphlabs/push.git tag v0.1.0 dir src/push"
+    },
+    {
       "name": "sns",
       "kind": "package",
       "category": "Cloud & Storage",
