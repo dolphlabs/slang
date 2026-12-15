@@ -33,8 +33,8 @@ Work top to bottom and tick items off as each package ships:
   Standalone OpenTelemetry OTLP/HTTP (protobuf + JSON) exporter for traces, metrics, and logs to Grafana Tempo/Loki/Mimir, Datadog, or Honeycomb.
 - [ ] **10. `dolphlabs/sentry`**:
   Error & panic reporting SDK (Sentry Envelope API, tags, breadcrumbs, `zokor` middleware hook).
-- [ ] **11. `dolphlabs/secrets`**:
-  Unified secret-manager client for HashiCorp Vault, AWS Secrets Manager (`stdlib/sigv4`), and GCP Secret Manager with TTL caching and rotation.
+- [x] **11. `dolphlabs/secrets`** (`v0.1.0`):
+  Unified secret-manager client for HashiCorp Vault (KV v2/v1 + Enterprise namespaces), AWS Secrets Manager (`stdlib/sigv4`), GCP Secret Manager (RS256 OAuth2), and Memory with mutex-guarded TTL caching and rotation.
 
 ## 4. Cloud & Background Jobs
 
