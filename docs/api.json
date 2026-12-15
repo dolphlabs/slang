@@ -22098,11 +22098,11 @@
       "name": "queue",
       "kind": "package",
       "category": "Background Jobs",
-      "version": "0.1.0",
-      "tag": "v0.1.0",
+      "version": "0.1.1",
+      "tag": "v0.1.1",
       "repo": "https://github.com/dolphlabs/queue",
       "dir": "src/queue",
-      "summary": "Background job queue (Memory, Redis, Postgres SKIP LOCKED) with retries, exponential backoff, 5-field cron schedules, DLQ, and worker pools.",
+      "summary": "Background job queue (Memory, Redis, Postgres SKIP LOCKED, or custom Store[C] backends) with retries, exponential backoff, 5-field cron schedules, DLQ, and worker pools.",
       "keywords": [
         "queue",
         "jobs",
@@ -22113,7 +22113,7 @@
         "redis",
         "postgres"
       ],
-      "pkg_line": "pkg queue git https://github.com/dolphlabs/queue.git tag v0.1.0 dir src/queue"
+      "pkg_line": "pkg queue git https://github.com/dolphlabs/queue.git tag v0.1.1 dir src/queue"
     },
     {
       "name": "secrets",
