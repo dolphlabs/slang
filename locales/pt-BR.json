@@ -30,7 +30,7 @@
   "search.empty": "Nada corresponde a “{query}”.",
   "search.unavailable": "A pesquisa fica disponível quando a documentação for publicada com o site.",
   "search.pages": "Páginas",
-  "hero.pill_long": "319k req/s HTTP (1,39 ms p99), netpoll nos workers kqueue e builds --dev mais rápidos",
+  "hero.pill_long": "QUIC e HTTP/3, endurecimento TLS em produção, zstd/brotli/lz4 e rede de baixo nível",
   "hero.pill_short": "Novidades",
   "hero.title_1": "Diga em slang.",
   "hero.title_2": "Entregue como C.",

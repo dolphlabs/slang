@@ -30,7 +30,7 @@
   "search.empty": "「{query}」に一致するものはありません。",
   "search.unavailable": "検索は、ドキュメントがサイトと一緒にデプロイされると使えます。",
   "search.pages": "ページ",
-  "hero.pill_long": "319k req/s HTTP（1.39ms p99）、kqueue ワーカー netpoll、より高速な --dev ビルド",
+  "hero.pill_long": "QUIC・HTTP/3、本番向け TLS 強化、zstd/brotli/lz4、低レベルネットワーキング",
   "hero.pill_short": "新機能",
   "hero.title_1": "slang で書く。",
   "hero.title_2": "C として届ける。",

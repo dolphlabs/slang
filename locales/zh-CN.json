@@ -30,7 +30,7 @@
   "search.empty": "没有与“{query}”匹配的内容。",
   "search.unavailable": "文档随站点一起部署后即可使用搜索。",
   "search.pages": "页面",
-  "hero.pill_long": "319k req/s HTTP（1.39ms p99）、kqueue 工作线程 netpoll、更快的 --dev 构建",
+  "hero.pill_long": "QUIC 与 HTTP/3、生产级 TLS 加固、zstd/brotli/lz4 以及底层网络支持",
   "hero.pill_short": "新特性",
   "hero.title_1": "用 slang 写出来。",
   "hero.title_2": "以 C 的形态交付。",
