@@ -275,6 +275,8 @@
   "eco.image": "Images en Slang pur : PNG/BMP, redimensionnement, miniatures, recadrage et EXIF",
   "eco.pdf": "PDF 1.4 programmatique : factures, tableaux, FlateDecode et images RGB",
   "eco.secrets": "Secrets unifiés : Vault (KV v2/v1), AWS Secrets Manager, GCP Secret Manager, cache TTL",
+  "eco.otlp": "OpenTelemetry OTLP/HTTP : traces, métriques et logs vers Tempo, Datadog, Honeycomb",
+  "eco.sentry": "API Envelope Sentry : suivi d'erreurs et panics avec tags et breadcrumbs",
   "eco.sendbyte": "API e-mail SendByte ; webhooks vérifiés dans zokor",
   "eco.any_git_name": "tout dépôt git",
   "eco.any_git": "Une ligne <code>pkg</code> et une étiquette ; <code>slang.lock</code> garde le hash",
