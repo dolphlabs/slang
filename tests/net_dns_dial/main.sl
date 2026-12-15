@@ -184,11 +184,32 @@ fn serve_tcp(f: FakeDns) {
 }
 
 fn start_fake_dns() -> FakeDns {
-    let ur = net.udp_bind("127.0.0.1", 0);
-    guard let ufd = ur else let e = err_of(ur) { die("udp_bind: " + e); return FakeDns { mu: make_mutex(), udp: -1 as i32, tcp: -1 as i32, port: 0, zone: {}, nx: {}, soa: none, silent: false, truncate: false, slow_aaaa_ms: 0, queries: 0, tcp_queries: 0, stop: false }; }
-    let port = net.port(ufd) ?? 0;
-    let lr = net.listen_with("127.0.0.1", port, "");
-    guard let lfd = lr else let e = err_of(lr) { die("listen tcp dns: " + e); exit(1); return FakeDns { mu: make_mutex(), udp: ufd, tcp: -1 as i32, port: port, zone: {}, nx: {}, soa: none, silent: false, truncate: false, slow_aaaa_ms: 0, queries: 0, tcp_queries: 0, stop: false }; }
+    let ufd = -1 as i32;
+    let lfd = -1 as i32;
+    let port = 0;
+    let last_err = "";
+    for _attempt in 0..32 {
+        let ur = net.udp_bind("127.0.0.1", 0);
+        guard let cand_u = ur else let e = err_of(ur) {
+            last_err = "udp_bind: " + e;
+            continue;
+        }
+        let cand_p = net.port(cand_u) ?? 0;
+        let lr = net.listen_with("127.0.0.1", cand_p, "");
+        if let cand_l = lr {
+            ufd = cand_u;
+            lfd = cand_l;
+            port = cand_p;
+            break;
+        } else {
+            last_err = "listen tcp dns: " + err_of(lr);
+            net.close(cand_u);
+        }
+    }
+    if ufd < 0 || lfd < 0 {
+        die(last_err);
+        exit(1);
+    }
     let f = FakeDns {
         mu: make_mutex(), udp: ufd, tcp: lfd, port: port,
         zone: {}, nx: {}, soa: none,
