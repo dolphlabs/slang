@@ -205,6 +205,18 @@
       "pkg_line": "pkg opensearch git https://github.com/dolphlabs/opensearch.git tag v0.1.0 dir src/opensearch"
     },
     {
+      "name": "otlp",
+      "kind": "package",
+      "category": "Observability",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/otlp",
+      "dir": "src/otlp",
+      "summary": "Standalone OpenTelemetry OTLP/HTTP exporter for traces, metrics, and logs to Grafana Tempo/Loki/Mimir, Datadog, or Honeycomb.",
+      "keywords": ["opentelemetry", "otlp", "tracing", "metrics", "logs", "observability"],
+      "pkg_line": "pkg otlp git https://github.com/dolphlabs/otlp.git tag v0.1.0 dir src/otlp"
+    },
+    {
       "name": "paystack",
       "kind": "package",
       "category": "Payments",
@@ -263,6 +275,18 @@
       "summary": "Unified secret-manager client for HashiCorp Vault (KV v2/v1), AWS Secrets Manager (SigV4), and GCP Secret Manager (OAuth2) with TTL caching and rotation.",
       "keywords": ["secrets", "vault", "aws", "gcp", "kms", "rotation", "cache", "security"],
       "pkg_line": "pkg secrets git https://github.com/dolphlabs/secrets.git tag v0.1.0 dir src/secrets"
+    },
+    {
+      "name": "sentry",
+      "kind": "package",
+      "category": "Observability",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "repo": "https://github.com/dolphlabs/sentry",
+      "dir": "src/sentry",
+      "summary": "Zero-dependency Sentry Envelope API SDK for error & panic reporting with tags, breadcrumbs, and zokor HTTP error helpers.",
+      "keywords": ["sentry", "errors", "panics", "monitoring", "observability", "envelope"],
+      "pkg_line": "pkg sentry git https://github.com/dolphlabs/sentry.git tag v0.1.0 dir src/sentry"
     },
     {
       "name": "sns",
