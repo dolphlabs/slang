@@ -2560,7 +2560,7 @@ char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
     for (int i = 0; i < nlive_pending; i++)
         nroots += count_gc_root_exprs(
             cg, pending_type(cg, live_set_pending(e->live_set, i)));
-    if (nroots == 0) {
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER || nroots == 0) {
         if (!has_prelude)
             return inner;
         return xasprintf("({ %s%s; })", prelude, inner);

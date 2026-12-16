@@ -195,7 +195,7 @@ static inline sl_rc_prefix *sl_prefix_of(void *p) {
     return ((sl_rc_prefix *)p) - 1;
 }
 
-SL_API_INLINE void *sl_rc_alloc(size_t payload_size, uint16_t type_id, uint8_t flags) {
+SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8_t flags, int zero) {
     size_t need = sizeof(sl_rc_prefix) + payload_size;
     int cls = sl_rc_size_class(need);
     size_t alloc_sz = (cls >= 0) ? sl_rc_class_sizes[cls] : need;
@@ -224,7 +224,7 @@ SL_API_INLINE void *sl_rc_alloc(size_t payload_size, uint16_t type_id, uint8_t f
     pre->hdr.color = SL_ORC_BLACK;
 
     void *payload = (void *)(pre + 1);
-    if (payload_size > 0)
+    if (zero && payload_size > 0)
         memset(payload, 0, payload_size);
 
 #ifdef SL_MEM_VERIFY
@@ -232,6 +232,14 @@ SL_API_INLINE void *sl_rc_alloc(size_t payload_size, uint16_t type_id, uint8_t f
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_alloc, alloc_sz, __ATOMIC_RELAXED);
 #endif
     return payload;
+}
+
+SL_API_INLINE void *sl_rc_alloc(size_t payload_size, uint16_t type_id, uint8_t flags) {
+    return sl_rc_alloc_raw(payload_size, type_id, flags, 1);
+}
+
+SL_API_INLINE void *sl_rc_alloc_uninit(size_t payload_size, uint16_t type_id, uint8_t flags) {
+    return sl_rc_alloc_raw(payload_size, type_id, flags, 0);
 }
 
 static void sl_rc_free_block(void *p) {

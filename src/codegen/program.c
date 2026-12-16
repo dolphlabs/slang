@@ -74,8 +74,10 @@ void emit_prelude(CG *cg) {
         emit_runtime_file(cg, "sl_rc.c");
         emit_runtime_file(cg, "sl_arena.c");
         emit_runtime_file(cg, "sl_orc.c");
+        emit_runtime_file(cg, "sl_tritier_compat.c");
+    } else {
+        emit_runtime_file(cg, "sl_gc.c");
     }
-    emit_runtime_file(cg, "sl_gc.c");
     emit_runtime_file(cg, "sl_ryu_tables.c"); /* float digits, for sl_containers.c */
     emit_runtime_file(cg, "sl_ryu.c");
     emit_runtime_file(cg, "sl_containers.c");
