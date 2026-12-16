@@ -17,7 +17,11 @@
 #define SL_API_INLINE static inline
 #endif
 #ifndef SL_GC_NO_ASAN
+#if defined(__clang__) || defined(__GNUC__)
+#define SL_GC_NO_ASAN __attribute__((no_sanitize("address")))
+#else
 #define SL_GC_NO_ASAN
+#endif
 #endif
 
 /* Dummy GC stats (always 0 pauses / 0 majors under Tri-Tier). */

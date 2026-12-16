@@ -1983,6 +1983,17 @@ void gen_stmt(CG *cg, Stmt *s) {
                                s->as.assign.value, &prelude);
             cg->ambient_count = ambient_mark;
             char *at = panic_at(cg, s->line);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                const char *ret_s =
+                    (type_is_rc_managed(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
+                        ? xasprintf("sl_retain((void *)(%s)); ", val)
+                        : "";
+                emit_line(cg,
+                          "%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
+                          "(%s)(%s);",
+                          prelude.data, ret_s, ec, b, i, ec, at, ec, val);
+                break;
+            }
             emit_line(cg,
                       "%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
                       "(%s)(%s);",
@@ -3027,6 +3038,12 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *a = gen_expr(cg, call->as.call.args[i]);
             a = maybe_cast(cg, sig->param_slang[i], at, a);
             emit_line(cg, "_sl_sa%d.a%d = %s;", id, i, a);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                type_is_rc_managed(cg, sig->param_slang[i])) {
+                emit_line(cg, "sl_mark_shared_deep((void *)_sl_sa%d.a%d);", id, i);
+                if (!expr_is_rc_fresh(call->as.call.args[i]))
+                    emit_line(cg, "sl_retain((void *)_sl_sa%d.a%d);", id, i);
+            }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);
             /* the temp a later argument's safepoint roots this one by:

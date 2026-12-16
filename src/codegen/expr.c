@@ -610,9 +610,16 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         v = sequence_one(cg, seq_id, 1, ctype_of(cg, elem), elem, v,
                          e->as.call.args[1], &prelude);
         int id = cg->tmp_id++;
+        const char *rc_send = "";
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            type_is_rc_managed(cg, elem)) {
+            rc_send = expr_is_rc_fresh(e->as.call.args[1])
+                          ? xasprintf("sl_mark_shared_deep((void *)_sl_cv%d); ", id)
+                          : xasprintf("sl_mark_shared_deep((void *)_sl_cv%d); sl_retain((void *)_sl_cv%d); ", id, id);
+        }
         char *inner = xasprintf(
-            "({ %s _sl_cv%d = %s; sl_chan_send(%s, &_sl_cv%d); })",
-            ctype_of(cg, elem), id, v, ch, id);
+            "({ %s _sl_cv%d = %s; %ssl_chan_send(%s, &_sl_cv%d); })",
+            ctype_of(cg, elem), id, v, rc_send, ch, id);
         /* Tier 10: see push's own comment (above) -- sl_chan_send is a
          * native C helper with no bracket of its own; ch/v must still
          * be ambiently registered when wrap_safepoint builds this
@@ -2028,7 +2035,14 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
     for (int i = 0; i < n; i++) {
         if (i)
             sb_append(&sb, ", ");
-        sb_append(&sb, names[i]);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            type_is_rc_managed(cg, t0) &&
+            !expr_is_rc_fresh(e->as.list.elems[i])) {
+            sb_append(&sb, xasprintf("({ %s _sl_le = %s; sl_retain((void *)_sl_le); _sl_le; })",
+                                     ec, names[i]));
+        } else {
+            sb_append(&sb, names[i]);
+        }
     }
     sb_append(&sb, "}; sl_arr_from(_sl_e, ");
     sb_append(&sb, xasprintf("%d", e->as.list.nelems));
@@ -2371,6 +2385,12 @@ char *gen_expr(CG *cg, Expr *e) {
             char *a = gen_expr(cg, call->as.call.args[i]);
             a = maybe_cast(cg, sig->param_slang[i], at, a);
             sb_append(&prelude, xasprintf("_sl_sa%d.a%d = %s; ", id, i, a));
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                type_is_rc_managed(cg, sig->param_slang[i])) {
+                sb_append(&prelude, xasprintf("sl_mark_shared_deep((void *)_sl_sa%d.a%d); ", id, i));
+                if (!expr_is_rc_fresh(call->as.call.args[i]))
+                    sb_append(&prelude, xasprintf("sl_retain((void *)_sl_sa%d.a%d); ", id, i));
+            }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);
             /* A later argument with a call has this one live across it
