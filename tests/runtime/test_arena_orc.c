@@ -49,38 +49,38 @@ static const sl_type_desc orc_types[3] = {
 };
 
 static void test_arena_1m_loop_rewind_flat_memory(void) {
-    sl_arena a;
-    sl_arena_init(&a);
+    sl_t2_arena a;
+    sl_t2_arena_init(&a);
     for (int i = 0; i < 1000000; i++) {
-        sl_arena_mark m = sl_arena_save(&a);
-        int *x = (int *)sl_arena_alloc(&a, 64, TID_RAW);
+        sl_t2_arena_mark m = sl_t2_arena_save(&a);
+        int *x = (int *)sl_t2_arena_alloc(&a, 64, TID_RAW);
         *x = i;
         /* Retain/release on arena-backed pointer must be a safe no-op. */
         sl_retain(x);
         sl_release(x);
-        sl_arena_rewind(&a, m);
+        sl_t2_arena_rewind(&a, m);
     }
     /* Peak memory across 1,000,000 iterations must stay tiny (1 slab). */
     assert(a.bytes_live == 0);
     assert(a.bytes_peak <= 256);
-    sl_arena_destroy(&a);
+    sl_t2_arena_destroy(&a);
 }
 
 static void test_arena_spill_and_nested_marks(void) {
-    sl_arena a;
-    sl_arena_init(&a);
-    sl_arena_mark m0 = sl_arena_save(&a);
-    void *small = sl_arena_alloc(&a, 128, TID_RAW);
+    sl_t2_arena a;
+    sl_t2_arena_init(&a);
+    sl_t2_arena_mark m0 = sl_t2_arena_save(&a);
+    void *small = sl_t2_arena_alloc(&a, 128, TID_RAW);
     assert(small != NULL);
-    sl_arena_mark m1 = sl_arena_save(&a);
+    sl_t2_arena_mark m1 = sl_t2_arena_save(&a);
     /* Oversized 100 KB spill */
-    void *big = sl_arena_alloc(&a, 100 * 1024, TID_RAW);
+    void *big = sl_t2_arena_alloc(&a, 100 * 1024, TID_RAW);
     assert(big != NULL);
-    sl_arena_rewind(&a, m1);
+    sl_t2_arena_rewind(&a, m1);
     assert(a.spills == NULL);
-    sl_arena_rewind(&a, m0);
+    sl_t2_arena_rewind(&a, m0);
     assert(a.bytes_live == 0);
-    sl_arena_destroy(&a);
+    sl_t2_arena_destroy(&a);
 }
 
 static void test_orc_reclaims_cycle_and_acyclic_child(void) {

@@ -68,4 +68,24 @@ typedef struct sl_mem_stats {
     uint64_t arena_bytes_peak;
 } sl_mem_stats;
 
+/* Tier 2 bump-pointer arena public structs (defined here so --dev split
+ * headers see them without duplicating sl_arena.c). */
+typedef struct sl_t2_arena_slab  sl_t2_arena_slab;
+typedef struct sl_t2_arena_spill sl_t2_arena_spill;
+
+typedef struct sl_t2_arena {
+    sl_t2_arena_slab  *cur;
+    sl_t2_arena_slab  *reserve;
+    sl_t2_arena_spill *spills;
+    size_t             bytes_live;
+    size_t             bytes_peak;
+} sl_t2_arena;
+
+typedef struct sl_t2_arena_mark {
+    sl_t2_arena_slab  *slab;
+    size_t             used;
+    sl_t2_arena_spill *spill;
+    size_t             bytes_live;
+} sl_t2_arena_mark;
+
 #endif /* SL_MEM_H */

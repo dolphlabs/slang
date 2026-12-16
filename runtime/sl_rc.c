@@ -13,7 +13,9 @@
  * - Iterative drop worklist prevents C stack overflow on deep object graphs.
  */
 
+#ifndef SL_MEM_H
 #include "sl_mem.h"
+#endif
 
 #include <pthread.h>
 #include <stdio.h>

@@ -43,6 +43,8 @@ typedef struct {
     char *name;          /* simple name within its package */
     int is_pub;
     int is_gc;
+    int type_id;         /* 1-based index into sl_tritier_type_table[] */
+    int is_cyclic;       /* 1 if reachable from itself in the type graph */
     char **fields;
     const char **ftypes; /* canonical slang field types */
     char **ftags;        /* raw struct tag per field, or NULL */
@@ -71,6 +73,8 @@ typedef struct StructTmpl {
     char *name;
     int is_pub;
     int is_gc;
+    int type_id;         /* 1-based index into sl_tritier_type_table[] */
+    int is_cyclic;       /* 1 if reachable from itself in the type graph */
     char **tparams;
     int ntparams;
     char **fields;
@@ -147,6 +151,7 @@ typedef struct {
     const char *slang;
     const char *ctype;
     int drop;
+    int rc_owned;
     int stack;
     int moved;
     int scope_depth;
@@ -991,6 +996,8 @@ void move_reinit(CG *cg, const char *name);
 void emit_drop_flag(CG *cg, const char *name);
 void emit_drop_overwrite(CG *cg, const char *name);
 void emit_scope_drops(CG *cg, int from);
+int  expr_is_rc_fresh(Expr *e);
+int  struct_has_rc_fields(CG *cg, StructDef *sd);
 void emit_drop_ty(CG *cg, const char *cexpr, const char *ty, int stack);
 void emit_line(CG *cg, const char *fmt, ...);
 int is_builtin_name(const char *name);

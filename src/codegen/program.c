@@ -62,12 +62,19 @@ int codegen_get_mem_verify(void) {
 }
 
 void emit_prelude(CG *cg) {
-    if (g_mem_mode == SL_MEM_MODE_TRITIER)
+    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
         emit_line(cg, "#define SL_MEM_TRITIER 1");
+        emit_line(cg, "#define SL_ORC_ENABLED 1");
+    }
     if (g_mem_verify)
         emit_line(cg, "#define SL_MEM_VERIFY 1");
     emit_runtime_file(cg, "sl_mem.h");
     emit_runtime_file(cg, "sl_core.c");
+    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
+        emit_runtime_file(cg, "sl_rc.c");
+        emit_runtime_file(cg, "sl_arena.c");
+        emit_runtime_file(cg, "sl_orc.c");
+    }
     emit_runtime_file(cg, "sl_gc.c");
     emit_runtime_file(cg, "sl_ryu_tables.c"); /* float digits, for sl_containers.c */
     emit_runtime_file(cg, "sl_ryu.c");
@@ -919,6 +926,269 @@ void emit_struct_tracers(CG *cg) {
         emit_line(cg, "}");
         emit_line(cg, "");
     }
+}
+
+/* ---- Tri-Tier Type Table, Drop/Share/Visit Codegen & Static Acyclicity ---- */
+
+static int struct_index_of(CG *cg, const char *canon) {
+    for (int i = 0; i < cg->structs.count; i++) {
+        if (!strcmp(cg->structs.items[i]->canonical, canon))
+            return i;
+    }
+    return -1;
+}
+
+static int type_reaches_struct(CG *cg, const char *t, int target, uint8_t *vis);
+
+static int struct_fields_reach(CG *cg, StructDef *sd, int target, uint8_t *vis) {
+    for (int i = 0; i < sd->nfields; i++) {
+        if (type_reaches_struct(cg, sd->ftypes[i], target, vis))
+            return 1;
+    }
+    return 0;
+}
+
+static int type_reaches_struct(CG *cg, const char *t, int target, uint8_t *vis) {
+    if (!t || !t[0]) return 0;
+    if (is_opt(t))
+        return type_reaches_struct(cg, opt_inner(t), target, vis);
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        return type_reaches_struct(cg, tv, target, vis) ||
+               type_reaches_struct(cg, te, target, vis);
+    }
+    if (is_arr(t))
+        return type_reaches_struct(cg, arr_elem(t), target, vis);
+    if (is_map(t)) {
+        char *tk, *tv;
+        map_kv(t, &tk, &tv);
+        return type_reaches_struct(cg, tk, target, vis) ||
+               type_reaches_struct(cg, tv, target, vis);
+    }
+    if (is_tagged_enum(cg, t)) {
+        EnumDef *ed = enum_find_canon(cg, t);
+        if (ed) {
+            for (int v = 0; v < ed->nvariants; v++) {
+                for (int f = 0; f < ed->v_ntypes[v]; f++) {
+                    if (type_reaches_struct(cg, ed->v_types[v][f], target, vis))
+                        return 1;
+                }
+            }
+        }
+        return 0;
+    }
+    int idx = struct_index_of(cg, t);
+    if (idx < 0) return 0;
+    if (idx == target) return 1;
+    if (vis[idx]) return 0;
+    vis[idx] = 1;
+    return struct_fields_reach(cg, cg->structs.items[idx], target, vis);
+}
+
+static void compute_struct_cycles(CG *cg) {
+    int n = cg->structs.count;
+    uint8_t *vis = n > 0 ? (uint8_t *)xmalloc((size_t)n) : NULL;
+    for (int i = 0; i < n; i++) {
+        StructDef *sd = cg->structs.items[i];
+        sd->type_id = i + 1;
+        sd->is_cyclic = 0;
+        if (!sd->is_gc) continue;
+        memset(vis, 0, (size_t)n);
+        if (struct_fields_reach(cg, sd, i, vis))
+            sd->is_cyclic = 1;
+    }
+    free(vis);
+}
+
+static int type_has_rc_fields(CG *cg, const char *t);
+
+int struct_has_rc_fields(CG *cg, StructDef *sd) {
+    for (int i = 0; i < sd->nfields; i++) {
+        if (type_has_rc_fields(cg, sd->ftypes[i]))
+            return 1;
+    }
+    return 0;
+}
+
+static int type_has_rc_fields(CG *cg, const char *t) {
+    if (!t || !t[0]) return 0;
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd) {
+        if (sd->is_gc) return 1;
+        return struct_has_rc_fields(cg, sd);
+    }
+    if (is_opt(t)) return type_has_rc_fields(cg, opt_inner(t));
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        return type_has_rc_fields(cg, tv) || type_has_rc_fields(cg, te);
+    }
+    if (is_tagged_enum(cg, t)) {
+        EnumDef *ed = enum_find_canon(cg, t);
+        if (!ed) return 0;
+        for (int v = 0; v < ed->nvariants; v++)
+            for (int f = 0; f < ed->v_ntypes[v]; f++)
+                if (type_has_rc_fields(cg, ed->v_types[v][f]))
+                    return 1;
+    }
+    return 0;
+}
+
+static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) {
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd && sd->is_gc) {
+        if (mode == 0) {
+            emit_line(cg, "if (o->%s) { sl_release((void *)o->%s); o->%s = NULL; }",
+                      path, path, path);
+        } else if (mode == 1) {
+            emit_line(cg, "sl_mark_shared_deep((void *)o->%s);", path);
+        } else {
+            emit_line(cg, "if (o->%s) cb((void *)o->%s, ctx);", path, path);
+        }
+        return;
+    }
+    if (is_opt(t)) {
+        const char *in = opt_inner(t);
+        if (!type_has_rc_fields(cg, in)) return;
+        emit_line(cg, "if (o->%s.has) {", path);
+        cg->indent++;
+        emit_rc_value_op(cg, xasprintf("%s.v", path), in, mode);
+        cg->indent--;
+        emit_line(cg, "}");
+        return;
+    }
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        int hv = type_has_rc_fields(cg, tv);
+        int he = type_has_rc_fields(cg, te);
+        if (!hv && !he) return;
+        emit_line(cg, "if (o->%s.ok) {", path);
+        cg->indent++;
+        if (hv) emit_rc_value_op(cg, xasprintf("%s.v", path), tv, mode);
+        cg->indent--;
+        emit_line(cg, "} else {");
+        cg->indent++;
+        if (he) emit_rc_value_op(cg, xasprintf("%s.e", path), te, mode);
+        cg->indent--;
+        emit_line(cg, "}");
+        return;
+    }
+    if (is_tagged_enum(cg, t)) {
+        EnumDef *ed = enum_find_canon(cg, t);
+        if (!ed) return;
+        emit_line(cg, "switch (o->%s.tag) {", path);
+        cg->indent++;
+        for (int v = 0; v < ed->nvariants; v++) {
+            int any = 0;
+            for (int f = 0; f < ed->v_ntypes[v]; f++) {
+                if (type_has_rc_fields(cg, ed->v_types[v][f])) { any = 1; break; }
+            }
+            if (!any) continue;
+            emit_line(cg, "case %d: {", (int)ed->values[v]);
+            cg->indent++;
+            for (int f = 0; f < ed->v_ntypes[v]; f++) {
+                if (type_has_rc_fields(cg, ed->v_types[v][f]))
+                    emit_rc_value_op(cg, xasprintf("%s.u.v%d._%d", path, v, f),
+                                     ed->v_types[v][f], mode);
+            }
+            emit_line(cg, "break;");
+            cg->indent--;
+            emit_line(cg, "}");
+        }
+        emit_line(cg, "default: break;");
+        cg->indent--;
+        emit_line(cg, "}");
+        return;
+    }
+    if (sd && !sd->is_gc) {
+        for (int i = 0; i < sd->nfields; i++) {
+            if (!type_has_rc_fields(cg, sd->ftypes[i])) continue;
+            const char *fn = sanitize_ident(sd->fields[i]);
+            const char *subp = path[0] ? xasprintf("%s.%s", path, fn) : fn;
+            emit_rc_value_op(cg, subp, sd->ftypes[i], mode);
+        }
+    }
+}
+
+static void emit_tritier_type_table(CG *cg) {
+    if (g_mem_mode != SL_MEM_MODE_TRITIER)
+        return;
+    compute_struct_cycles(cg);
+
+    for (int i = 0; i < cg->structs.count; i++) {
+        StructDef *sd = cg->structs.items[i];
+        if (!sd->is_gc || !struct_has_rc_fields(cg, sd))
+            continue;
+        char *m = mangle_struct(sd->canonical);
+        const char *qual = (cg->split_emit_mode == 3) ? "" : "static ";
+        if (cg->split_emit_mode == 3) {
+            StrBuf *prev = cg_use_hdr(cg);
+            emit_line(cg, "extern void sl_drop_%s(void *p);", m);
+            emit_line(cg, "extern void sl_share_%s(void *p);", m);
+            if (sd->is_cyclic)
+                emit_line(cg, "extern void sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx);", m);
+            cg->out = prev;
+            dev_unit_maybe_flush(cg, cg->dev_unit_target);
+        }
+        emit_line(cg, "%svoid sl_drop_%s(void *p) {", qual, m);
+        cg->indent++;
+        emit_line(cg, "%s *o = (%s *)p;", m, m);
+        for (int f = 0; f < sd->nfields; f++) {
+            if (type_has_rc_fields(cg, sd->ftypes[f]))
+                emit_rc_value_op(cg, sanitize_ident(sd->fields[f]), sd->ftypes[f], 0);
+        }
+        cg->indent--;
+        emit_line(cg, "}");
+        emit_line(cg, "%svoid sl_share_%s(void *p) {", qual, m);
+        cg->indent++;
+        emit_line(cg, "%s *o = (%s *)p;", m, m);
+        for (int f = 0; f < sd->nfields; f++) {
+            if (type_has_rc_fields(cg, sd->ftypes[f]))
+                emit_rc_value_op(cg, sanitize_ident(sd->fields[f]), sd->ftypes[f], 1);
+        }
+        cg->indent--;
+        emit_line(cg, "}");
+        if (sd->is_cyclic) {
+            emit_line(cg, "%svoid sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx) {", qual, m);
+            cg->indent++;
+            emit_line(cg, "%s *o = (%s *)p;", m, m);
+            for (int f = 0; f < sd->nfields; f++) {
+                if (type_has_rc_fields(cg, sd->ftypes[f]))
+                    emit_rc_value_op(cg, sanitize_ident(sd->fields[f]), sd->ftypes[f], 2);
+            }
+            cg->indent--;
+            emit_line(cg, "}");
+        }
+        emit_line(cg, "");
+    }
+
+    int count = cg->structs.count + 1;
+    if (cg->split_emit_mode == 3) {
+        StrBuf *prev = cg_use_hdr(cg);
+        emit_line(cg, "extern const sl_type_desc sl_tritier_type_table[%d];", count);
+        cg->out = prev;
+        emit_line(cg, "const sl_type_desc sl_tritier_type_table[%d] = {", count);
+    } else {
+        emit_line(cg, "static const sl_type_desc sl_tritier_type_table[%d] = {", count);
+    }
+    cg->indent++;
+    emit_line(cg, "{ NULL, NULL, NULL, 0, 0, \"raw\" },");
+    for (int i = 0; i < cg->structs.count; i++) {
+        StructDef *sd = cg->structs.items[i];
+        char *m = mangle_struct(sd->canonical);
+        int has_rc = sd->is_gc && struct_has_rc_fields(cg, sd);
+        const char *drop_fn  = has_rc ? xasprintf("sl_drop_%s", m) : "NULL";
+        const char *share_fn = has_rc ? xasprintf("sl_share_%s", m) : "NULL";
+        const char *visit_fn = (has_rc && sd->is_cyclic) ? xasprintf("sl_visit_%s", m) : "NULL";
+        const char *flags    = sd->is_cyclic ? "SL_HDR_CYCLIC" : "0";
+        emit_line(cg, "{ %s, %s, %s, (uint32_t)sizeof(%s), %s, \"%s\" },",
+                  drop_fn, share_fn, visit_fn, m, flags, sd->canonical);
+    }
+    cg->indent--;
+    emit_line(cg, "};");
+    emit_line(cg, "");
 }
 
 /* Emit C definitions for every monomorphized opt/result instantiation
@@ -2237,6 +2507,11 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
     gen_main_body_checked(cg, pkgs[main_index].prog->main_body);
     emit_scope_drops(cg, 0);
+    if (g_mem_mode == SL_MEM_MODE_TRITIER && g_mem_verify) {
+        emit_line(cg, "    sl_orc_shutdown_thread();");
+        emit_line(cg, "    sl_rc_flush_tcache();");
+        emit_line(cg, "    if (sl_mem_verify_check()) exit(1);");
+    }
     emit_line(cg, "    exit(0); /* main()'s own sl_ctx_switch never returns */");
     emit_line(cg, "}");
     emit_line(cg, "");
@@ -2377,6 +2652,10 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "    pthread_sigmask(SIG_BLOCK, &sl_rt_sigmask, NULL);");
     }
     emit_line(cg, "    sl_gc_register_thread();");
+    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
+        emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
+                  cg->structs.count + 1);
+    }
     if (!cg->collect_errors) {
         emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");
         emit_line(cg,
@@ -2467,6 +2746,7 @@ void gen_whole_program(CG *cg, Package *pkgs, int npkgs, int main_index) {
     emit_fn_types(cg); /* between the struct names and the struct bodies */
     emit_struct_and_value_res_types(cg);
     emit_struct_tracers(cg);
+    emit_tritier_type_table(cg);
     emit_enum_tables(cg);
 
     emit_opt_res_types(cg);
@@ -2969,6 +3249,8 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     cg.out = &units_out->common_h;
 
     emit_prog_split_headers(&cg);
+    if (g_mem_mode == SL_MEM_MODE_TRITIER)
+        emit_runtime_file(&cg, "sl_mem.h");
     extract_dev_decls(&units_out->common_h, rt_out->data, rt_core_end, has_dns);
     emit_opt_res_forward_decls_filtered(&cg, 1);
     emit_native_opt_res_defs(&cg, 0);
@@ -2984,6 +3266,7 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
 
     dev_unit_flush(&cg);
     emit_struct_tracers(&cg);
+    emit_tritier_type_table(&cg);
     emit_enum_tables(&cg);
     emit_opt_res_tracers(&cg);
     emit_json_codecs(&cg);

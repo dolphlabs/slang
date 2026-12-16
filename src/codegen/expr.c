@@ -1773,18 +1773,30 @@ char *gen_structlit(CG *cg, Expr *e) {
         const char *fc = ctype_of(cg, sd->ftypes[fi]);
         char *vname = sequence_one(cg, seq_id, j, fc, sd->ftypes[fi], v,
                                    e->as.structlit.vals[j], &sb);
+        if (sd->is_gc && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            struct_type_is_gc(cg, sd->ftypes[fi]) &&
+            !expr_is_rc_fresh(e->as.structlit.vals[j])) {
+            sb_append(&stores, xasprintf("sl_retain((void *)%s); ", vname));
+        }
         sb_append(&stores,
                   xasprintf("_sl_s%s%s = %s; ",
                             dot, sanitize_ident(sd->fields[fi]), vname));
     }
     cg->ambient_count = ambient_mark;
     if (is_gc) {
-        const char *trace = struct_has_gc_fields(cg, sd)
-                                 ? xasprintf("sl_gc_trace_%s", sc)
-                                 : "NULL";
-        sb_append(&sb,
-                  xasprintf("%s *_sl_s = (%s *)sl_gc_alloc(sizeof(%s), %s); ",
-                            sc, sc, sc, trace));
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+            unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
+            sb_append(&sb,
+                      xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
+                                sc, sc, sc, sd->type_id, rc_flags));
+        } else {
+            const char *trace = struct_has_gc_fields(cg, sd)
+                                     ? xasprintf("sl_gc_trace_%s", sc)
+                                     : "NULL";
+            sb_append(&sb,
+                      xasprintf("%s *_sl_s = (%s *)sl_gc_alloc(sizeof(%s), %s); ",
+                                sc, sc, sc, trace));
+        }
     } else {
         /* A value struct holding GC pointers has named padding
          * (emit_value_body, program.c) that the stores below never write:

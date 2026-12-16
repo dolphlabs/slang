@@ -1494,6 +1494,12 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s %s = &_sl_stk%d;", ctype_of(cg, t),
                       sanitize_ident(s->as.let.name), id);
             emit_drop_flag(cg, s->as.let.name);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                StructDef *sd_stk = struct_find_canon(cg, t);
+                VarSym *lv = var_find(cg, s->as.let.name);
+                if (lv && sd_stk && sd_stk->is_gc && struct_has_rc_fields(cg, sd_stk))
+                    lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
+            }
             break;
         }
         init = maybe_cast(cg, t, it, init);
@@ -1508,6 +1514,17 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "%s %s = %s;", ctype_of(cg, t),
                   sanitize_ident(s->as.let.name), init);
         emit_drop_flag(cg, s->as.let.name);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            struct_type_is_gc(cg, t)) {
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv) {
+                lv->rc_owned = 1;
+                if (!expr_is_rc_fresh(s->as.let.init)) {
+                    emit_line(cg, "sl_retain((void *)%s);",
+                              sanitize_ident(s->as.let.name));
+                }
+            }
+        }
         break;
     }
     case ST_ASSIGN: {
@@ -1549,14 +1566,26 @@ void gen_stmt(CG *cg, Stmt *s) {
                                        gen_expr(cg, s->as.assign.value));
                 cg->expect = se2;
                 move_consume(cg, s->as.assign.value);
-                emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
-                          sanitize_ident(sd->fields[fi]), val);
-                /* Same barrier as the EX_FIELD case. */
-                {
-                    char *bin2;
-                    int is_box2 = type_wrap(bt, &bin2) == TW_GC;
-                    if (!is_box2 && type_has_gc_roots(cg, sd->ftypes[fi]) && struct_type_is_gc(cg, bt))
-                        emit_line(cg, "{ sl_rt_preempt_disable(); sl_gc_remember((void *)(%s)); sl_rt_preempt_enable(); }", b);
+                if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                    struct_type_is_gc(cg, sd->ftypes[fi])) {
+                    const char *fc = ctype_of(cg, sd->ftypes[fi]);
+                    const char *acc = struct_access(cg, bt);
+                    const char *fn = sanitize_ident(sd->fields[fi]);
+                    emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
+                    if (!expr_is_rc_fresh(s->as.assign.value))
+                        emit_line(cg, "  sl_retain((void *)_sl_rcv);");
+                    emit_line(cg, "  sl_release((void *)(%s%s%s));", b, acc, fn);
+                    emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
+                } else {
+                    emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
+                              sanitize_ident(sd->fields[fi]), val);
+                    /* Same barrier as the EX_FIELD case. */
+                    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER) {
+                        char *bin2;
+                        int is_box2 = type_wrap(bt, &bin2) == TW_GC;
+                        if (!is_box2 && type_has_gc_roots(cg, sd->ftypes[fi]) && struct_type_is_gc(cg, bt))
+                            emit_line(cg, "{ sl_rt_preempt_disable(); sl_gc_remember((void *)(%s)); sl_rt_preempt_enable(); }", b);
+                    }
                 }
                 break;
             }
@@ -1576,6 +1605,14 @@ void gen_stmt(CG *cg, Stmt *s) {
                 maybe_cast(cg, v->slang, vt,
                            gen_expr(cg, s->as.assign.value));
             cg->expect = se4;
+            if (v->rc_owned) {
+                emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
+                if (!expr_is_rc_fresh(s->as.assign.value))
+                    emit_line(cg, "  sl_retain((void *)_sl_rcv);");
+                emit_line(cg, "  sl_release((void *)%s);", sanitize_ident(name));
+                emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
+                break;
+            }
             int same = s->as.assign.value->kind == EX_IDENT &&
                        !strcmp(s->as.assign.value->as.ident.name, name);
             if (!same)
@@ -2496,6 +2533,21 @@ void gen_stmt(CG *cg, Stmt *s) {
             move_consume(cg, s->as.ret.value);
             emit_line(cg, "%s _sl_rv = %s;", ctype_of(cg, cg->cur_ret),
                       val);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                struct_type_is_gc(cg, cg->cur_ret)) {
+                int moved_local = 0;
+                if (s->as.ret.value->kind == EX_IDENT) {
+                    VarSym *rv = var_find(cg, s->as.ret.value->as.ident.name);
+                    if (rv && rv->rc_owned) {
+                        /* Auto-move: transfer ownership directly, 0 retain + 0 release! */
+                        emit_line(cg, "%s = NULL;", sanitize_ident(rv->name));
+                        moved_local = 1;
+                    }
+                }
+                if (!moved_local && !expr_is_rc_fresh(s->as.ret.value)) {
+                    emit_line(cg, "sl_retain((void *)_sl_rv);");
+                }
+            }
             for (int i = 0; i < cg->open_backedge_brackets; i++)
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, cg->cur_ret, "_sl_rv");

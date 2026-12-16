@@ -7,7 +7,9 @@
  * Thread-local root buffer: zero global locks, zero stop-the-world pauses.
  */
 
+#ifndef SL_MEM_H
 #include "sl_mem.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>

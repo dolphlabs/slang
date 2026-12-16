@@ -872,9 +872,23 @@ void emit_drop_overwrite(CG *cg, const char *name) {
     emit_line(cg, "}");
 }
 
+int expr_is_rc_fresh(Expr *e) {
+    if (!e) return 0;
+    return e->kind == EX_STRUCTLIT || e->kind == EX_CALL || e->kind == EX_METHOD;
+}
+
 void emit_scope_drops(CG *cg, int from) {
     for (int i = cg->vars.count - 1; i >= from; i--) {
         VarSym *v = &cg->vars.items[i];
+        if (v->rc_owned == 1) {
+            emit_line(cg, "sl_release((void *)%s);", sanitize_ident(v->name));
+        } else if (v->rc_owned == 2) {
+            StructDef *sd = struct_find_canon(cg, v->slang);
+            if (sd) {
+                char *m = mangle_struct(sd->canonical);
+                emit_line(cg, "sl_drop_%s((void *)%s);", m, sanitize_ident(v->name));
+            }
+        }
         if (!v->drop)
             continue;
         emit_line(cg, "if (%s) {", drop_flag(v->name));

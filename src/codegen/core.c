@@ -2100,6 +2100,7 @@ void var_push(CG *cg, const char *name, const char *slang) {
     cg->vars.items[cg->vars.count].slang = slang;
     cg->vars.items[cg->vars.count].ctype = ctype_of(cg, slang);
     cg->vars.items[cg->vars.count].drop = slang ? type_needs_drop(cg, slang) : 0;
+    cg->vars.items[cg->vars.count].rc_owned = 0;
     cg->vars.items[cg->vars.count].stack = 0;
     cg->vars.items[cg->vars.count].moved = 0;
     cg->vars.items[cg->vars.count].scope_depth = cg->var_scope_sp;
