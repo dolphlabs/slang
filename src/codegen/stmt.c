@@ -781,7 +781,7 @@ static int emit_backedge_enter(CG *cg, void *backedge_live_set,
     int n = extra_root ? 1 : 0;
     for (int i = 0; i < nnames; i++)
         n += count_named_gc_roots(cg, live_set_named(backedge_live_set, i));
-    if (n == 0) {
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER || n == 0) {
         /* Nothing to root, so no ordering hazard: this call can safely
          * run before anything else here, since there's no bracket for
          * it to run "inside of" one way or the other. Must NOT be
@@ -799,7 +799,7 @@ static int emit_backedge_enter(CG *cg, void *backedge_live_set,
          * only (nothing to root either way) closes that window; the
          * n > 0 path below already reaches sl_rt_maybe_yield correctly,
          * via sl_rt_safepoint_enter, AFTER its roots are linked in. */
-        if (direct_yield_ok)
+        if (direct_yield_ok && edge_id > 0)
             emit_line(cg, "if ((++_sl_ec%d & SL_PREEMPT_SAMPLE_MASK) == 0) "
                           "sl_rt_maybe_yield();",
                       edge_id);
@@ -1919,6 +1919,18 @@ void gen_stmt(CG *cg, Stmt *s) {
                                       &wrote);
             for (int ai = 0; ai < cg->ambient_count; ai++)
                 sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                const char *ret_stmt =
+                    (type_is_rc_managed(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
+                        ? "sl_retain((void *)_sl_v); "
+                        : "";
+                emit_line(cg,
+                          "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
+                          "%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
+                          prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
+                          val, ret_stmt);
+                break;
+            }
             emit_line(cg,
                       "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
                       "void *_sl_mp_roots[] = { %s }; sl_safepoint _sl_mp_sp; "
