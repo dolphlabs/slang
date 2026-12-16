@@ -474,6 +474,12 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * no safepoint and no call. Only growing takes the bracketed path.
          * Every push used to take it -- a bracket, a call, a preemption
          * bracket and a barrier: 30-200 ns, where Go's append is ~2 ns. */
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            type_is_rc_managed(cg, elem) &&
+            !expr_is_rc_fresh(e->as.call.args[1])) {
+            v = xasprintf("({ %s _sl_rcp = %s; sl_retain((void *)_sl_rcp); _sl_rcp; })",
+                          ec, v);
+        }
         if (elem_trace_flag(cg, elem) == 2) {
             char *slow = wrap_safepoint(
                 cg, e, NULL, NULL,
@@ -1022,6 +1028,11 @@ char *gen_ctor(CG *cg, Expr *e) {
     char *v = gen_expr(cg, arg);
     cg->expect = saved;
     v = maybe_cast(cg, target, at, v);
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+        type_is_rc_managed(cg, target) && !expr_is_rc_fresh(arg)) {
+        v = xasprintf("({ %s _sl_rcw = %s; sl_retain((void *)_sl_rcw); _sl_rcw; })",
+                      ctype_of(cg, target), v);
+    }
     move_consume(cg, arg);
     const char *cn = ctype_of(cg, ty);
     /* The payload is evaluated BEFORE the wrapper is allocated, into
@@ -1773,7 +1784,7 @@ char *gen_structlit(CG *cg, Expr *e) {
         const char *fc = ctype_of(cg, sd->ftypes[fi]);
         char *vname = sequence_one(cg, seq_id, j, fc, sd->ftypes[fi], v,
                                    e->as.structlit.vals[j], &sb);
-        if (sd->is_gc && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
             type_is_rc_managed(cg, sd->ftypes[fi]) &&
             !expr_is_rc_fresh(e->as.structlit.vals[j])) {
             sb_append(&stores, xasprintf("sl_retain((void *)%s); ", vname));

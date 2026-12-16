@@ -16,6 +16,9 @@
 #ifndef SL_API_INLINE
 #define SL_API_INLINE static inline
 #endif
+#ifndef SL_GC_NO_ASAN
+#define SL_GC_NO_ASAN
+#endif
 
 /* Dummy GC stats (always 0 pauses / 0 majors under Tri-Tier). */
 static _Atomic unsigned long long sl_gc_rt_majors = 0;
