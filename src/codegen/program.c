@@ -62,22 +62,16 @@ int codegen_get_mem_verify(void) {
 }
 
 void emit_prelude(CG *cg) {
-    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
-        emit_line(cg, "#define SL_MEM_TRITIER 1");
-        emit_line(cg, "#define SL_ORC_ENABLED 1");
-    }
+    emit_line(cg, "#define SL_MEM_TRITIER 1");
+    emit_line(cg, "#define SL_ORC_ENABLED 1");
     if (g_mem_verify)
         emit_line(cg, "#define SL_MEM_VERIFY 1");
     emit_runtime_file(cg, "sl_mem.h");
     emit_runtime_file(cg, "sl_core.c");
-    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
-        emit_runtime_file(cg, "sl_rc.c");
-        emit_runtime_file(cg, "sl_arena.c");
-        emit_runtime_file(cg, "sl_orc.c");
-        emit_runtime_file(cg, "sl_tritier_compat.c");
-    } else {
-        emit_runtime_file(cg, "sl_gc.c");
-    }
+    emit_runtime_file(cg, "sl_rc.c");
+    emit_runtime_file(cg, "sl_arena.c");
+    emit_runtime_file(cg, "sl_orc.c");
+    emit_runtime_file(cg, "sl_tritier_compat.c");
     emit_runtime_file(cg, "sl_ryu_tables.c"); /* float digits, for sl_containers.c */
     emit_runtime_file(cg, "sl_ryu.c");
     emit_runtime_file(cg, "sl_containers.c");

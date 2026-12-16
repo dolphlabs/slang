@@ -45,7 +45,7 @@ int cmd_doc(int argc, char **argv); /* doc.c */
 static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
-          "              [--run] [--dev] [--race] [--mem=gc|tritier] [--mem-verify]\n"
+          "              [--run] [--dev] [--race] [--mem-verify]\n"
           "              [--json] [--dump-liveness] [--dump-mir]\n"
           "       --target <t>: target triple or alias (linux-amd64, linux-arm64,\n"
           "                     linux-amd64-gnu, linux-arm64-gnu, darwin-arm64, darwin-amd64);\n"
@@ -55,7 +55,6 @@ static void print_usage(void) {
           "       --sysroot <dir>: extra -I<dir>/include -L<dir>/lib for cross libs; also SLANG_SYSROOT\n"
           "       --dev: unoptimized, for edit-and-rerun (zokor watch); also SLANG_DEV=1\n"
           "       --race: compile/run with ThreadSanitizer data-race detection; also SLANG_RACE=1\n"
-          "       --mem=<mode>: memory backend ('gc' or 'tritier'); also SLANG_MEM\n"
           "       --mem-verify: track live allocations and verify zero leaks at exit; also SLANG_MEM_VERIFY=1\n"
           "       --json: compile errors as JSON lines on stderr, one per error\n"
           "       slangc new <name>|.        scaffold a project here or in <name>\n"

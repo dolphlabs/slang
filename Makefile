@@ -66,7 +66,7 @@ HDRS = src/common.h src/lexer.h src/ast.h src/parser.h src/codegen.h \
       src/codegen/pkg_math/pkg_math.h \
       src/codegen/pkg_unicode/pkg_unicode.h \
       src/codegen/pkg_vec/pkg_vec.h
-RT_SRCS = runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c runtime/sl_tritier_compat.c runtime/sl_core.c runtime/sl_gc.c runtime/sl_ryu_tables.c \
+RT_SRCS = runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c runtime/sl_tritier_compat.c runtime/sl_core.c runtime/sl_ryu_tables.c \
          runtime/sl_ryu.c runtime/sl_containers.c \
          runtime/sl_sched.c runtime/sl_pool.c runtime/sl_time.c \
          runtime/sl_dns.c runtime/sl_resolver.c runtime/sl_net.c runtime/sl_tls.c runtime/sl_quic.c runtime/sl_json.c \
@@ -79,13 +79,13 @@ RT_SRCS = runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c r
 slangc: $(SRCS) $(HDRS) $(RT_SRCS)
 	$(CC) $(CFLAGS) -o slangc $(SRCS)
 
-tests/runtime/test_gc: tests/runtime/test_gc.c $(RT_SRCS)
-	$(CC) -std=c11 -O2 -Wall -Wno-unused-function -I runtime \
-		tests/runtime/test_gc.c -lpthread -o tests/runtime/test_gc
-
 tests/runtime/test_rc: tests/runtime/test_rc.c runtime/sl_mem.h runtime/sl_rc.c
 	$(CC) -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I runtime \
 		tests/runtime/test_rc.c -lpthread -o tests/runtime/test_rc
+
+tests/runtime/test_arena_orc: tests/runtime/test_arena_orc.c runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I runtime \
+		tests/runtime/test_arena_orc.c -lpthread -o tests/runtime/test_arena_orc
 
 tests/runtime/test_preempt: tests/runtime/test_preempt.c $(RT_SRCS)
 	$(CC) -std=c11 -O2 -Wall -Wno-unused-function -I runtime \
@@ -114,8 +114,9 @@ tests/runtime/test_resolver: tests/runtime/test_resolver.c runtime/sl_resolver.c
 
 .PHONY: test clean docs docs-serve install uninstall dist slangc-dist
 
-test: slangc tests/runtime/test_gc tests/runtime/test_preempt tests/runtime/test_fatal tests/runtime/test_http_date tests/runtime/test_dns_records tests/runtime/test_resolver tests/runtime/test_unicode
-	./tests/runtime/test_gc
+test: slangc tests/runtime/test_rc tests/runtime/test_arena_orc tests/runtime/test_preempt tests/runtime/test_fatal tests/runtime/test_http_date tests/runtime/test_dns_records tests/runtime/test_resolver tests/runtime/test_unicode
+	./tests/runtime/test_rc
+	./tests/runtime/test_arena_orc
 	./tests/runtime/test_preempt
 	./tests/runtime/test_fatal
 	./tests/runtime/test_http_date
@@ -130,7 +131,7 @@ test: slangc tests/runtime/test_gc tests/runtime/test_preempt tests/runtime/test
 
 clean:
 	rm -f slangc hello main fib bytes ints lists fail_narrow fail_index \
-		tests/runtime/test_gc tests/runtime/test_preempt tests/runtime/test_fatal \
+		tests/runtime/test_rc tests/runtime/test_arena_orc tests/runtime/test_preempt tests/runtime/test_fatal \
 		tests/runtime/test_http_date tests/runtime/test_dns_records \
 		tests/runtime/test_resolver tests/runtime/test_unicode
 
