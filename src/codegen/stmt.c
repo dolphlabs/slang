@@ -2741,6 +2741,12 @@ void gen_stmt(CG *cg, Stmt *s) {
                     cg->expect = saved;
                     v = maybe_cast(cg, elems[i], vt, v);
                     emit_line(cg, "_sl_selv%d_%d = %s;", id, i, v);
+                    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                        type_is_rc_managed(cg, elems[i])) {
+                        emit_line(cg, "sl_mark_shared_deep((void *)_sl_selv%d_%d);", id, i);
+                        if (!expr_is_rc_fresh(sc->val))
+                            emit_line(cg, "sl_retain((void *)_sl_selv%d_%d);", id, i);
+                    }
                 }
                 if (sc->guard) {
                     cg->indent--;

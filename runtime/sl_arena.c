@@ -116,6 +116,20 @@ SL_API void sl_t2_arena_rewind(sl_t2_arena *a, sl_t2_arena_mark m) {
 #endif
 }
 
+/* Fast inline O(1) rewind for the common case where no new slab or spill was
+ * allocated since the mark (2 instructions, zero function call). */
+SL_API_INLINE void sl_t2_arena_rewind_fast(sl_t2_arena *a, sl_t2_arena_mark m) {
+    if (__builtin_expect(a->cur == m.slab && a->spills == m.spill, 1)) {
+        if (a->cur) a->cur->used = m.used;
+        a->bytes_live = m.bytes_live;
+#ifdef SL_MEM_VERIFY
+        __atomic_fetch_add(&sl_rc_stats.arena_rewinds, 1, __ATOMIC_RELAXED);
+#endif
+        return;
+    }
+    sl_t2_arena_rewind(a, m);
+}
+
 static void *sl_t2_arena_alloc_slow(sl_t2_arena *a, size_t payload_size, uint16_t type_id) {
     size_t aligned = (16u + payload_size + 15u) & ~(size_t)15u;
     if (payload_size > SL_T2_ARENA_SPILL_THRESH) {

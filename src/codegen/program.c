@@ -1702,8 +1702,7 @@ void force_native_result_types(CG *cg) {
         /* one-shot entry points return result[bytes, str]; streaming zstd/brotli/lz4
            writers and readers return result[rawptr, str] */
         mark_native_res(cg, "bytes", "str");
-        if (cg->want_compress_ext)
-            mark_native_res(cg, "rawptr", "str");
+        mark_native_res(cg, "rawptr", "str");
     }
     if (want_pkg(cg, "unicode")) {
         /* encode: a code point with no str (a surrogate, U+0000, out of
