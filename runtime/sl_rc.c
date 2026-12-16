@@ -252,10 +252,17 @@ static void sl_rc_free_block(void *p) {
     free(pre);
 }
 
-/* Hook for Phase 2 ORC cycle collector (no-op until Phase 2 lands). */
+/* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
+#ifdef SL_ORC_ENABLED
+SL_API void sl_orc_register_root(void *p);
+static inline void sl_orc_possible_root(void *p) {
+    sl_orc_register_root(p);
+}
+#else
 static inline void sl_orc_possible_root(void *p) {
     (void)p;
 }
+#endif
 
 /* Iterative destructor: prevents C stack overflow on deep object graphs. */
 SL_API void sl_rc_destroy(void *p) {
