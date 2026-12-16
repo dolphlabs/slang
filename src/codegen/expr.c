@@ -1739,6 +1739,11 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
         char *v = maybe_cast(cg, vt, vit, gen_expr(cg, e->as.maplit.vals[i]));
         char *vname = sequence_one(cg, seq_id, i * 2 + 1, vc, vt, v,
                                    e->as.maplit.vals[i], &sb);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            type_is_rc_managed(cg, vt) &&
+            !expr_is_rc_fresh(e->as.maplit.vals[i])) {
+            sb_append(&sb, xasprintf("sl_retain((void *)%s); ", vname));
+        }
         sb_append(&sb,
                   xasprintf("sl_map_put(_sl_m, &%s, &%s); ", kname, vname));
     }

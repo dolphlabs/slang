@@ -109,7 +109,13 @@ SL_API void sl_gc_remember_obj(sl_gc_obj *h) {
 }
 
 static void sl_gc_flush_task(sl_task *t) {
-    (void)t;
+    if (t) {
+        sl_t2_arena_destroy(&t->t2_arena);
+    }
+}
+
+SL_API_INLINE sl_t2_arena *sl_task_arena(void) {
+    return &sl_rt_cur()->t2_arena;
 }
 
 static void sl_gc_task_idle(sl_task *t) {

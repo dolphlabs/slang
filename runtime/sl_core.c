@@ -196,6 +196,9 @@ typedef struct sl_task {
                                 (runtime_net.c), so a ready task leaves it
                                 in O(1); `next` is its forward link */
     int on_wq;               /* on a reactor waiter list now */
+#ifdef SL_MEM_TRITIER
+    sl_t2_arena t2_arena;    /* Tier 2 per-task bump-pointer arena */
+#endif
     int wait_fd;             /* the (fd, direction) of its reactor wait, */
     int wait_rw;             /* so leaving by deadline frees its slot */
     int wait_closed;         /* its fd was closed while it waited */

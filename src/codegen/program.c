@@ -45,7 +45,7 @@ void emit_runtime_file(CG *cg, const char *name) {
         sb_nl(cg->out);
 }
 
-static int g_mem_mode = SL_MEM_MODE_GC;
+static int g_mem_mode = SL_MEM_MODE_TRITIER;
 static int g_mem_verify = 0;
 
 void codegen_set_mem_mode(int mode, int verify) {

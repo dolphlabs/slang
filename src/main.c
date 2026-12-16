@@ -77,7 +77,7 @@ static const char *target_triple = NULL;
 static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
 static int static_build = 0;
-static int mem_mode = SL_MEM_MODE_GC;
+static int mem_mode = SL_MEM_MODE_TRITIER;
 static int mem_verify = 0;
 
 static int build(const char *input, const char *outname, int emit_c,
