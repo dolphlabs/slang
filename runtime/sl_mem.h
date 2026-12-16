@@ -26,6 +26,13 @@ typedef struct sl_hdr {
 
 _Static_assert(sizeof(sl_hdr) == 8, "sl_hdr must be exactly 8 bytes");
 
+/* Built-in Tier 3 type IDs (user structs start at SL_TID_USER_BASE). */
+#define SL_TID_RAW       0u
+#define SL_TID_ARR       1u
+#define SL_TID_MAP       2u
+#define SL_TID_BYTES     3u
+#define SL_TID_USER_BASE 4u
+
 /* Header flag bits */
 #define SL_HDR_SHARED     (1u << 0) /* Multi-thread visible: use atomic RC */
 #define SL_HDR_CYCLIC     (1u << 1) /* Type is in a recursive cycle SCC */

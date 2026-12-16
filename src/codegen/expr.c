@@ -1774,7 +1774,7 @@ char *gen_structlit(CG *cg, Expr *e) {
         char *vname = sequence_one(cg, seq_id, j, fc, sd->ftypes[fi], v,
                                    e->as.structlit.vals[j], &sb);
         if (sd->is_gc && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            struct_type_is_gc(cg, sd->ftypes[fi]) &&
+            type_is_rc_managed(cg, sd->ftypes[fi]) &&
             !expr_is_rc_fresh(e->as.structlit.vals[j])) {
             sb_append(&stores, xasprintf("sl_retain((void *)%s); ", vname));
         }

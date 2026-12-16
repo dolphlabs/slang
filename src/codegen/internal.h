@@ -998,6 +998,7 @@ void emit_drop_overwrite(CG *cg, const char *name);
 void emit_scope_drops(CG *cg, int from);
 int  expr_is_rc_fresh(Expr *e);
 int  struct_has_rc_fields(CG *cg, StructDef *sd);
+int  type_is_rc_managed(CG *cg, const char *t);
 void emit_drop_ty(CG *cg, const char *cexpr, const char *ty, int stack);
 void emit_line(CG *cg, const char *fmt, ...);
 int is_builtin_name(const char *name);

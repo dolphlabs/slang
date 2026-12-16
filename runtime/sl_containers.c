@@ -832,8 +832,13 @@ _Static_assert(sizeof(sl_bytes) == 2 * sizeof(void *) &&
                offsetof(sl_bytes, ptr) == sizeof(void *),
                "sl_gc_mark_inline_bytes reads ptr at this offset");
 SL_API sl_bytes *sl_bytes_alloc(long long n) {
+#ifdef SL_MEM_TRITIER
+    sl_bytes *b = (sl_bytes *)sl_rc_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
+                                          SL_TID_BYTES, 0);
+#else
     sl_bytes *b = (sl_bytes *)sl_gc_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
                                           sl_gc_trace_bytes);
+#endif
     b->len = n;
     b->ptr = (unsigned char *)(b + 1);
     return b;
@@ -842,8 +847,13 @@ SL_API sl_bytes *sl_bytes_alloc(long long n) {
 /* sl_bytes_alloc for data the caller fills in full at once: the data is
  * not cleared (sl_gc_alloc_leaf_uninit), only the header is set. */
 SL_API sl_bytes *sl_bytes_alloc_uninit(long long n) {
+#ifdef SL_MEM_TRITIER
+    sl_bytes *b = (sl_bytes *)sl_rc_alloc_uninit(
+        sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1), SL_TID_BYTES, 0);
+#else
     sl_bytes *b = (sl_bytes *)sl_gc_alloc_leaf_uninit(
         sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1), sl_gc_trace_bytes);
+#endif
     b->len = n;
     b->ptr = (unsigned char *)(b + 1);
     return b;
@@ -1156,8 +1166,22 @@ SL_API void sl_arr_remember_at(sl_arr *a, long long i) {
     sl_gc_remember_obj((sl_gc_obj *)a - 1);
 }
 
+#ifdef SL_MEM_TRITIER
+SL_API void sl_drop_arr(void *p) {
+    sl_arr *a = (sl_arr *)p;
+    if (a->data) {
+        sl_rc_free_block(a->data);
+        a->data = NULL;
+    }
+}
+#endif
+
 SL_API sl_arr *sl_arr_new(size_t esz, int elem_is_ptr) {
+#ifdef SL_MEM_TRITIER
+    sl_arr *a = (sl_arr *)sl_rc_alloc(sizeof(sl_arr), SL_TID_ARR, 0);
+#else
     sl_arr *a = (sl_arr *)sl_gc_alloc(sizeof(sl_arr), sl_gc_trace_arr);
+#endif
     a->len = 0;
     a->cap = 0;
     a->data = NULL;
@@ -1417,9 +1441,24 @@ static unsigned char sl_map_tag(unsigned long long h) {
     return (unsigned char)(0x80 | (h >> 57));
 }
 
+#ifdef SL_MEM_TRITIER
+SL_API void sl_drop_map(void *p) {
+    sl_map *m = (sl_map *)p;
+    if (m->keys)  { sl_rc_free_block(m->keys);  m->keys = NULL; }
+    if (m->vals)  { sl_rc_free_block(m->vals);  m->vals = NULL; }
+    if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }
+    if (m->order) { sl_rc_free_block(m->order); m->order = NULL; }
+    if (m->pos)   { sl_rc_free_block(m->pos);   m->pos = NULL; }
+}
+#endif
+
 SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
                            int key_is_ptr, int val_is_ptr) {
+#ifdef SL_MEM_TRITIER
+    sl_map *m = (sl_map *)sl_rc_alloc(sizeof(sl_map), SL_TID_MAP, 0);
+#else
     sl_map *m = (sl_map *)sl_gc_alloc(sizeof(sl_map), sl_gc_trace_map);
+#endif
     m->count = 0;
     m->cap = 8;
     m->ksz = ksz;
@@ -1497,6 +1536,8 @@ static void sl_map_grow(sl_map *m) {
     unsigned char *ost = m->state;
     long long oolen = m->olen;
     int *oorder = m->order;
+    int *opos = m->pos;
+    (void)opos;
     if (oolen != m->count) {
         long long first_gap = 0;
         while (first_gap < oolen && oorder[first_gap] >= 0)
@@ -1529,6 +1570,13 @@ static void sl_map_grow(sl_map *m) {
         m->order[m->count++] = (int)s;
     }
     m->olen = m->count;
+#ifdef SL_MEM_TRITIER
+    if (ok)     sl_rc_free_block(ok);
+    if (ov)     sl_rc_free_block(ov);
+    if (ost)    sl_rc_free_block(ost);
+    if (oorder) sl_rc_free_block(oorder);
+    if (opos)   sl_rc_free_block(opos);
+#endif
     sl_rt_preempt_enable();
 }
 

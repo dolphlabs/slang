@@ -993,7 +993,7 @@ static void compute_struct_cycles(CG *cg) {
     uint8_t *vis = n > 0 ? (uint8_t *)xmalloc((size_t)n) : NULL;
     for (int i = 0; i < n; i++) {
         StructDef *sd = cg->structs.items[i];
-        sd->type_id = i + 1;
+        sd->type_id = 4 + i; /* SL_TID_USER_BASE + i */
         sd->is_cyclic = 0;
         if (!sd->is_gc) continue;
         memset(vis, 0, (size_t)n);
@@ -1015,6 +1015,7 @@ int struct_has_rc_fields(CG *cg, StructDef *sd) {
 
 static int type_has_rc_fields(CG *cg, const char *t) {
     if (!t || !t[0]) return 0;
+    if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
     StructDef *sd = struct_find_canon(cg, t);
     if (sd) {
         if (sd->is_gc) return 1;
@@ -1038,8 +1039,7 @@ static int type_has_rc_fields(CG *cg, const char *t) {
 }
 
 static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) {
-    StructDef *sd = struct_find_canon(cg, t);
-    if (sd && sd->is_gc) {
+    if (type_is_rc_managed(cg, t)) {
         if (mode == 0) {
             emit_line(cg, "if (o->%s) { sl_release((void *)o->%s); o->%s = NULL; }",
                       path, path, path);
@@ -1050,6 +1050,7 @@ static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) 
         }
         return;
     }
+    StructDef *sd = struct_find_canon(cg, t);
     if (is_opt(t)) {
         const char *in = opt_inner(t);
         if (!type_has_rc_fields(cg, in)) return;
@@ -1166,7 +1167,7 @@ static void emit_tritier_type_table(CG *cg) {
         emit_line(cg, "");
     }
 
-    int count = cg->structs.count + 1;
+    int count = cg->structs.count + 4; /* SL_TID_USER_BASE + nstructs */
     if (cg->split_emit_mode == 3) {
         StrBuf *prev = cg_use_hdr(cg);
         emit_line(cg, "extern const sl_type_desc sl_tritier_type_table[%d];", count);
@@ -1177,6 +1178,9 @@ static void emit_tritier_type_table(CG *cg) {
     }
     cg->indent++;
     emit_line(cg, "{ NULL, NULL, NULL, 0, 0, \"raw\" },");
+    emit_line(cg, "{ sl_drop_arr, NULL, NULL, (uint32_t)sizeof(sl_arr), 0, \"arr\" },");
+    emit_line(cg, "{ sl_drop_map, NULL, NULL, (uint32_t)sizeof(sl_map), 0, \"map\" },");
+    emit_line(cg, "{ NULL, NULL, NULL, (uint32_t)sizeof(sl_bytes), 0, \"bytes\" },");
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
         char *m = mangle_struct(sd->canonical);
@@ -2655,8 +2659,9 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     }
     emit_line(cg, "    sl_gc_register_thread();");
     if (g_mem_mode == SL_MEM_MODE_TRITIER) {
+        emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
         emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
-                  cg->structs.count + 1);
+                  cg->structs.count + 4);
     }
     if (!cg->collect_errors) {
         emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");

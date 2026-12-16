@@ -872,9 +872,19 @@ void emit_drop_overwrite(CG *cg, const char *name) {
     emit_line(cg, "}");
 }
 
+int type_is_rc_managed(CG *cg, const char *t) {
+    if (!t || !t[0]) return 0;
+    if (struct_type_is_gc(cg, t)) return 1;
+    if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
+    return 0;
+}
+
 int expr_is_rc_fresh(Expr *e) {
     if (!e) return 0;
-    return e->kind == EX_STRUCTLIT || e->kind == EX_CALL || e->kind == EX_METHOD;
+    return e->kind == EX_STRUCTLIT || e->kind == EX_CALL ||
+           e->kind == EX_METHOD || e->kind == EX_LIST ||
+           e->kind == EX_MAPLIT || e->kind == EX_BYTES ||
+           e->kind == EX_SLICE;
 }
 
 void emit_scope_drops(CG *cg, int from) {

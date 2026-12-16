@@ -1388,6 +1388,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s %s = sl_arr_new(sizeof(%s), %d);",
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, elem), elem_trace_flag(cg, elem));
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                VarSym *lv = var_find(cg, s->as.let.name);
+                if (lv) lv->rc_owned = 1;
+            }
             break;
         }
 
@@ -1408,6 +1412,10 @@ void gen_stmt(CG *cg, Stmt *s) {
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, k), ctype_of(cg, v), is_str(k),
                       elem_trace_flag(cg, k), elem_trace_flag(cg, v));
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                VarSym *lv = var_find(cg, s->as.let.name);
+                if (lv) lv->rc_owned = 1;
+            }
             break;
         }
 
@@ -1515,7 +1523,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                   sanitize_ident(s->as.let.name), init);
         emit_drop_flag(cg, s->as.let.name);
         if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            struct_type_is_gc(cg, t)) {
+            type_is_rc_managed(cg, t)) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 1;
@@ -1567,7 +1575,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->expect = se2;
                 move_consume(cg, s->as.assign.value);
                 if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                    struct_type_is_gc(cg, sd->ftypes[fi])) {
+                    type_is_rc_managed(cg, sd->ftypes[fi])) {
                     const char *fc = ctype_of(cg, sd->ftypes[fi]);
                     const char *acc = struct_access(cg, bt);
                     const char *fn = sanitize_ident(sd->fields[fi]);
@@ -2534,7 +2542,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s _sl_rv = %s;", ctype_of(cg, cg->cur_ret),
                       val);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                struct_type_is_gc(cg, cg->cur_ret)) {
+                type_is_rc_managed(cg, cg->cur_ret)) {
                 int moved_local = 0;
                 if (s->as.ret.value->kind == EX_IDENT) {
                     VarSym *rv = var_find(cg, s->as.ret.value->as.ident.name);

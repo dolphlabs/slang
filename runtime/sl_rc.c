@@ -308,8 +308,15 @@ SL_API void sl_rc_destroy(void *p) {
     tc->dropping = 0;
 }
 
+/* Static singleton pointer for b"" so sl_retain/sl_release skip it safely. */
+static const void *sl_rc_static_empty_bytes = NULL;
+
+SL_API void sl_rc_set_empty_bytes(const void *p) {
+    sl_rc_static_empty_bytes = p;
+}
+
 SL_API_INLINE void sl_retain(void *p) {
-    if (!p) return;
+    if (!p || p == sl_rc_static_empty_bytes) return;
     sl_hdr *h = sl_hdr_of(p);
     if (__builtin_expect((h->flags & SL_HDR_ARENA) != 0, 0))
         return;
@@ -321,7 +328,7 @@ SL_API_INLINE void sl_retain(void *p) {
 }
 
 SL_API_INLINE void sl_release(void *p) {
-    if (!p) return;
+    if (!p || p == sl_rc_static_empty_bytes) return;
     sl_hdr *h = sl_hdr_of(p);
     if (__builtin_expect((h->flags & SL_HDR_ARENA) != 0, 0))
         return;
