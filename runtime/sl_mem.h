@@ -1,0 +1,71 @@
+#ifndef SL_MEM_H
+#define SL_MEM_H
+
+/* Slang Scope-Owned (Tri-Tier) Memory Model ABI.
+ *
+ * Tier 1: Stack & implicit borrow (const T*, auto-move on last use).
+ * Tier 2: Per-task / per-request bump arena (O(1) rewind, no locks).
+ * Tier 3: Task-isolated owned heap with deterministic reference counting:
+ *         - 8-byte header immediately preceding every Tier 3 payload.
+ *         - Non-atomic RC by default (1 cycle); atomic RC only when
+ *           SL_HDR_SHARED is set (channel alias / spawn capture / mutex).
+ *         - Static type-graph acyclicity: only types in a cycle SCC get
+ *           SL_HDR_CYCLIC and participate in per-task ORC trial deletion.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* ---- Tier 3 object header (8 bytes, 8-byte aligned before payload) ---- */
+typedef struct sl_hdr {
+    uint32_t rc;        /* Reference count: 1 = unique owner, 0 = freed */
+    uint16_t type_id;   /* Index into generated sl_type_table[] (0 = raw/leaf) */
+    uint8_t  flags;     /* SL_HDR_* bitmask */
+    uint8_t  color;     /* ORC trial-deletion color (used iff SL_HDR_CYCLIC) */
+} sl_hdr;
+
+_Static_assert(sizeof(sl_hdr) == 8, "sl_hdr must be exactly 8 bytes");
+
+/* Header flag bits */
+#define SL_HDR_SHARED     (1u << 0) /* Multi-thread visible: use atomic RC */
+#define SL_HDR_CYCLIC     (1u << 1) /* Type is in a recursive cycle SCC */
+#define SL_HDR_ARENA      (1u << 2) /* Tier 2 arena-backed (not freed via RC) */
+#define SL_HDR_IMMUTABLE  (1u << 3) /* Read-only / frozen */
+#define SL_HDR_IN_ROOTS   (1u << 4) /* Buffered in per-task ORC root list */
+
+/* ORC colors (Bacon-Rajan trial deletion, used only when SL_HDR_CYCLIC) */
+#define SL_ORC_BLACK  0u /* In use or free */
+#define SL_ORC_PURPLE 1u /* Possible root of a garbage cycle */
+#define SL_ORC_GRAY   2u /* Possible member of a garbage cycle */
+#define SL_ORC_WHITE  3u /* Confirmed garbage cycle member */
+
+/* Per-type callbacks registered in generated sl_type_table[].
+ * - drop(obj):  release all child Tier 3 pointers owned by `obj` (do NOT free `obj` itself).
+ * - share(obj): recursively mark all child Tier 3 pointers as SL_HDR_SHARED.
+ * - visit(obj, fn, ctx): visit child Tier 3 pointers (only needed for SL_HDR_CYCLIC types). */
+typedef void (*sl_drop_fn)(void *obj);
+typedef void (*sl_share_fn)(void *obj);
+typedef void (*sl_visit_fn)(void *obj, void (*cb)(void *child, void *ctx), void *ctx);
+
+typedef struct sl_type_desc {
+    sl_drop_fn  drop;
+    sl_share_fn share;
+    sl_visit_fn visit;
+    uint32_t    size;   /* Payload size in bytes (0 = variable-sized) */
+    uint8_t     flags;  /* Default header flags (e.g. SL_HDR_CYCLIC) */
+    const char *name;   /* Diagnostic type name */
+} sl_type_desc;
+
+/* Verification counters enabled under --mem-verify / SL_MEM_VERIFY. */
+typedef struct sl_mem_stats {
+    uint64_t tier3_allocs;
+    uint64_t tier3_frees;
+    uint64_t tier3_bytes_alloc;
+    uint64_t tier3_bytes_freed;
+    uint64_t share_promotions;
+    uint64_t arena_allocs;
+    uint64_t arena_rewinds;
+    uint64_t arena_bytes_peak;
+} sl_mem_stats;
+
+#endif /* SL_MEM_H */

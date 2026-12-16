@@ -60,4 +60,14 @@ void codegen_set_frame_guards(const char *const *symbols, const int *frames,
  * driver tells their frame diagnostics from a runtime function's. */
 const char *const *codegen_function_symbols(int *n);
 
+/* Memory backend selection:
+ *   SL_MEM_MODE_GC      (0, default): existing tracing GC (runtime/sl_gc.c)
+ *   SL_MEM_MODE_TRITIER (1):          Scope-Owned Tri-Tier (No-GC) backend */
+#define SL_MEM_MODE_GC      0
+#define SL_MEM_MODE_TRITIER 1
+
+void codegen_set_mem_mode(int mode, int verify);
+int  codegen_get_mem_mode(void);
+int  codegen_get_mem_verify(void);
+
 #endif /* SLANG_CODEGEN_H */

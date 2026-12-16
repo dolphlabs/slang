@@ -45,7 +45,28 @@ void emit_runtime_file(CG *cg, const char *name) {
         sb_nl(cg->out);
 }
 
+static int g_mem_mode = SL_MEM_MODE_GC;
+static int g_mem_verify = 0;
+
+void codegen_set_mem_mode(int mode, int verify) {
+    g_mem_mode = mode;
+    g_mem_verify = verify;
+}
+
+int codegen_get_mem_mode(void) {
+    return g_mem_mode;
+}
+
+int codegen_get_mem_verify(void) {
+    return g_mem_verify;
+}
+
 void emit_prelude(CG *cg) {
+    if (g_mem_mode == SL_MEM_MODE_TRITIER)
+        emit_line(cg, "#define SL_MEM_TRITIER 1");
+    if (g_mem_verify)
+        emit_line(cg, "#define SL_MEM_VERIFY 1");
+    emit_runtime_file(cg, "sl_mem.h");
     emit_runtime_file(cg, "sl_core.c");
     emit_runtime_file(cg, "sl_gc.c");
     emit_runtime_file(cg, "sl_ryu_tables.c"); /* float digits, for sl_containers.c */

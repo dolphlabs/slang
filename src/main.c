@@ -45,7 +45,8 @@ int cmd_doc(int argc, char **argv); /* doc.c */
 static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
-          "              [--run] [--dev] [--race] [--json] [--dump-liveness] [--dump-mir]\n"
+          "              [--run] [--dev] [--race] [--mem=gc|tritier] [--mem-verify]\n"
+          "              [--json] [--dump-liveness] [--dump-mir]\n"
           "       --target <t>: target triple or alias (linux-amd64, linux-arm64,\n"
           "                     linux-amd64-gnu, linux-arm64-gnu, darwin-arm64, darwin-amd64);\n"
           "                     also SLANG_TARGET\n"
@@ -54,6 +55,8 @@ static void print_usage(void) {
           "       --sysroot <dir>: extra -I<dir>/include -L<dir>/lib for cross libs; also SLANG_SYSROOT\n"
           "       --dev: unoptimized, for edit-and-rerun (zokor watch); also SLANG_DEV=1\n"
           "       --race: compile/run with ThreadSanitizer data-race detection; also SLANG_RACE=1\n"
+          "       --mem=<mode>: memory backend ('gc' or 'tritier'); also SLANG_MEM\n"
+          "       --mem-verify: track live allocations and verify zero leaks at exit; also SLANG_MEM_VERIFY=1\n"
           "       --json: compile errors as JSON lines on stderr, one per error\n"
           "       slangc new <name>|.        scaffold a project here or in <name>\n"
           "       slangc get [file.sl|dir]   resolve deps, write slang.lock\n"
@@ -74,6 +77,8 @@ static const char *target_triple = NULL;
 static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
 static int static_build = 0;
+static int mem_mode = SL_MEM_MODE_GC;
+static int mem_verify = 0;
 
 static int build(const char *input, const char *outname, int emit_c,
                  int keep_c, int run, int want_liveness_dump,
@@ -687,7 +692,21 @@ static int cmd_test(int argc, char **argv) {
         } else if (!strcmp(argv[i], "-v")) {
             verbose = 1; /* a line for every passing test, too */
         } else if (!strcmp(argv[i], "--race")) {
-            race_build = 1; /* compile/run test runner with ThreadSanitizer */
+            race_build = 1;
+        } else if (!strncmp(argv[i], "--mem=", 6)) {
+            const char *m = argv[i] + 6;
+            if (!strcmp(m, "tritier")) {
+                mem_mode = SL_MEM_MODE_TRITIER;
+            } else if (!strcmp(m, "gc")) {
+                mem_mode = SL_MEM_MODE_GC;
+            } else {
+                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'gc' or 'tritier')\n", m);
+                return 1;
+            }
+            codegen_set_mem_mode(mem_mode, mem_verify);
+        } else if (!strcmp(argv[i], "--mem-verify")) {
+            mem_verify = 1;
+            codegen_set_mem_mode(mem_mode, mem_verify); /* compile/run test runner with ThreadSanitizer */
         } else if (!strcmp(argv[i], "--run")) {
             if (i + 1 >= argc) {
                 fputs("slang: --run needs a substring of the test names to run\n",
@@ -2456,6 +2475,21 @@ int main(int argc, char **argv) {
     const char *race_env = getenv("SLANG_RACE");
     if (race_env && race_env[0] && strcmp(race_env, "0"))
         race_build = 1;
+    const char *mem_env = getenv("SLANG_MEM");
+    if (mem_env && mem_env[0]) {
+        if (!strcmp(mem_env, "tritier")) {
+            mem_mode = SL_MEM_MODE_TRITIER;
+        } else if (!strcmp(mem_env, "gc")) {
+            mem_mode = SL_MEM_MODE_GC;
+        } else {
+            fprintf(stderr, "slang: unknown SLANG_MEM '%s' (expected 'gc' or 'tritier')\n", mem_env);
+            return 1;
+        }
+    }
+    const char *mem_verify_env = getenv("SLANG_MEM_VERIFY");
+    if (mem_verify_env && mem_verify_env[0] && strcmp(mem_verify_env, "0"))
+        mem_verify = 1;
+    codegen_set_mem_mode(mem_mode, mem_verify);
     const char *static_env = getenv("SLANG_STATIC");
     if (static_env && static_env[0] && strcmp(static_env, "0"))
         static_build = 1;
@@ -2540,6 +2574,20 @@ int main(int argc, char **argv) {
             dev_build = 1;
         } else if (!strcmp(argv[i], "--race")) {
             race_build = 1;
+        } else if (!strncmp(argv[i], "--mem=", 6)) {
+            const char *m = argv[i] + 6;
+            if (!strcmp(m, "tritier")) {
+                mem_mode = SL_MEM_MODE_TRITIER;
+            } else if (!strcmp(m, "gc")) {
+                mem_mode = SL_MEM_MODE_GC;
+            } else {
+                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'gc' or 'tritier')\n", m);
+                return 1;
+            }
+            codegen_set_mem_mode(mem_mode, mem_verify);
+        } else if (!strcmp(argv[i], "--mem-verify")) {
+            mem_verify = 1;
+            codegen_set_mem_mode(mem_mode, mem_verify);
         } else if (!strcmp(argv[i], "--json")) {
             diag_json = 1;
         } else if (!strcmp(argv[i], "--dump-liveness")) {
