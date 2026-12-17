@@ -2200,7 +2200,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (strcmp(ct, "bool"))
             cg_error(s->line, "while condition must be bool (got %s)", ct);
         char *cond = gen_expr(cg, s->as.while_stmt.cond);
-        int scalar = live_set_nnamed(s->backedge_live_set) == 0;
+        int scalar = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 1
+                     : (live_set_nnamed(s->backedge_live_set) == 0);
         int poll = !(scalar && cg->loop_depth > 0);
         cg->leaf_body = s->as.while_stmt.body;
         cg->leaf_allocs = 0;
@@ -2323,7 +2324,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "{");
         cg->indent++;
         emit_line(cg, "long long %s = %s;", endvar, end);
-        int scalar = live_set_nnamed(s->backedge_live_set) == 0;
+        int scalar = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 1
+                     : (live_set_nnamed(s->backedge_live_set) == 0);
         /* ST_FOR bounds are evaluated once into C locals (sl_end_N)
          * BEFORE the loop — under the caller's bracket, not the
          * hoisted one. A call in bounds runs before the hoisted enter
