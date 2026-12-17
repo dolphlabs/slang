@@ -1697,7 +1697,7 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
     if (rc < 0) {
         if (qtype == ns_t_txt &&
             (dns_error == NO_DATA || dns_error == HOST_NOT_FOUND))
-            return sl_net_dns_ok(sl_arr_new(sizeof(char *), 1));
+            return sl_net_dns_ok(sl_arr_new(sizeof(char *), SL_ELEM_RC));
         if (dns_error == TRY_AGAIN)
             return sl_net_dns_err("DNS resolver temporary failure");
         if (dns_error == NO_RECOVERY)
@@ -1706,7 +1706,7 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
     }
 
     const char *parse_error = NULL;
-    sl_arr *values = sl_arr_new(sizeof(char *), 1);
+    sl_arr *values = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     void *roots[2] = {values, NULL};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 2);
@@ -4491,7 +4491,7 @@ static sl_res__bytes__str *sl_net_recv_from_u(int fd, int max, sl_until u) {
             sl_bytes *data = sl_net_recv_bytes(scratch, (long long)n);
             sl_recv_buf_put(scratch);
             sl_bytes *addr = sl_udp_addr_bytes(&from, mh.msg_namelen);
-            sl_arr *pair = sl_arr_new(sizeof(sl_bytes *), 1);
+            sl_arr *pair = sl_arr_new(sizeof(sl_bytes *), SL_ELEM_RC);
             sl_arr_push(pair, &data, sizeof(sl_bytes *));
             sl_arr_push(pair, &addr, sizeof(sl_bytes *));
             sl_res__bytes__str *r = (sl_res__bytes__str *)sl_gc_alloc(
@@ -5586,7 +5586,7 @@ SL_API sl_res__bytes__str *sl_net_recv_batch_until(int fd, int max_msgs,
     void *roots[3] = {NULL, NULL, NULL};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 3);
-    sl_arr *out = sl_arr_new(sizeof(sl_bytes *), 1);
+    sl_arr *out = sl_arr_new(sizeof(sl_bytes *), SL_ELEM_RC);
     roots[0] = out;
     for (int i = 0; i < got; i++) {
         sl_bytes *data = sl_net_recv_bytes(bufs + (size_t)i * (size_t)max_bytes,

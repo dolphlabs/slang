@@ -45,7 +45,7 @@ int cmd_doc(int argc, char **argv); /* doc.c */
 static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
-          "              [--run] [--dev] [--race] [--mem-verify]\n"
+          "              [--run] [--dev] [--race] [--asan] [--mem-verify]\n"
           "              [--json] [--dump-liveness] [--dump-mir]\n"
           "       --target <t>: target triple or alias (linux-amd64, linux-arm64,\n"
           "                     linux-amd64-gnu, linux-arm64-gnu, darwin-arm64, darwin-amd64);\n"
@@ -55,11 +55,13 @@ static void print_usage(void) {
           "       --sysroot <dir>: extra -I<dir>/include -L<dir>/lib for cross libs; also SLANG_SYSROOT\n"
           "       --dev: unoptimized, for edit-and-rerun (zokor watch); also SLANG_DEV=1\n"
           "       --race: compile/run with ThreadSanitizer data-race detection; also SLANG_RACE=1\n"
+          "       --asan: compile/run with AddressSanitizer, every RC block through malloc/free\n"
+          "               so use-after-free and double free are reported; also SLANG_ASAN=1\n"
           "       --mem-verify: track live allocations and verify zero leaks at exit; also SLANG_MEM_VERIFY=1\n"
           "       --json: compile errors as JSON lines on stderr, one per error\n"
           "       slangc new <name>|.        scaffold a project here or in <name>\n"
           "       slangc get [file.sl|dir]   resolve deps, write slang.lock\n"
-          "       slangc test [dir] [--run substr] [-v] [--keep] [--race]   run test_* functions in *_test.sl\n"
+          "       slangc test [dir] [--run substr] [-v] [--keep] [--race] [--asan]   run test_* functions in *_test.sl\n"
           "       slangc doc [<pkg>[.<name>]]   a package's API: signatures and doc comments\n"
           "       slangc --version",
           stderr);
@@ -72,6 +74,9 @@ static void write_file(const char *path, const char *data, size_t len);
  * time. See frame_cache_path. */
 static char *frame_cache_test_key = NULL;
 static int race_build = 0;
+/* --asan: AddressSanitizer, with the RC allocator's thread caches off
+   (SL_RC_NO_TCACHE) so ASan sees every block's malloc and free. */
+static int asan_build = 0;
 static const char *target_triple = NULL;
 static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
@@ -692,14 +697,17 @@ static int cmd_test(int argc, char **argv) {
             verbose = 1; /* a line for every passing test, too */
         } else if (!strcmp(argv[i], "--race")) {
             race_build = 1;
+        } else if (!strcmp(argv[i], "--asan")) {
+            asan_build = 1;
         } else if (!strncmp(argv[i], "--mem=", 6)) {
             const char *m = argv[i] + 6;
             if (!strcmp(m, "tritier")) {
                 mem_mode = SL_MEM_MODE_TRITIER;
             } else if (!strcmp(m, "gc")) {
-                mem_mode = SL_MEM_MODE_GC;
+                fputs("slang: --mem=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
+                return 1;
             } else {
-                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'gc' or 'tritier')\n", m);
+                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'tritier')\n", m);
                 return 1;
             }
             codegen_set_mem_mode(mem_mode, mem_verify);
@@ -950,7 +958,7 @@ static int frame_limit(void) {
     int v = e ? atoi(e) : 0;
     if (v > 0)
         return v;
-    if (race_build)
+    if (race_build || asan_build)
         return RACE_FRAME_LIMIT_DEFAULT;
     return dev_build ? DEV_FRAME_LIMIT_DEFAULT : FRAME_LIMIT_DEFAULT;
 }
@@ -1237,7 +1245,8 @@ static char *frame_cache_path(const char *input) {
      * instead: the package directory and the --run filter, since a
      * filtered runner is a different program whose save would otherwise
      * replace the full runner's guards. */
-    const char *mode = race_build ? "race" : dev_build ? "dev" : "release";
+    const char *mode = race_build ? "race" : asan_build ? "asan"
+                       : dev_build ? "dev" : "release";
     const char *tgt = target_triple ? target_triple : "host";
     const char *lnk = static_build ? "static" : "dynamic";
     char *key = frame_cache_test_key
@@ -1955,6 +1964,7 @@ static int build(const char *input, const char *outname, int emit_c,
     char *link_dir = NULL;
     char *pch_dir = NULL;
     int use_rt_cache = dev_build && !emit_c && !keep_c && !race_build &&
+                       !asan_build &&
                        !static_build && !target_triple &&
                        (!sysroot_dir || !*sysroot_dir) &&
                        !getenv("SLANG_NO_RT_CACHE");
@@ -2203,7 +2213,11 @@ static int build(const char *input, const char *outname, int emit_c,
     const char *race_flags =
         " -O1 -g1 -fno-omit-frame-pointer -fsanitize=thread -fwrapv "
         "-DSL_RACE_BUILD=1 -DSL_DEV_BUILD=1 ";
+    const char *asan_flags =
+        " -O1 -g -fno-omit-frame-pointer -fsanitize=address -fwrapv "
+        "-DSL_RC_NO_TCACHE=1 -DSL_DEV_BUILD=1 ";
     const char *mode_flags = race_build ? race_flags
+                             : asan_build ? asan_flags
                              : dev_build ? " -O0 -fwrapv -DSL_DEV_BUILD=1 "
                                          : release_flags;
     char *unit_cflags = xasprintf("-O0 -fwrapv -DSL_DEV_BUILD=1 -Wframe-larger-than=%d",
@@ -2474,14 +2488,18 @@ int main(int argc, char **argv) {
     const char *race_env = getenv("SLANG_RACE");
     if (race_env && race_env[0] && strcmp(race_env, "0"))
         race_build = 1;
+    const char *asan_env = getenv("SLANG_ASAN");
+    if (asan_env && asan_env[0] && strcmp(asan_env, "0"))
+        asan_build = 1;
     const char *mem_env = getenv("SLANG_MEM");
     if (mem_env && mem_env[0]) {
         if (!strcmp(mem_env, "tritier")) {
             mem_mode = SL_MEM_MODE_TRITIER;
         } else if (!strcmp(mem_env, "gc")) {
-            mem_mode = SL_MEM_MODE_GC;
+            fputs("slang: SLANG_MEM=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
+            return 1;
         } else {
-            fprintf(stderr, "slang: unknown SLANG_MEM '%s' (expected 'gc' or 'tritier')\n", mem_env);
+            fprintf(stderr, "slang: unknown SLANG_MEM '%s' (expected 'tritier')\n", mem_env);
             return 1;
         }
     }
@@ -2573,14 +2591,17 @@ int main(int argc, char **argv) {
             dev_build = 1;
         } else if (!strcmp(argv[i], "--race")) {
             race_build = 1;
+        } else if (!strcmp(argv[i], "--asan")) {
+            asan_build = 1;
         } else if (!strncmp(argv[i], "--mem=", 6)) {
             const char *m = argv[i] + 6;
             if (!strcmp(m, "tritier")) {
                 mem_mode = SL_MEM_MODE_TRITIER;
             } else if (!strcmp(m, "gc")) {
-                mem_mode = SL_MEM_MODE_GC;
+                fputs("slang: --mem=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
+                return 1;
             } else {
-                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'gc' or 'tritier')\n", m);
+                fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'tritier')\n", m);
                 return 1;
             }
             codegen_set_mem_mode(mem_mode, mem_verify);
@@ -2626,6 +2647,14 @@ int main(int argc, char **argv) {
     }
     if (static_build && race_build) {
         fputs("slang: --static cannot be combined with --race\n", stderr);
+        return 1;
+    }
+    if (static_build && asan_build) {
+        fputs("slang: --static cannot be combined with --asan\n", stderr);
+        return 1;
+    }
+    if (race_build && asan_build) {
+        fputs("slang: --race and --asan cannot be combined\n", stderr);
         return 1;
     }
     if (run && target_triple && !target_matches_host(target_triple)) {

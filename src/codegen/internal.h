@@ -650,6 +650,11 @@ struct CG {
     DevUnits *dev_units; /* sharded units output when split_emit_mode == 3 */
     size_t dev_unit_target;
     size_t dev_unit_pkg_min;
+    /* RC-value container element types (elem_trace_flag): entry i is
+       element kind SL_ELEM_VAL + i, emitted by emit_elem_ops_table. */
+    char **elem_val_types;
+    int n_elem_val, cap_elem_val;
+    int elem_val_emitted;  /* entries emit_elem_ops_table wrote */
 };
 
 #define DEV_UNIT_TARGET (140u * 1024u)
@@ -869,6 +874,9 @@ int type_is_gc_ptr(CG *cg, const char *t);
 int type_has_gc_roots(CG *cg, const char *t);
 int type_is_pointer_free(CG *cg, const char *t);
 int elem_trace_flag(CG *cg, const char *t);
+void emit_elem_ops_decl(CG *cg);
+void emit_elem_ops_table(CG *cg);
+void emit_elem_ops_register(CG *cg);
 int struct_has_gc_fields(CG *cg, StructDef *sd);
 int count_gc_root_exprs(CG *cg, const char *slang_t);
 void append_gc_roots_of(CG *cg, StrBuf *sb, const char *c_expr,
@@ -1023,6 +1031,16 @@ static inline const char *rc_release_fn(const char *t) {
 static inline const char *rc_share_fn(const char *t) {
     return (t && !strcmp(t, "str")) ? "sl_mark_shared_str" : "sl_mark_shared_deep";
 }
+/* Heap stores (move.c): see the comment there. */
+char *rc_parent_shared_test(const char *parent);
+char *rc_store_retain(CG *cg, const char *t, const char *val, int fresh);
+char *rc_store_share(CG *cg, const char *t, const char *parent,
+                     const char *val);
+char *rc_publish(CG *cg, const char *t, const char *val);
+char *rc_store_release_old(CG *cg, const char *t, const char *old);
+int rc_is_tmp(CG *cg, Expr *e, const char *t);
+char *rc_tmp_release(CG *cg, Expr *e, const char *t, const char *cname);
+
 static inline const char *rc_share_parent_fn(const char *t) {
     return (t && !strcmp(t, "str")) ? "sl_share_str_if_parent_shared"
                                     : "sl_share_if_parent_shared";

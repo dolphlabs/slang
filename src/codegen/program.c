@@ -61,6 +61,32 @@ int codegen_get_mem_verify(void) {
     return g_mem_verify;
 }
 
+/* Sizes and offsets of the runtime structs that generated code reads and
+ * writes directly. A split --dev build compiles the runtime and the program
+ * separately, from declarations the two get by different routes; once they
+ * disagreed on sl_task (the program's view lacked the Tier 2 arena), and
+ * main() allocated the main task 32 bytes short. main() now checks first. */
+#define SL_LAYOUT_N 7
+#define SL_LAYOUT_INIT                                                     \
+    "{ sizeof(sl_task), offsetof(sl_task, entry_arg), "                    \
+    "offsetof(sl_task, is_main), offsetof(sl_task, preempt_disable_depth), " \
+    "sizeof(sl_arr), sizeof(sl_map), sizeof(sl_bytes) }"
+
+static void emit_layout_check(CG *cg) {
+    emit_line(cg, "    {");
+    emit_line(cg, "        extern const size_t sl_rt_layout[%d];", SL_LAYOUT_N);
+    emit_line(cg, "        static const size_t sl_ul[%d] = %s;", SL_LAYOUT_N,
+              SL_LAYOUT_INIT);
+    emit_line(cg, "        if (memcmp(sl_ul, sl_rt_layout, sizeof(sl_ul)) != 0) {");
+    emit_line(cg, "            fputs(\"slang: internal error: the program and "
+                  "its runtime were compiled with different struct layouts "
+                  "(a stale runtime cache, or mismatched build flags)\\n\", "
+                  "stderr);");
+    emit_line(cg, "            abort();");
+    emit_line(cg, "        }");
+    emit_line(cg, "    }");
+}
+
 /* The memory-mode macros the runtime is compiled under. They change struct
  * layouts (sl_task carries a Tier 2 arena under SL_MEM_TRITIER), so every
  * translation unit of one program must see the same set: the single-file
@@ -89,6 +115,10 @@ void emit_prelude(CG *cg) {
     emit_runtime_file(cg, "sl_containers.c");
     emit_runtime_file(cg, "sl_sched.c");
     emit_runtime_file(cg, "sl_pool.c");
+    /* The layouts the runtime was compiled with; main() compares its own
+       (sl_layout_check below). */
+    emit_line(cg, "SL_API const size_t sl_rt_layout[%d] = %s;",
+              SL_LAYOUT_N, SL_LAYOUT_INIT);
 }
 
 
@@ -1262,6 +1292,60 @@ static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) 
     }
 }
 
+/* The functions a container calls on one slot holding an RC value
+ * (runtime/sl_containers.c, sl_slot_op): drop, share and retain, each
+ * spelled by rc_val_op_str like every other copy of that value, and the
+ * table naming them, indexed by element kind - SL_ELEM_VAL. Emitted last,
+ * after every body has asked elem_trace_flag for its kinds, as the
+ * definition of sl_rt_register_elem_ops_all, which main() calls (declared
+ * above it by emit_elem_ops_decl) before any container exists. */
+static const char *elem_ops_qual(CG *cg) {
+    return cg->split_emit_mode == 3 ? "" : "static ";
+}
+
+void emit_elem_ops_decl(CG *cg) {
+    emit_line(cg, "%svoid sl_rt_register_elem_ops_all(void);", elem_ops_qual(cg));
+}
+
+void emit_elem_ops_register(CG *cg) {
+    emit_line(cg, "    sl_rt_register_elem_ops_all();");
+}
+
+void emit_elem_ops_table(CG *cg) {
+    static const char *const opname[3] = {"drop", "share", "retain"};
+    static const int opmode[3] = {0, 1, 3};
+    for (int i = 0; i < cg->n_elem_val; i++) {
+        const char *t = cg->elem_val_types[i];
+        const char *ct = ctype_of(cg, t);
+        for (int o = 0; o < 3; o++) {
+            emit_line(cg, "static void sl_eop%d_%s(void *_sl_p) { %s *_sl_e = "
+                          "(%s *)_sl_p; %s}",
+                      i, opname[o], ct, ct,
+                      rc_val_op_str(cg, "(*_sl_e)", t, opmode[o]));
+        }
+    }
+    if (cg->n_elem_val > 0) {
+        emit_line(cg, "static const sl_elem_ops sl_elem_ops_table[%d] = {",
+                  cg->n_elem_val);
+        cg->indent++;
+        for (int i = 0; i < cg->n_elem_val; i++) {
+            char *name = c_string_literal(cg->elem_val_types[i]);
+            emit_line(cg, "{ sl_eop%d_drop, sl_eop%d_share, sl_eop%d_retain, "
+                          "(uint32_t)sizeof(%s), %s },",
+                      i, i, i, ctype_of(cg, cg->elem_val_types[i]), name);
+        }
+        cg->indent--;
+        emit_line(cg, "};");
+    }
+    emit_line(cg, "%svoid sl_rt_register_elem_ops_all(void) {", elem_ops_qual(cg));
+    if (cg->n_elem_val > 0)
+        emit_line(cg, "    sl_rc_register_elem_ops(sl_elem_ops_table, %d);",
+                  cg->n_elem_val);
+    emit_line(cg, "}");
+    emit_line(cg, "");
+    cg->elem_val_emitted = cg->n_elem_val;
+}
+
 static void emit_tritier_type_table(CG *cg) {
     if (g_mem_mode != SL_MEM_MODE_TRITIER)
         return;
@@ -1626,6 +1710,24 @@ void emit_opt_res_types(CG *cg) {
  * allocation site picks the tracer by type_has_gc_roots, so a payload
  * that needs one always gets one: a value struct holding a str used to
  * get NULL, and the str was freed under the opt or result holding it. */
+
+/* The spawned task's references to its arguments. The spawn site took one
+ * for each (rc_publish + rc_store_retain, or a fresh value handed over);
+ * the callee only borrows its parameters, like any call. Released after
+ * it returns, before the join is finished, so a joiner that drops the
+ * last other reference sees the task's gone. Without this every spawn
+ * leaked what it was passed. */
+static void emit_spawn_args_release(CG *cg, FuncSig *sig) {
+    if (g_mem_mode != SL_MEM_MODE_TRITIER)
+        return;
+    for (int j = 0; j < sig->nparams; j++) {
+        char *rel = rc_val_op_str(cg, xasprintf("_sl_a->a%d", j),
+                                  sig->param_slang[j], 0);
+        if (rel[0])
+            emit_line(cg, "%s", rel);
+    }
+}
+
 static void emit_payload_marks(CG *cg, const char *field, const char *t) {
     if (type_is_gc_ptr(cg, t) || is_result(t) || is_opt(t) ||
         is_tagged_enum(cg, t)) {
@@ -2073,9 +2175,11 @@ void emit_spawn_trampolines(CG *cg) {
             if (sig->ret_slang) {
                 emit_line(cg, "%s _sl_rv = %s(%s);", ctype_of(cg, sig->ret_slang),
                           callee, iargs.data ? iargs.data : "");
+                emit_spawn_args_release(cg, sig);
                 emit_line(cg, "sl_join_finish(_sl_a->join, &_sl_rv);");
             } else {
                 emit_line(cg, "%s(%s);", callee, iargs.data ? iargs.data : "");
+                emit_spawn_args_release(cg, sig);
                 emit_line(cg, "sl_join_finish(_sl_a->join, NULL);");
             }
             cg->indent--;
@@ -2098,9 +2202,11 @@ void emit_spawn_trampolines(CG *cg) {
         if (sig->ret_slang) {
             emit_line(cg, "%s _sl_rv = %s(%s);", ctype_of(cg, sig->ret_slang),
                       callee, args.data);
+            emit_spawn_args_release(cg, sig);
             emit_line(cg, "if (_sl_j) sl_join_finish(_sl_j, &_sl_rv);");
         } else {
             emit_line(cg, "%s(%s);", callee, args.data);
+            emit_spawn_args_release(cg, sig);
         }
         emit_line(cg, "if (_sl_j) sl_rt_cur()->join = NULL;");
         /* Also decremented inside sl_rt_error's non-main-thread path,
@@ -2136,7 +2242,7 @@ void emit_spawn_trampolines(CG *cg) {
          * (SL_RT_TLS_ADDR_FN's comment, runtime/sl_core.c). */
         emit_line(cg, "sl_rt_preempt_disable();");
         emit_line(cg, "sl_task *_sl_fin = SL_RT_TLS_CUR();");
-        emit_line(cg, "SL_TSAN_SWITCH_TO_NATIVE(_sl_fin);");
+        emit_line(cg, "SL_SWITCH_TO_NATIVE(_sl_fin);");
         emit_line(cg, "sl_ctx_switch(&_sl_fin->rsp, SL_RT_TLS_NATIVE_RSP());");
         emit_line(cg, "fprintf(stderr, \"slang: internal error: spawn task entry \"");
         emit_line(cg, "                \"resumed after switching back -- unreachable\\n\");");
@@ -2788,7 +2894,10 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "};");
         emit_line(cg, "");
     }
+    if (g_mem_mode == SL_MEM_MODE_TRITIER)
+        emit_elem_ops_decl(cg);
     emit_line(cg, "int main(int argc, char **argv) {");
+    emit_layout_check(cg);
     if (want_pkg(cg, "proc")) {
         emit_line(cg, "    sl_proc_argc = argc;");
         emit_line(cg, "    sl_proc_argv = argv;");
@@ -2835,6 +2944,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
         emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
                   cg->structs.count + 4);
+        emit_elem_ops_register(cg);
     }
     if (!cg->collect_errors) {
         emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");
@@ -2893,9 +3003,10 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
      * Without it, main's very first loop back-edge would compare
      * against 0 (the memset'd default) instead of a real timestamp. */
     emit_line(cg, "    sl_pool_slot_occupy(SL_POOL_MAIN_SLOT, sl_rt_main_task);");
-    emit_line(cg, "    SL_TSAN_SWITCH_TO_TASK(sl_rt_main_task);");
+    emit_line(cg, "    SL_SWITCH_TO_TASK(sl_rt_main_task);");
     emit_line(cg, "    sl_rt_main_task->run_start_ns = sl_rt_monotonic_ns();");
     emit_line(cg, "    sl_ctx_switch(&sl_rt_native_rsp, sl_rt_main_task->rsp);");
+    emit_line(cg, "    SL_ASAN_NATIVE_RESUMED(sl_rt_main_task);");
     /* Only reached if main's own task PARKED -- a normal finish calls
      * exit(0) directly from sl_main_task_entry and never switches back
      * at all. Falls into the SAME shared post-switch dispatch the real
@@ -2914,6 +3025,8 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_line(cg, "    sl_worker_run_loop(-1);");
     emit_line(cg, "    return 0; /* unreachable: sl_worker_run_loop only returns on shutdown */");
     emit_line(cg, "}");
+    if (g_mem_mode == SL_MEM_MODE_TRITIER)
+        emit_elem_ops_table(cg);
 }
 
 void gen_whole_program(CG *cg, Package *pkgs, int npkgs, int main_index) {
@@ -3272,6 +3385,12 @@ static void codegen_finish(CG *cg, StrBuf *prog_out, int *out_want_tls,
                            int *out_want_dns, int *out_want_crypto,
                            int *out_want_sql, int *out_want_compress,
                            int *out_want_fswatch) {
+    if (cg->n_elem_val != cg->elem_val_emitted) {
+        fprintf(stderr, "slang: internal error: %d container element types "
+                        "registered after the element table was emitted\n",
+                cg->n_elem_val - cg->elem_val_emitted);
+        exit(1);
+    }
     *out_want_tls = cg->want_tls;
     *out_want_dns = cg->want_dns;
     *out_want_crypto = want_pkg(cg, "crypto");

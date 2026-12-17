@@ -68,6 +68,58 @@ typedef struct {
 #define SL_ELEM_RC    3
 /* SL_DEV_DECL_END */
 
+#ifdef SL_MEM_TRITIER
+/* What a container does to one slot's contents under reference counting.
+ * SL_ELEM_RC: the slot is one RC pointer (str, bytes, a gc struct, a list,
+ * a map). SL_ELEM_VAL + i (sl_mem.h): the slot is an RC value -- an opt,
+ * a result, a value struct holding RC pointers -- and the program's
+ * element table knows how to reach the references inside it. Every other
+ * kind holds no reference. Lists and maps of RC values used to be built
+ * with kind 1, which nothing acted on: dropping an [opt[str]] leaked every
+ * string in it, and sharing one left them on non-atomic counts. */
+enum { SL_SLOT_DROP, SL_SLOT_SHARE, SL_SLOT_RETAIN };
+
+static inline int sl_slot_has_rc(int kind, size_t sz) {
+    return (kind == SL_ELEM_RC && sz == sizeof(void *)) || kind >= SL_ELEM_VAL;
+}
+
+static void sl_slot_op(int kind, size_t sz, void *slot, int op) {
+    if (kind == SL_ELEM_RC) {
+        if (sz != sizeof(void *))
+            return;
+        void *p;
+        memcpy(&p, slot, sizeof p);
+        if (!p)
+            return;
+        if (op == SL_SLOT_DROP)
+            sl_release_str(p);
+        else if (op == SL_SLOT_SHARE)
+            sl_mark_shared_deep(p);
+        else
+            sl_retain_str(p);
+        return;
+    }
+    const sl_elem_ops *o = sl_rc_elem_ops_of(kind, sz);
+    if (!o)
+        return;
+    if (op == SL_SLOT_DROP)
+        o->drop(slot);
+    else if (op == SL_SLOT_SHARE)
+        o->share(slot);
+    else
+        o->retain(slot);
+}
+
+/* The op on slots [from, to) of a contiguous run. */
+static void sl_slots_op(int kind, size_t sz, unsigned char *base,
+                        long long from, long long to, int op) {
+    if (!base || !sl_slot_has_rc(kind, sz))
+        return;
+    for (long long i = from; i < to; i++)
+        sl_slot_op(kind, sz, base + (size_t)i * sz, op);
+}
+#endif
+
 /* Mark what one container slot (an element, a key, a value) holds.
  * `is_ptr` is the container's "may hold pointers" flag. Codegen sets it
  * from type_has_gc_roots, so it is true for a value struct with a pointer
@@ -1172,13 +1224,7 @@ SL_API void sl_arr_remember_at(sl_arr *a, long long i) {
 SL_API void sl_drop_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     if (a->data && a->gc_clean != SL_ARR_STACK_BUF) {
-        if (a->elem_is_ptr == SL_ELEM_RC && a->esz == sizeof(void *)) {
-            void **els = (void **)(void *)a->data;
-            for (long long i = 0; i < a->len; i++) {
-                if (els[i])
-                    sl_release_str(els[i]);
-            }
-        }
+        sl_slots_op(a->elem_is_ptr, a->esz, a->data, 0, a->len, SL_SLOT_DROP);
         sl_rc_free_block(a->data);
         a->data = NULL;
     }
@@ -1186,13 +1232,7 @@ SL_API void sl_drop_arr(void *p) {
 
 SL_API void sl_share_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
-    if (a->data && a->elem_is_ptr == SL_ELEM_RC && a->esz == sizeof(void *)) {
-        void **els = (void **)(void *)a->data;
-        for (long long i = 0; i < a->len; i++) {
-            if (els[i])
-                sl_mark_shared_deep(els[i]);
-        }
-    }
+    sl_slots_op(a->elem_is_ptr, a->esz, a->data, 0, a->len, SL_SLOT_SHARE);
 }
 #endif
 
@@ -1301,11 +1341,7 @@ SL_API sl_arr *sl_arr_slice(sl_arr *a, long long s, long long e) {
         memcpy(r->data, a->data + (size_t)s * a->esz,
                (size_t)(e - s) * a->esz);
 #ifdef SL_MEM_TRITIER
-        if (r->elem_is_ptr == SL_ELEM_RC && r->esz == sizeof(void *)) {
-            void **els = (void **)(void *)r->data;
-            for (long long i = 0; i < e - s; i++)
-                if (els[i]) sl_retain_str(els[i]);
-        }
+        sl_slots_op(r->elem_is_ptr, r->esz, r->data, 0, e - s, SL_SLOT_RETAIN);
 #endif
     }
     r->len = e - s;
@@ -1324,11 +1360,7 @@ SL_API sl_arr *sl_arr_concat(sl_arr *a, sl_arr *b) {
                (size_t)b->len * b->esz);
     r->len = a->len + b->len;
 #ifdef SL_MEM_TRITIER
-    if (r->elem_is_ptr == SL_ELEM_RC && r->esz == sizeof(void *)) {
-        void **els = (void **)(void *)r->data;
-        for (long long i = 0; i < r->len; i++)
-            if (els[i]) sl_retain_str(els[i]);
-    }
+    sl_slots_op(r->elem_is_ptr, r->esz, r->data, 0, r->len, SL_SLOT_RETAIN);
 #endif
     return r;
 }
@@ -1482,25 +1514,34 @@ static unsigned char sl_map_tag(unsigned long long h) {
 }
 
 #ifdef SL_MEM_TRITIER
+/* The op on every live entry's key and value. The order array runs to
+ * olen and holds -1 where a key was deleted: walking [0, count) instead,
+ * as this did, read order[] == -1 -- the word before the keys buffer --
+ * as an entry, and never reached the last entries of a map that had seen
+ * a delete. Those leaked, and were not shared when the map was. */
+static void sl_map_entries_op(sl_map *m, int op) {
+    if (!m->order || m->count <= 0)
+        return;
+    int on_k = m->keys && sl_slot_has_rc(m->key_is_ptr, m->ksz);
+    int on_v = m->vals && sl_slot_has_rc(m->val_is_ptr, m->vsz);
+    if (!on_k && !on_v)
+        return;
+    for (long long i = 0; i < m->olen; i++) {
+        long long slot = m->order[i];
+        if (slot < 0)
+            continue;
+        if (on_k)
+            sl_slot_op(m->key_is_ptr, m->ksz,
+                       m->keys + (size_t)slot * m->ksz, op);
+        if (on_v)
+            sl_slot_op(m->val_is_ptr, m->vsz,
+                       m->vals + (size_t)slot * m->vsz, op);
+    }
+}
+
 SL_API void sl_drop_map(void *p) {
     sl_map *m = (sl_map *)p;
-    if (m->order && m->count > 0) {
-        int rel_k = (m->key_is_ptr == SL_ELEM_RC && m->ksz == sizeof(void *));
-        int rel_v = (m->val_is_ptr == SL_ELEM_RC && m->vsz == sizeof(void *));
-        if (rel_k || rel_v) {
-            for (long long i = 0; i < m->count; i++) {
-                long long slot = m->order[i];
-                if (rel_k && m->keys) {
-                    void *kp = *(void **)(void *)(m->keys + (size_t)slot * m->ksz);
-                    if (kp) sl_release_str(kp);
-                }
-                if (rel_v && m->vals) {
-                    void *vp = *(void **)(void *)(m->vals + (size_t)slot * m->vsz);
-                    if (vp) sl_release_str(vp);
-                }
-            }
-        }
-    }
+    sl_map_entries_op(m, SL_SLOT_DROP);
     if (m->keys)  { sl_rc_free_block(m->keys);  m->keys = NULL; }
     if (m->vals)  { sl_rc_free_block(m->vals);  m->vals = NULL; }
     if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }
@@ -1509,24 +1550,7 @@ SL_API void sl_drop_map(void *p) {
 }
 
 SL_API void sl_share_map(void *p) {
-    sl_map *m = (sl_map *)p;
-    if (m->order && m->count > 0) {
-        int sh_k = (m->key_is_ptr == SL_ELEM_RC && m->ksz == sizeof(void *));
-        int sh_v = (m->val_is_ptr == SL_ELEM_RC && m->vsz == sizeof(void *));
-        if (sh_k || sh_v) {
-            for (long long i = 0; i < m->count; i++) {
-                long long slot = m->order[i];
-                if (sh_k && m->keys) {
-                    void *kp = *(void **)(void *)(m->keys + (size_t)slot * m->ksz);
-                    if (kp) sl_mark_shared_deep(kp);
-                }
-                if (sh_v && m->vals) {
-                    void *vp = *(void **)(void *)(m->vals + (size_t)slot * m->vsz);
-                    if (vp) sl_mark_shared_deep(vp);
-                }
-            }
-        }
-    }
+    sl_map_entries_op((sl_map *)p, SL_SLOT_SHARE);
 }
 #endif
 
@@ -1702,6 +1726,16 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
         sl_map_grow(m);
     long long s = sl_map_probe(m, k, h);
     if (s >= 0) {
+#ifdef SL_MEM_TRITIER
+        /* An update: the caller handed the map a reference to the key and
+           to the value (retained, or fresh). The map keeps the key it
+           already has, so the incoming one's reference is released, and so
+           is the overwritten value's. Retained first, so m[k] = m[k] and a
+           key that is the stored key itself both keep their value. */
+        sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
+                   SL_SLOT_DROP);
+        sl_slot_op(m->key_is_ptr, m->ksz, (void *)k, SL_SLOT_DROP);
+#endif
         memcpy(m->vals + (size_t)s * m->vsz, v, m->vsz);
         /* Generational barrier, inside the existing bracket. An update's
          * order position is not recorded anywhere, so the whole map is
@@ -1783,6 +1817,14 @@ SL_API void sl_map_del(sl_map *m, const void *k) {
         sl_rt_preempt_enable();
         return;
     }
+#ifdef SL_MEM_TRITIER
+    /* The map's own references to the entry. The caller's key is only
+       borrowed for the lookup. */
+    sl_slot_op(m->key_is_ptr, m->ksz, m->keys + (size_t)s * m->ksz,
+               SL_SLOT_DROP);
+    sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
+               SL_SLOT_DROP);
+#endif
     /* Nothing moves in the order array, so gc_clean still holds. */
     m->order[m->pos[s]] = -1;
     m->count--;

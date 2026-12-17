@@ -1,0 +1,262 @@
+# memory system roadmap
+
+Hardening plan for the tri-tier (no-GC) memory system, written `2026-12-17`
+after the CI failures that followed the move from the tracing GC.
+
+Each item says what is wrong, what to do, and when it counts as done. They
+are ordered so that early phases make later ones cheaper and safer: first
+catch the bugs, then remove the class of bug, then fix the remaining design
+gaps, then clean up. Tick items off as they land.
+
+## Phase 0 — Stop the leaks (found while working on item 4)
+
+Running every test under `--mem-verify` (zero live RC blocks at exit) on
+2026-12-17 found **219 of 318 tests leaking**, the worst holding 96 MB at
+exit. This outranks everything below: on a server, every request leaks.
+
+- [ ] **0. Temporaries and container ownership.** Progress: 219 → 159
+  leaking tests after the items ticked below; the 96 MB case
+  (`gc_ctor_payload`) is clean. Largest left: `http2_flood` (26 MB),
+  `gc_map_put` (9.6 MB), `method_recv_gc`, `json_deep_nesting`,
+  `audit_roots`, `json_wide`.
+  - [x] A fresh RC value that is only read is released after the read:
+        comparison operands, `print`/`println` arguments, discarded
+        results (`f();`), arguments of builtins that only read them
+        (`len`, `to_int`, `to_float`, `to_bytes`, `has`, `del`, `inspect`,
+        `err_of`, …), and the base of `f().x` / `f()[i]` / `f()[a..b]`
+        (`rc_is_tmp` / `rc_tmp_release` in `move.c`, `gen_read_of_tmp` and
+        `builtin_borrows_arg` in `expr.c`).
+  - [x] Use-after-free: `let b = to_str(a)` and `let e = err_of(r)` took no
+        reference and released one at scope end. Both results are now
+        retained.
+  - [x] `push(xs, v)` returns `xs`, not a fresh value.
+  - [x] `print` of a `bytes` value no longer evaluates its expression twice.
+  - [x] `a[i] = v` releases the element it overwrites.
+  - [x] `m[k] = v` on an existing key releases the old value and the
+        incoming key the map does not keep (`sl_map_put`). Checked with
+        duplicate keys through both `json.decode` paths under ASan.
+  - [x] Lists and maps of RC *values* (`[opt[T]]`, `map[str]Pair`)
+        release, retain and share their elements. Element kinds from
+        `SL_ELEM_VAL` (16) up index the program's `sl_elem_ops` table
+        (drop/share/retain per type, emitted before `main()` by
+        `emit_elem_ops_table`, registered with `sl_rc_register_elem_ops`);
+        `sl_slot_op` in `sl_containers.c` is the one place a container acts
+        on a slot. Tests: `rc_value_elems` (under `--mem-verify`),
+        `rc_value_elems_shared` (under ASan).
+  - [x] A map that had seen a `del` walked `order[0..count)` on drop and
+        share, though deletes leave `-1` gaps up to `olen`: it read the
+        word before the keys buffer as an entry and missed the last ones,
+        which leaked and were not shared with the map. `del` now releases
+        the entry it removes.
+  - [x] Lists built by the runtime (`split`, `os.environ`, `os.list_dir`,
+        `proc.args`, DNS answers, query keys, x509 names, UDP pairs) and
+        maps built by `json.decode` used kind 1, which nothing released.
+  - [x] Temporary operands of list `+` and `bytes` `+`, and a temporary map
+        key (`m["p" + to_str(i)]`), are released.
+  - [x] Spawned tasks release their arguments after the call: the spawn
+        site took a reference for the task and nothing dropped it, so every
+        `spawn` leaked what it was passed.
+  - [x] Memory safety: `push(js, spawn worker(h))` left `h` on the stack
+        (escape analysis only marked spawn *statements*' arguments). Sharing
+        and retaining it wrote into the neighbouring stack slot, and the
+        workers read the parent's frame.
+  - [ ] `chan`, `mutex` and `join` objects are never freed: they are not
+        RC-managed types, so `make_chan` leaks two blocks, `make_mutex` one
+        and every `join` handle one or two. Needs them RC-managed with a
+        drop (a channel releases its queued values, a mutex is destroyed),
+        and the spawned task holding its own reference to its join.
+  - [ ] Run every test under `--mem-verify` in `run_tests.sh`, with an
+        explicit, reviewed list of the ones that may not reach zero
+        (tasks still running at exit, intentional caches).
+  - **Done when:** every test passes under `--mem-verify` or is on that
+    list with a reason.
+
+## Phase 1 — Catch races before users do
+
+Most of the bugs fixed so far only crashed about one run in five under real
+load. Until CI can find them on the first run, each fix below is verified by
+luck.
+
+- [ ] **1. Sanitizer CI job for the RC runtime.** *(from finding 11)*
+  - [x] `slangc --asan` (also `SLANG_ASAN=1`): AddressSanitizer with
+        `SL_RC_NO_TCACHE`, which sends every RC block straight to
+        `malloc`/`free`.
+  - [x] ASan is told about every green-task stack switch
+        (`SL_ASAN_*` in `sl_core.c`, the grower switches in `sl_sched.c`,
+        `sl_rt_call_on_native`), and a recycled task stack is unpoisoned
+        (`sl_stack_unpoison`). Before this, recycled stacks and inline
+        joins gave false reports.
+  - [x] `tests/sanitize.sh [runs]`: 23 concurrency, stack-growth and FFI
+        tests under `--asan`, each run N times; CI job `sanitize
+        (linux-x86_64)` runs it 20 times each.
+  - [ ] Run it in `--dev` builds too (needs the split build to accept
+        `--asan`).
+  - [ ] ThreadSanitizer leg: not yet. `--race` reports the RC allocator's
+        per-worker cache (tasks on one worker look like concurrent fibers
+        to TSan), a handful in the scheduler and reactor
+        (`sl_runq_ready_to`, `sl_reactor_start`, `sl_net_tls_accept`,
+        `sl_rt_fail`) to review, and `stack_grow_hoisted` hangs under it.
+        Depends on item 7.
+  - [x] **Done check:** with the three RC-value share barriers removed,
+        `tests/sanitize.sh` reports a heap-use-after-free in
+        `rc_value_share` (run 4 of 20), and the plain build fails 8/20.
+
+- [ ] **2. A test for every way a value crosses tasks.**
+  - [ ] List every site that can publish a value to another task: field
+        store, `a[i] = v`, `m[k] = v`, `push`, `spawn` arguments,
+        `chan_send`, `select` send arms, globals, natives that store their
+        arguments.
+  - [ ] For each site, test each value kind: `str`, gc struct, list, map,
+        `opt[T]`, `result[T, E]`, and a value struct that holds RC pointers.
+        `tests/rc_value_share` is the start of this.
+  - [x] `tests/rc_share_matrix` (generated by its `gen.py`, which also
+        computes the expected output): 7 kinds × field store, index store,
+        map store, push, `chan_send`, a `select` send arm and a spawn
+        argument, with readers and consumers racing the producers. In the
+        sanitizer job and the `--dev` list.
+  - [ ] Globals and natives that store their arguments.
+  - **Done when:** the matrix is a single test that runs under the phase 1
+    sanitizer job.
+
+## Phase 2 — Remove the bug class
+
+- [ ] **3. One store helper for all heap writes.** *(finding 3)*
+  Today each store site (`stmt.c` field and index stores, map stores,
+  `expr.c` `push`, `spawn`, `chan_send`, `select`) writes its own
+  retain/share/release code, with separate branches for RC pointers and RC
+  values. A missing branch compiles fine and shows up later as a rare
+  use-after-free; three such gaps were found on 2026-12-17.
+  - [x] `rc_store_retain`, `rc_store_share`, `rc_publish` and
+        `rc_store_release_old` in `move.c`, each covering RC pointers and
+        RC values.
+  - [x] Field, index and map stores, `push`, `chan_send`, `select` send
+        arms and both spawn paths use them; the inline copies are gone.
+  - [x] `run_tests.sh` (heap store barriers) fails if the share barrier is
+        emitted outside `move.c`.
+  - **Done when:** adding a new RC type category means changing only the
+    helpers, and the phase 1 matrix passes.
+
+- [ ] **4. Ownership from the function signature, not the expression's
+  shape.** *(finding 4)*
+  `expr_is_rc_fresh` treats any call, any literal and any `+` as returning
+  a value the caller owns. Natives that return one of their arguments, or a
+  cached value, break that assumption; the `??` ownership fix, the string
+  fast-path retains and the enum constructor retain were all this bug.
+  - Finding: natives already follow one rule at runtime (a result is always
+    owned; one that returns its input retains it first), so a second
+    source of truth in the signatures is not needed. Builtins did not
+    follow it: see phase 0 (`to_str`, `err_of`, `push`).
+  - [ ] A generated test calling every pure native (strings, encoding,
+        unicode, …) with fixture arguments, including the inputs that take
+        the "returns its input" fast paths, under `--mem-verify` and
+        `--asan`.
+  - **Done when:** that test is clean, and phase 0's `--mem-verify` sweep
+    is.
+
+## Phase 3 — Design gaps
+
+- [ ] **5. Collect cycles among shared objects.** *(finding 5)*
+  ORC skips any object marked shared (`sl_orc.c`, the
+  `SL_HDR_ARENA | SL_HDR_SHARED` early returns), so a cycle between objects
+  that have crossed threads is never freed. A pool's connections, waiters
+  and the pool itself are such objects.
+  - [ ] First measure: a long-running pool test under `--mem-verify` that
+        reports live blocks after N acquire/release rounds.
+  - [ ] Decide on the approach: a stop-the-world cycle scan of shared
+        objects at safepoints, or a concurrent trial deletion with atomic
+        colors. Write the choice down here.
+  - [ ] Implement it, behind a flag at first.
+  - **Done when:** the pool test's live block count stays flat over
+    100k rounds.
+
+- [ ] **6. Cheaper, bounded sharing.** *(finding 6)*
+  - [ ] Measure what the first `spawn`/`chan_send` of a large graph costs
+        in `sl_mark_shared_deep` (a 1M-element list, a deep tree).
+  - [ ] Stop the walk at children that are already shared. Check whether
+        it already does this for every container type.
+  - [ ] Look at moving instead of sharing: when the sender's reference is
+        the last one (rc == 1) and dead after the send, hand the graph over
+        without promoting it.
+  - [ ] Document which paths are not covered (FFI, C natives that keep
+        pointers, globals) and add a share call to each native that stores
+        an argument.
+  - **Done when:** sending a fresh 1M-element list is O(1), and every
+    native that keeps an argument has a test in the phase 1 matrix.
+
+- [ ] **7. Allocator cache that survives task migration.** *(finding 7)*
+  The per-thread RC cache is reached through `noinline` functions and
+  `asm volatile` barriers that stop the compiler from reusing a thread-local
+  address after a task has moved threads. LTO or a compiler upgrade can
+  undo that.
+  - Finding: every cache access is already inside `SL_RC_PREEMPT_DISABLE`
+    and goes through a `noinline` accessor with an `asm volatile` memory
+    clobber, which no compiler may merge or hoist, LTO included. The real
+    risk is a new bare `_Thread_local` read in task code.
+  - [x] `tests/tls_lint.py` (run by `run_tests.sh`): fails on any direct
+        `_Thread_local` use not in the reviewed list
+        `tests/tls_raw_uses.txt` (23 uses today, all native-stack code or
+        accessors).
+  - [ ] Annotate the per-worker cache for TSan (acquire/release on switch,
+        or move it onto the worker), so the TSan leg in item 1 can run.
+  - [ ] Add a CI build with `-flto` and with the newest GCC and Clang.
+
+- [ ] **8. Cheaper string retain/release.** *(finding 8)*
+  Every `str` retain/release does a three-level page-bitmap lookup and a
+  magic-number check to tell heap strings from literals.
+  - [ ] Profile how much of `bench/` this costs.
+  - [ ] Let codegen skip the check where it knows the answer: literals
+        (already done for concat operands), results of known allocating
+        natives.
+  - [ ] Look at giving string literals a static immortal header, as
+        package `bytes` globals now have, so the check becomes a flag test.
+  - **Done when:** the check is gone from the hot paths that `bench/` shows,
+    with no regression on `json`/`http` benchmarks.
+
+## Phase 4 — One build model, no GC leftovers
+
+- [ ] **9. `--dev` builds generated from the same declarations.**
+  *(finding 9)*
+  User units get their declarations by scraping marked regions of the
+  runtime source as text. Two bugs on 2026-12-17 came from this: the
+  `sl_task` layout mismatch and `sl_hdr_of` not being visible.
+  - [ ] Move runtime types, macros and `SL_API` prototypes into real
+        headers (`sl_core.h`, `sl_rc.h`, …), included by both the
+        single-file build and the split build.
+  - [ ] Delete `extract_dev_decls` and the `SL_DEV_DECL_BEGIN`/`END`
+        markers.
+  - [x] `main()` compares the layouts the runtime was compiled with
+        (`sl_rt_layout`: `sl_task` size and key offsets, `sl_arr`, `sl_map`,
+        `sl_bytes`) against its own and aborts with a message on a mismatch.
+        Checked: with the `--dev` mem-mode defines removed again, the
+        program stops at start instead of corrupting memory.
+  - [ ] Run the whole `tests/*/main.sl` set in `--dev` mode in CI, not
+        just the 12 in the list.
+  - **Done when:** every test passes in `--dev`, and the scraper is gone.
+
+- [ ] **10. Remove the GC leftovers.** *(finding 10)*
+  - [x] `--mem=gc` and `SLANG_MEM=gc` are a clear error (gc mode emitted no
+        reference counting, so it freed nothing). Nothing in zokor,
+        zokor_cli, say or packages used them.
+  - [ ] Remove the `SL_MEM_MODE_GC` branches in codegen (~64) and the dummy
+        GC stats in `sl_tritier_compat.c`.
+  - [ ] Rename `sl_gc_alloc*` to `sl_rc_*`/`sl_alloc*`, keeping the old
+        names as aliases for one release if packages call them.
+  - [ ] Decide what `gc struct` means now (it marks a heap, RC-managed
+        struct); rename it or document it. If renamed, accept the old
+        keyword with a deprecation warning.
+  - [ ] Remove the GC-era code paths from the remaining tests and docs
+        (`docs/internals`, `docs/limitations`).
+  - **Done when:** `grep -ri "tracing gc\|SL_MEM_MODE_GC" src runtime` finds
+    nothing outside the changelog.
+
+## Already fixed
+
+- [x] `opt`/value field stores into shared gc structs are shared
+      (`78a31b12`).
+- [x] `--dev` user units see the same memory-mode macros as the runtime
+      (`78a31b12`).
+- [x] Package `bytes` globals have an immortal RC header (`78a31b12`).
+- [x] Concat does not release string literals (`78a31b12`).
+- [x] `push` of an `opt`/value into a shared list is shared, and
+      `m[k] = v` of an `opt`/value builds in `--dev`
+      (`tests/rc_value_share`).

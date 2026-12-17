@@ -1416,14 +1416,6 @@ static int block_is_leaf(CG *cg, Block *b) {
     return 1;
 }
 
-/* C test for "the RC block at `parent` is shared across threads". Spelled
- * with sl_mem.h's sl_hdr rather than the runtime's static sl_hdr_of, which a
- * split --dev build's user units do not see. */
-static char *rc_parent_shared_test(const char *parent) {
-    return xasprintf("(((const sl_hdr *)(const void *)(%s)) - 1)->flags & "
-                     "SL_HDR_SHARED", parent);
-}
-
 void gen_stmt(CG *cg, Stmt *s) {
     if (s->file)
         diag_file = s->file;
@@ -1703,43 +1695,22 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->expect = se2;
                 move_consume(cg, s->as.assign.value);
                 if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                    type_is_rc_managed(cg, sd->ftypes[fi])) {
-                    const char *fc = ctype_of(cg, sd->ftypes[fi]);
-                    const char *acc = struct_access(cg, bt);
-                    const char *fn = sanitize_ident(sd->fields[fi]);
-                    emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
-                    if (!expr_is_rc_fresh(s->as.assign.value))
-                        emit_line(cg, "  %s((void *)_sl_rcv);", rc_retain_fn(sd->ftypes[fi]));
+                    (type_is_rc_managed(cg, sd->ftypes[fi]) ||
+                     type_is_rc_value(cg, sd->ftypes[fi]))) {
+                    const char *ft = sd->ftypes[fi];
+                    char *slot = xasprintf("%s%s%s", b, struct_access(cg, bt),
+                                           sanitize_ident(sd->fields[fi]));
+                    /* A gc struct on the heap may be one other tasks can
+                       see (a pool's waiter); one on this frame's stack
+                       cannot. */
                     VarSym *bv = var_find(cg, left);
-                    if (sd->is_gc && (!bv || !bv->stack))
-                        emit_line(cg, "  %s((const void *)%s, (void *)_sl_rcv);",
-                                  rc_share_parent_fn(sd->ftypes[fi]), b);
-                    emit_line(cg, "  %s((void *)(%s%s%s));", rc_release_fn(sd->ftypes[fi]), b, acc, fn);
-                    emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
-                } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                           type_is_rc_value(cg, sd->ftypes[fi])) {
-                    const char *fc = ctype_of(cg, sd->ftypes[fi]);
-                    const char *acc = struct_access(cg, bt);
-                    const char *fn = sanitize_ident(sd->fields[fi]);
-                    emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
-                    if (!expr_is_rc_fresh(s->as.assign.value))
-                        emit_rc_val_op(cg, "_sl_rcv", sd->ftypes[fi], 3);
-                    /* The store barrier the RC-pointer branch above emits,
-                       for a value holding RC pointers (opt[T], a value
-                       struct): a gc struct other tasks can see (a pool's
-                       waiter, say) must not take a pointer still on
-                       non-atomic counts, or the two tasks' retains and
-                       releases race and it is freed while in use. */
-                    VarSym *bv = var_find(cg, left);
-                    if (sd->is_gc && (!bv || !bv->stack)) {
-                        emit_line(cg, "  if (%s) {", rc_parent_shared_test(b));
-                        cg->indent++;
-                        emit_rc_val_op(cg, "_sl_rcv", sd->ftypes[fi], 1);
-                        cg->indent--;
-                        emit_line(cg, "  }");
-                    }
-                    emit_rc_val_op(cg, xasprintf("%s%s%s", b, acc, fn), sd->ftypes[fi], 0);
-                    emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
+                    int heap = sd->is_gc && (!bv || !bv->stack);
+                    emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, ft), val);
+                    emit_line(cg, "  %s%s%s%s = _sl_rcv; }",
+                              rc_store_retain(cg, ft, "_sl_rcv",
+                                              expr_is_rc_fresh(s->as.assign.value)),
+                              heap ? rc_store_share(cg, ft, b, "_sl_rcv") : "",
+                              rc_store_release_old(cg, ft, slot), slot);
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
@@ -2084,27 +2055,19 @@ void gen_stmt(CG *cg, Stmt *s) {
             for (int ai = 0; ai < cg->ambient_count; ai++)
                 sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                /* Keys hold a reference only when they are RC pointers:
+                   the map's drop releases only those (SL_ELEM_RC). */
+                int rk = type_is_rc_managed(cg, k);
                 const char *ret_k =
-                    (type_is_rc_managed(cg, k) && !expr_is_rc_fresh(tgt->as.index.index))
-                        ? xasprintf("%s((void *)_sl_k); ", rc_retain_fn(k))
-                        : "";
+                    rk ? rc_store_retain(cg, k, "_sl_k",
+                                         expr_is_rc_fresh(tgt->as.index.index))
+                       : "";
                 const char *share_k =
-                    type_is_rc_managed(cg, k)
-                        ? xasprintf("%s((const void *)_sl_mpm, (void *)_sl_k); ", rc_share_parent_fn(k))
-                        : "";
+                    rk ? rc_store_share(cg, k, "_sl_mpm", "_sl_k") : "";
                 const char *ret_stmt =
-                    (type_is_rc_managed(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? xasprintf("%s((void *)_sl_v); ", rc_retain_fn(v))
-                    : (type_is_rc_value(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? rc_val_op_str(cg, "_sl_v", v, 3)
-                        : "";
-                const char *share_stmt =
-                    type_is_rc_managed(cg, v)
-                        ? xasprintf("%s((const void *)_sl_mpm, (void *)_sl_v); ", rc_share_parent_fn(v))
-                    : type_is_rc_value(cg, v)
-                        ? xasprintf("if (sl_hdr_of((void *)_sl_mpm)->flags & SL_HDR_SHARED) { %s} ",
-                                    rc_val_op_str(cg, "_sl_v", v, 1))
-                        : "";
+                    rc_store_retain(cg, v, "_sl_v",
+                                    expr_is_rc_fresh(s->as.assign.value));
+                const char *share_stmt = rc_store_share(cg, v, "_sl_mpm", "_sl_v");
                 emit_line(cg,
                           "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
                           "%s%s%s%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
@@ -2166,18 +2129,22 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *at = panic_at(cg, s->line);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
                 const char *ret_s =
-                    (type_is_rc_managed(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? xasprintf("%s((void *)(%s)); ", rc_retain_fn(elem), val)
-                    : (type_is_rc_value(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? rc_val_op_str(cg, val, elem, 3)
-                        : "";
-                const char *share_s =
-                    type_is_rc_managed(cg, elem)
-                        ? xasprintf("%s((const void *)(%s), (void *)(%s)); ", rc_share_parent_fn(elem), b, val)
-                    : type_is_rc_value(cg, elem)
-                        ? xasprintf("if (%s) { %s} ", rc_parent_shared_test(b),
-                                    rc_val_op_str(cg, val, elem, 1))
-                        : "";
+                    rc_store_retain(cg, elem, val,
+                                    expr_is_rc_fresh(s->as.assign.value));
+                const char *share_s = rc_store_share(cg, elem, b, val);
+                /* The element overwritten holds a reference of its own:
+                   released after the store (the new one is retained
+                   above, so a[i] = a[i] keeps its value). */
+                char *rel = rc_store_release_old(cg, elem, "_sl_old");
+                if (rel[0]) {
+                    emit_line(cg,
+                              "{ %s%s%s%s *_sl_slot = (%s *)(void *)sl_arr_get(%s, %s, "
+                              "sizeof(%s), %s); %s _sl_old = *_sl_slot; "
+                              "*_sl_slot = (%s)(%s); %s}",
+                              prelude.data, ret_s, share_s, ec, ec, b, i, ec, at,
+                              ec, ec, val, rel);
+                    break;
+                }
                 emit_line(cg,
                           "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
                           "(%s)(%s);",
@@ -2900,8 +2867,15 @@ void gen_stmt(CG *cg, Stmt *s) {
          * generating; a bare statement call must too, or mismatched
          * arguments (e.g. a str where an int is expected) silently
          * reinterpret the wrong C value instead of being rejected */
-        infer_type(cg, e);
+        const char *et = infer_type(cg, e);
         char *code = gen_expr(cg, e);
+        /* A discarded result that is a temporary (f() returning a str
+           written as a statement) is released, not dropped on the floor. */
+        if (rc_is_tmp(cg, e, et)) {
+            emit_line(cg, "{ %s _sl_dv = %s; %s}", ctype_of(cg, et), code,
+                      rc_tmp_release(cg, e, et, "_sl_dv"));
+            break;
+        }
         /* Cast to void: a statement call whose value is discarded is
            usually a GC-bracketed statement expression -- ({ ...; x; })
            -- and clang's default -Wunused-value fires on every one of
@@ -2994,17 +2968,14 @@ void gen_stmt(CG *cg, Stmt *s) {
                     cg->expect = saved;
                     v = maybe_cast(cg, elems[i], vt, v);
                     emit_line(cg, "_sl_selv%d_%d = %s;", id, i, v);
-                    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                        type_is_rc_managed(cg, elems[i])) {
-                        emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_share_fn(elems[i]), id, i);
-                        if (!expr_is_rc_fresh(sc->val))
-                            emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_retain_fn(elems[i]), id, i);
-                    } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                               type_is_rc_value(cg, elems[i])) {
+                    {
                         char *sv = xasprintf("_sl_selv%d_%d", id, i);
-                        emit_rc_val_op(cg, sv, elems[i], 1);
-                        if (!expr_is_rc_fresh(sc->val))
-                            emit_rc_val_op(cg, sv, elems[i], 3);
+                        char *rc = xasprintf(
+                            "%s%s", rc_publish(cg, elems[i], sv),
+                            rc_store_retain(cg, elems[i], sv,
+                                            expr_is_rc_fresh(sc->val)));
+                        if (rc[0])
+                            emit_line(cg, "%s", rc);
                     }
                 }
                 if (sc->guard) {
@@ -3303,17 +3274,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *a = gen_expr(cg, call->as.call.args[i]);
             a = maybe_cast(cg, sig->param_slang[i], at, a);
             emit_line(cg, "_sl_sa%d.a%d = %s;", id, i, a);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                type_is_rc_managed(cg, sig->param_slang[i])) {
-                emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_share_fn(sig->param_slang[i]), id, i);
-                if (!expr_is_rc_fresh(call->as.call.args[i]))
-                    emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_retain_fn(sig->param_slang[i]), id, i);
-            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                       type_is_rc_value(cg, sig->param_slang[i])) {
+            {
                 char *sa = xasprintf("_sl_sa%d.a%d", id, i);
-                emit_rc_val_op(cg, sa, sig->param_slang[i], 1);
-                if (!expr_is_rc_fresh(call->as.call.args[i]))
-                    emit_rc_val_op(cg, sa, sig->param_slang[i], 3);
+                char *rc = xasprintf(
+                    "%s%s", rc_publish(cg, sig->param_slang[i], sa),
+                    rc_store_retain(cg, sig->param_slang[i], sa,
+                                    expr_is_rc_fresh(call->as.call.args[i])));
+                if (rc[0])
+                    emit_line(cg, "%s", rc);
             }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);

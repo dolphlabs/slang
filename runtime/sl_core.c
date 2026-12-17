@@ -30,6 +30,19 @@
 #define SL_TSAN 1
 #endif
 #endif
+/* AddressSanitizer: told about every green-task stack switch below
+ * (SL_ASAN_*), or it checks accesses against the wrong stack's bounds. */
+#if defined(__SANITIZE_ADDRESS__)
+#define SL_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SL_ASAN 1
+#endif
+#endif
+#ifdef SL_ASAN
+#include <sanitizer/common_interface_defs.h>
+#endif
+
 #ifdef SL_TSAN
 #include <sanitizer/tsan_interface.h>
 #define SL_NO_TSAN __attribute__((no_sanitize("thread")))
@@ -364,6 +377,12 @@ typedef struct sl_task {
 #ifdef SL_TSAN
     void *tsan_fiber;
     atomic_int tsan_switching;
+#endif
+#ifdef SL_ASAN
+    void *asan_fake;              /* this task's fake stack, while switched out */
+    void *asan_nat_fake;          /* the dispatching worker's, while t runs */
+    const void *asan_nat_bottom;  /* that worker's native stack, as ASan */
+    size_t asan_nat_size;         /* reported it when t was switched in */
 #endif
 } sl_task;
 
@@ -956,6 +975,40 @@ static void sl_rt_tls_set_native_fiber(void *p) {
 /* SL_DEV_DECL_END */
 #endif
 
+/* AddressSanitizer's fiber protocol: __sanitizer_start_switch_fiber names
+ * the stack about to be entered, __sanitizer_finish_switch_fiber runs first
+ * thing on it. A task records the native stack it came from each time it is
+ * switched in (t is reached through the task, not thread-local storage, so a
+ * task resumed on another worker records that worker's). */
+#ifdef SL_ASAN
+#define SL_ASAN_TO_TASK(t) \
+    __sanitizer_start_switch_fiber(&(t)->asan_nat_fake, (t)->stack_base, \
+                                   (t)->stack_size)
+#define SL_ASAN_NATIVE_RESUMED(t) \
+    __sanitizer_finish_switch_fiber((t)->asan_nat_fake, NULL, NULL)
+#define SL_ASAN_TO_NATIVE(t) \
+    __sanitizer_start_switch_fiber(&(t)->asan_fake, (t)->asan_nat_bottom, \
+                                   (t)->asan_nat_size)
+#define SL_ASAN_TASK_RESUMED(t) \
+    __sanitizer_finish_switch_fiber((t)->asan_fake, &(t)->asan_nat_bottom, \
+                                    &(t)->asan_nat_size)
+#else
+/* SL_DEV_DECL_BEGIN */
+#define SL_ASAN_TO_TASK(t) ((void)(t))
+#define SL_ASAN_NATIVE_RESUMED(t) ((void)(t))
+#define SL_ASAN_TO_NATIVE(t) ((void)(t))
+#define SL_ASAN_TASK_RESUMED(t) ((void)(t))
+/* SL_DEV_DECL_END */
+#endif
+/* SL_DEV_DECL_BEGIN */
+/* Every switch between a task and a worker's native stack, for both
+ * sanitizers. */
+#define SL_SWITCH_TO_TASK(t) do { SL_TSAN_SWITCH_TO_TASK(t); \
+                                  SL_ASAN_TO_TASK(t); } while (0)
+#define SL_SWITCH_TO_NATIVE(t) do { SL_TSAN_SWITCH_TO_NATIVE(t); \
+                                    SL_ASAN_TO_NATIVE(t); } while (0)
+/* SL_DEV_DECL_END */
+
 SL_API_INLINE void sl_rt_gc_checkin(void); /* runtime_gc.c, forward here */
 static void sl_task_stack_grow(sl_task *t); /* runtime_sched.c, forward here */
 /* SL_DEV_DECL_BEGIN */
@@ -1531,6 +1584,10 @@ static void *sl_rt_native_stack_top(void) {
     sl_task *t = sl_rt_cur();
     if (!t || !t->stack_base || !sl_rt_on_task_stack(t))
         return NULL;
+#ifdef SL_ASAN
+    if (!t->asan_nat_size) /* ASan never reported this worker's stack */
+        return NULL;
+#endif
     uintptr_t n = (uintptr_t)SL_RT_TLS_NATIVE_RSP();
     if (!n)
         return NULL;
@@ -1547,6 +1604,36 @@ static void *sl_rt_native_stack_top(void) {
  * block, small next to the call it wraps. The caller holds the preempt
  * bracket (sl_gc_alloc_impl's), as sl_rt_native_stack_top requires;
  * the request lives on the task's stack, which does not move. */
+/* sl_rt_call_on_stack for a task, with AddressSanitizer told of the trip to
+ * the worker's native stack and back (SL_ASAN_* above). */
+#ifdef SL_ASAN
+typedef struct {
+    void (*fn)(void *);
+    void *arg;
+    sl_task *t;
+} sl_rt_asan_native_call;
+
+static void sl_rt_asan_native_run(void *p) {
+    sl_rt_asan_native_call *c = (sl_rt_asan_native_call *)p;
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);
+    c->fn(c->arg);
+    __sanitizer_start_switch_fiber(NULL, c->t->stack_base, c->t->stack_size);
+}
+#endif
+
+static void sl_rt_call_on_native(void (*fn)(void *), void *arg, void *top) {
+#ifdef SL_ASAN
+    sl_task *t = sl_rt_cur();
+    sl_rt_asan_native_call c = {fn, arg, t};
+    void *fake = NULL;
+    __sanitizer_start_switch_fiber(&fake, t->asan_nat_bottom, t->asan_nat_size);
+    sl_rt_call_on_stack(sl_rt_asan_native_run, &c, top);
+    __sanitizer_finish_switch_fiber(fake, NULL, NULL);
+#else
+    sl_rt_call_on_stack(fn, arg, top);
+#endif
+}
+
 typedef struct {
     size_t align, size;
     void *out;
@@ -1561,7 +1648,7 @@ static void *sl_rt_sysalloc(size_t align, size_t size) {
     sl_rt_sysalloc_req r = {align, size, NULL};
     void *top = sl_rt_native_stack_top();
     if (top)
-        sl_rt_call_on_stack(sl_rt_sysalloc_run, &r, top);
+        sl_rt_call_on_native(sl_rt_sysalloc_run, &r, top);
     else
         sl_rt_sysalloc_run(&r);
     return r.out;
@@ -1578,7 +1665,7 @@ SL_API void sl_rt_extern_call(void (*fn)(void *), void *arg) {
     sl_rt_preempt_disable();
     void *top = sl_rt_native_stack_top();
     if (top)
-        sl_rt_call_on_stack(fn, arg, top);
+        sl_rt_call_on_native(fn, arg, top);
     else
         fn(arg);
     sl_rt_preempt_enable();
@@ -1830,7 +1917,7 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
         if (t->join)
             sl_join_fail(t->join, loc);
         sl_rt_active_spawns_dec();
-        SL_TSAN_SWITCH_TO_NATIVE(t);
+        SL_SWITCH_TO_NATIVE(t);
         sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());
         fprintf(stderr,
                 "slang: internal error: task resumed after panic "

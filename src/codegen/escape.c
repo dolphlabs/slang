@@ -233,7 +233,16 @@ static void scan_expr(CG *cg, Esc *esc, Expr *e, const char *name) {
         }
         return;
     case EX_SPAWN:
+        /* Like ST_SPAWN: an argument goes to another task, which may
+           outlive this frame. Scanned only as a call, a value spawned
+           from an expression (push(js, spawn worker(h))) stayed on the
+           stack; sharing and retaining it wrote a header into the
+           neighbouring stack slot, and the workers read a frame that
+           was not theirs. */
         scan_expr(cg, esc, e->as.spawn.call, name);
+        for (int i = 0; i < e->as.spawn.call->as.call.nargs; i++)
+            if (ptr_result(e->as.spawn.call->as.call.args[i], name))
+                mark_escape(esc, name);
         return;
     case EX_SWITCH:
         scan_expr(cg, esc, e->as.switch_expr.scrut, name);

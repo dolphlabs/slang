@@ -52,9 +52,44 @@ SL_API void sl_rc_register_types(const sl_type_desc *table, uint16_t count) {
     sl_rc_type_count = count;
 }
 
+/* The program's RC-value element types (sl_mem.h, SL_ELEM_VAL). Set once
+   by main() before any container exists. */
+static const sl_elem_ops *sl_rc_elem_ops = NULL;
+static uint32_t sl_rc_elem_nops = 0;
+
+SL_API void sl_rc_register_elem_ops(const sl_elem_ops *table, uint32_t count) {
+    sl_rc_elem_ops = table;
+    sl_rc_elem_nops = count;
+}
+
+/* The ops for element kind `kind` of `size`-byte slots, or NULL when the
+   slots hold no RC value. A kind past the table, or a size that disagrees
+   with the type it names, is a compiler/runtime mismatch: acting on it
+   would release words that are not references, so it stops the program. */
+static const sl_elem_ops *sl_rc_elem_ops_of(int kind, size_t size) {
+    if (kind < SL_ELEM_VAL)
+        return NULL;
+    uint32_t i = (uint32_t)(kind - SL_ELEM_VAL);
+    if (i >= sl_rc_elem_nops || sl_rc_elem_ops[i].size != size) {
+        fprintf(stderr, "slang: internal error: container element kind %d "
+                        "(size %zu) is not in the program's element table\n",
+                kind, size);
+        abort();
+    }
+    return &sl_rc_elem_ops[i];
+}
+
 /* ---- Size classes (16..4096 bytes total including 8-byte sl_hdr) ---- */
 #define SL_RC_NUM_CLASSES 12
+/* SL_RC_NO_TCACHE (slangc --asan): no block is kept for reuse, so every
+ * free is a real free() and AddressSanitizer reports a use-after-free or
+ * double free at the access instead of the corrupted free list it leaves
+ * behind (a crash far away, in a later sl_rc_alloc). */
+#ifdef SL_RC_NO_TCACHE
+#define SL_RC_BIN_CAP     0
+#else
 #define SL_RC_BIN_CAP     256
+#endif
 
 static const size_t sl_rc_class_sizes[SL_RC_NUM_CLASSES] = {
     32, 48, 64, 96, 128, 192, 256, 384, 512, 1024, 2048, 4096

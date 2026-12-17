@@ -140,6 +140,31 @@ jobs:
       - name: Docs build
         run: make docs
 
+  # The concurrency tests under AddressSanitizer, 20 runs each. RC races
+  # (a value reaching another task on non-atomic counts) crash a normal
+  # build about one run in five, far from the cause; slangc --asan frees
+  # every RC block for real, so ASan reports the use-after-free at the
+  # access. tests/sanitize.sh lists the tests and says what it checks.
+  sanitize:
+    name: sanitize (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libsqlite3-dev \
+            zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
+
+      - name: Build slangc
+        run: make slangc
+
+      - name: Concurrency tests under AddressSanitizer
+        run: tests/sanitize.sh 20
+
   # The pg driver against a real Postgres, in cleartext and over TLS with
   # a verified certificate. A separate job because it needs Docker, which
   # the macOS runners lack; `make test` covers the driver everywhere

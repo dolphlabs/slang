@@ -525,8 +525,8 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         cg->indent--;
         emit_line(cg, "}");
         emit_line(cg, "sl_map *m = sl_map_new(sizeof(const char *), "
-                       "sizeof(%s), 1, 1, %d);",
-                  vct, elem_trace_flag(cg, v));
+                       "sizeof(%s), 1, %d, %d);",
+                  vct, elem_trace_flag(cg, "str"), elem_trace_flag(cg, v));
         emit_line(cg, "for (long long i = 0; i < v->as.obj.len; i++) {");
         cg->indent++;
         emit_line(cg, "%s tmp;", vct);
@@ -537,6 +537,9 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         cg->indent--;
         emit_line(cg, "}");
         emit_line(cg, "const char *k = v->as.obj.keys[i];");
+        /* The map takes the tree's own reference, as sl_json_dec_str
+           does for a value: the tree is private to this decode, used
+           once, and its nodes never release their strings. */
         emit_line(cg, "sl_map_put(m, &k, &tmp);");
         cg->indent--;
         emit_line(cg, "}");
@@ -713,8 +716,8 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
                       elem_trace_flag(cg, et));
         else
             emit_line(cg, "sl_map *c = sl_map_new(sizeof(const char *), "
-                           "sizeof(%s), 1, 1, %d);",
-                      ect, elem_trace_flag(cg, et));
+                           "sizeof(%s), 1, %d, %d);",
+                      ect, elem_trace_flag(cg, "str"), elem_trace_flag(cg, et));
         emit_line(cg, "if (!sl_jd_empty(p, %s)) {", close);
         cg->indent++;
         emit_line(cg, "for (;;) {");

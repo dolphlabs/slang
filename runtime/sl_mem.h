@@ -67,6 +67,23 @@ typedef struct sl_type_desc {
     const char *name;   /* Diagnostic type name */
 } sl_type_desc;
 
+/* Container slots holding an RC value (opt[T], result[T, E], a value
+ * struct with RC fields) rather than one RC pointer. A list, map, channel
+ * or join built with an element kind of SL_ELEM_VAL + i reaches its
+ * elements through entry i of the generated sl_elem_ops table
+ * (sl_rc_register_elem_ops): each function takes the slot's address. */
+typedef void (*sl_elem_fn)(void *slot);
+
+typedef struct sl_elem_ops {
+    sl_elem_fn drop;   /* release what the slot holds */
+    sl_elem_fn share;  /* promote what it holds to shared counts */
+    sl_elem_fn retain; /* take another reference to what it holds */
+    uint32_t   size;   /* sizeof the slot, checked against the container's */
+    const char *name;  /* the slang type, for diagnostics */
+} sl_elem_ops;
+
+#define SL_ELEM_VAL 16
+
 /* Verification counters enabled under --mem-verify / SL_MEM_VERIFY. */
 typedef struct sl_mem_stats {
     uint64_t tier3_allocs;

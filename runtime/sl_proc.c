@@ -118,7 +118,7 @@ SL_API int sl_proc_argc;
 SL_API char **sl_proc_argv;
 
 SL_API sl_arr *sl_proc_args(void) {
-    sl_arr *a = sl_arr_new(sizeof(char *), 1);
+    sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     for (int i = 0; i < sl_proc_argc; i++) {
         char *s = sl_strdup(sl_proc_argv[i]);
         sl_arr_push(a, &s, sizeof(char *));

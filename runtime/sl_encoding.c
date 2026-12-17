@@ -516,7 +516,7 @@ SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
    allocates and can grow the backing store, and the partially-built
    list is reachable only from this C frame. */
 SL_API sl_arr *sl_encoding_query_keys(const char *url) {
-    sl_arr *out = sl_arr_new(sizeof(char *), 1);
+    sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     if (!url) return out;
     void *roots[1];
     sl_safepoint sp;
