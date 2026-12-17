@@ -1416,6 +1416,14 @@ static int block_is_leaf(CG *cg, Block *b) {
     return 1;
 }
 
+/* C test for "the RC block at `parent` is shared across threads". Spelled
+ * with sl_mem.h's sl_hdr rather than the runtime's static sl_hdr_of, which a
+ * split --dev build's user units do not see. */
+static char *rc_parent_shared_test(const char *parent) {
+    return xasprintf("(((const sl_hdr *)(const void *)(%s)) - 1)->flags & "
+                     "SL_HDR_SHARED", parent);
+}
+
 void gen_stmt(CG *cg, Stmt *s) {
     if (s->file)
         diag_file = s->file;
@@ -1716,6 +1724,20 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
                     if (!expr_is_rc_fresh(s->as.assign.value))
                         emit_rc_val_op(cg, "_sl_rcv", sd->ftypes[fi], 3);
+                    /* The store barrier the RC-pointer branch above emits,
+                       for a value holding RC pointers (opt[T], a value
+                       struct): a gc struct other tasks can see (a pool's
+                       waiter, say) must not take a pointer still on
+                       non-atomic counts, or the two tasks' retains and
+                       releases race and it is freed while in use. */
+                    VarSym *bv = var_find(cg, left);
+                    if (sd->is_gc && (!bv || !bv->stack)) {
+                        emit_line(cg, "  if (%s) {", rc_parent_shared_test(b));
+                        cg->indent++;
+                        emit_rc_val_op(cg, "_sl_rcv", sd->ftypes[fi], 1);
+                        cg->indent--;
+                        emit_line(cg, "  }");
+                    }
                     emit_rc_val_op(cg, xasprintf("%s%s%s", b, acc, fn), sd->ftypes[fi], 0);
                     emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
                 } else {
@@ -2153,8 +2175,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                     type_is_rc_managed(cg, elem)
                         ? xasprintf("%s((const void *)(%s), (void *)(%s)); ", rc_share_parent_fn(elem), b, val)
                     : type_is_rc_value(cg, elem)
-                        ? xasprintf("if (sl_hdr_of((void *)(%s))->flags & SL_HDR_SHARED) { %s} ",
-                                    b, rc_val_op_str(cg, val, elem, 1))
+                        ? xasprintf("if (%s) { %s} ", rc_parent_shared_test(b),
+                                    rc_val_op_str(cg, val, elem, 1))
                         : "";
                 emit_line(cg,
                           "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "

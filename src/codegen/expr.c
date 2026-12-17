@@ -147,8 +147,14 @@ char *gen_string_concat(CG *cg, Expr *e, const char *lt,
     b = sequence_one(cg, seq_id, 1, sc, "str", b, e->as.binary.rhs, &prelude);
     cg->ambient_count = ambient_mark;
     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        int rel_a = strcmp(lt, "str") != 0 || expr_is_rc_fresh(e->as.binary.lhs);
-        int rel_b = strcmp(rt, "str") != 0 || expr_is_rc_fresh(e->as.binary.rhs);
+        /* A string literal is a C literal in .rodata, never an RC block:
+           releasing it is a runtime no-op, but under -O2 GCC inlines the
+           header write and warns (-Wstringop-overflow) about rc at -8. */
+        Expr *le = e->as.binary.lhs, *re = e->as.binary.rhs;
+        int rel_a = strcmp(lt, "str") != 0 ||
+                    (expr_is_rc_fresh(le) && le->kind != EX_STRING);
+        int rel_b = strcmp(rt, "str") != 0 ||
+                    (expr_is_rc_fresh(re) && re->kind != EX_STRING);
         return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s, %s); %s%s_sl_sc; })",
                          prelude.data, a, b,
                          rel_a ? xasprintf("sl_release_str((void *)%s); ", a) : "",

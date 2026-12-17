@@ -61,14 +61,23 @@ int codegen_get_mem_verify(void) {
     return g_mem_verify;
 }
 
-void emit_prelude(CG *cg) {
-    emit_line(cg, "#ifndef _GNU_SOURCE");
-    emit_line(cg, "#define _GNU_SOURCE");
-    emit_line(cg, "#endif");
+/* The memory-mode macros the runtime is compiled under. They change struct
+ * layouts (sl_task carries a Tier 2 arena under SL_MEM_TRITIER), so every
+ * translation unit of one program must see the same set: the single-file
+ * prelude, and in a split --dev build both the runtime unit and the common
+ * header the user units include. */
+static void emit_mem_mode_defines(CG *cg) {
     emit_line(cg, "#define SL_MEM_TRITIER 1");
     emit_line(cg, "#define SL_ORC_ENABLED 1");
     if (g_mem_verify)
         emit_line(cg, "#define SL_MEM_VERIFY 1");
+}
+
+void emit_prelude(CG *cg) {
+    emit_line(cg, "#ifndef _GNU_SOURCE");
+    emit_line(cg, "#define _GNU_SOURCE");
+    emit_line(cg, "#endif");
+    emit_mem_mode_defines(cg);
     emit_runtime_file(cg, "sl_mem.h");
     emit_runtime_file(cg, "sl_core.c");
     emit_runtime_file(cg, "sl_rc.c");
@@ -582,9 +591,21 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
                 emit_line(cg, "static unsigned char %s_bdata[] = %s;",
                           m, c_bytes_literal(init->as.bytes_lit.data,
                                              init->as.bytes_lit.len));
-                emit_line(cg, "static sl_bytes %s_obj = { %lld, %s_bdata };",
+                /* Under RC every use retains/releases the bytes, which
+                   touches the 8-byte sl_hdr just before the object. Lay
+                   the object out like an sl_rc_prefix allocation, with
+                   SL_HDR_ARENA set so retain/release/share are no-ops:
+                   the value is immortal, exactly as before. The fields
+                   spell out sl_hdr (rc, type_id = SL_TID_BYTES, flags =
+                   SL_HDR_ARENA, color) so this does not need sl_mem.h,
+                   which a dev build without tritier leaves out. */
+                emit_line(cg, "static _Alignas(16) struct { uint64_t pre; "
+                              "uint32_t rc; uint16_t tid; uint8_t flags; "
+                              "uint8_t color; sl_bytes obj; } %s_obj = "
+                              "{ 0, 1, 3, 4, 0, { %lld, %s_bdata } };",
                           m, init->as.bytes_lit.len, m);
-                emit_line(cg, "%ssl_bytes *const %s = &%s_obj;", vis, m, m);
+                emit_line(cg, "%ssl_bytes *const %s = &%s_obj.obj;",
+                          vis, m, m);
             } else {
                 const char *mt = map_type(t);
                 char *m = mangle_glob(p->name, s->as.let.name);
@@ -3156,6 +3177,7 @@ static void emit_prog_split_headers(CG *cg) {
     emit_line(cg, "#define SL_NO_TSAN");
     emit_line(cg, "#endif");
     emit_line(cg, "#define SL_API_DECL extern");
+    emit_mem_mode_defines(cg);
     emit_line(cg, "");
 }
 
@@ -3408,8 +3430,9 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     cg.out = &units_out->common_h;
 
     emit_prog_split_headers(&cg);
-    if (g_mem_mode == SL_MEM_MODE_TRITIER)
-        emit_runtime_file(&cg, "sl_mem.h");
+    /* Unconditional, like emit_prelude: the runtime unit is always built
+       tritier, and sl_task's layout needs sl_t2_arena from here. */
+    emit_runtime_file(&cg, "sl_mem.h");
     extract_dev_decls(&units_out->common_h, rt_out->data, rt_core_end, has_dns);
     emit_opt_res_forward_decls_filtered(&cg, 1);
     emit_native_opt_res_defs(&cg, 0);
