@@ -141,9 +141,31 @@ fn json_maps() -> int {
     return t;
 }
 
+// Field stores through an element (gs[i].f = v, vs[i].f = v, m[k].f = v)
+// were plain C assignments: the new value took no reference and the old
+// one was never dropped.
+gc struct G { s: str }
+struct V { s: str, n: int }
+
+fn element_fields() -> int {
+    let gs: [G] = [G { s: "a" + to_str(1) }];
+    let vs: [V] = [V { s: "b" + to_str(2), n: 1 }];
+    let fm: map[str]V = {};
+    fm["k"] = V { s: "c" + to_str(3), n: 2 };
+    for i in 0..5 {
+        let x = "x" + to_str(i);
+        gs[0].s = x;
+        vs[0].s = x;
+        fm["k"].s = x;
+        gs[0].s = "lit";
+    }
+    return len(gs[0].s) + len(vs[0].s) + len(fm["k"].s);
+}
+
 println(list_ops());
 println(result_ops());
 println(pair_ops());
 println(map_ops());
 println(str_map_deletes());
 println(json_maps());
+println(element_fields());

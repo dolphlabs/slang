@@ -1064,6 +1064,29 @@ static int loop_block_has_arena(Block *b) {
     return 0;
 }
 
+/* The RC side of a store of `val` (already a C temp or expression,
+ * evaluated once) into the field slot `*slotp` (an address). `parent` is
+ * the heap block the slot lives in (a gc struct, a list, a map), whose
+ * sharedness the new value inherits, or NULL for a slot on this frame.
+ * Returns the whole C block; "" when the field type needs no RC. Field
+ * stores through an element (xs[i].f = v, m[k].f = v, q[k].f = v) used
+ * to be plain C assignments: no reference taken, none dropped. */
+static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
+                            const char *parent, const char *val,
+                            Expr *value) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER ||
+        !(type_is_rc_managed(cg, ft) || type_is_rc_value(cg, ft)))
+        return xstrdup("");
+    const char *fc = ctype_of(cg, ft);
+    return xasprintf("{ %s _sl_rcv = %s; %s *_sl_fp = %s; %s%s%s*_sl_fp = "
+                     "_sl_rcv; }",
+                     fc, val, fc, slotp,
+                     rc_store_retain(cg, ft, "_sl_rcv",
+                                     expr_is_rc_fresh(value)),
+                     parent ? rc_store_share(cg, ft, parent, "_sl_rcv") : "",
+                     rc_store_release_old(cg, ft, "(*_sl_fp)"));
+}
+
 static void break_push(CG *cg, int kind, const char *end, int arena_mark) {
     if (cg->break_len == cg->break_cap) {
         cg->break_cap = cg->break_cap ? cg->break_cap * 2 : 8;
@@ -1076,7 +1099,10 @@ static void break_push(CG *cg, int kind, const char *end, int arena_mark) {
                                         (size_t)cg->break_cap * sizeof(int));
         cg->break_arena_mark = (int *)xrealloc(cg->break_arena_mark,
                                         (size_t)cg->break_cap * sizeof(int));
+        cg->break_var_base = (int *)xrealloc(cg->break_var_base,
+                                        (size_t)cg->break_cap * sizeof(int));
     }
+    cg->break_var_base[cg->break_len] = cg->vars.count;
     cg->break_kind[cg->break_len] = kind;
     cg->break_end[cg->break_len] = end ? xstrdup(end) : NULL;
     cg->break_used[cg->break_len] = 0;
@@ -1582,9 +1608,30 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_redecl_check(cg, s->as.let.name, s->line);
             var_push(cg, s->as.let.name, t);
             cg->vars.items[cg->vars.count - 1].stack = 1;
-            emit_line(cg, "%s _sl_stk%d = %s;", pc, id, init);
-            emit_line(cg, "%s %s = &_sl_stk%d;", ctype_of(cg, t),
-                      sanitize_ident(s->as.let.name), id);
+            StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t) : NULL;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sd_hdr &&
+                sd_hdr->is_gc) {
+                /* A gc struct on this frame still gets the header every RC
+                   block has, flagged SL_HDR_ARENA, so whatever reaches it
+                   through the pointer -- a callee's store barrier reading
+                   the parent's flags, a retain, a release -- reads a real
+                   header and does nothing. Without one, `r.buf = v` in a
+                   function given a stack struct read the caller's stack
+                   just below it (ASan: stack-buffer-underflow in
+                   httpc.fill_more). */
+                emit_line(cg, "struct _sl_stkh%d { sl_hdr h; %s obj; };", id, pc);
+                emit_line(cg, "_Static_assert(offsetof(struct _sl_stkh%d, obj) == "
+                              "sizeof(sl_hdr), \"stack struct header\");", id);
+                emit_line(cg, "struct _sl_stkh%d _sl_stk%d = { { 1, %d, "
+                              "SL_HDR_ARENA, 0 }, %s };",
+                          id, id, sd_hdr->type_id, init);
+                emit_line(cg, "%s %s = &_sl_stk%d.obj;", ctype_of(cg, t),
+                          sanitize_ident(s->as.let.name), id);
+            } else {
+                emit_line(cg, "%s _sl_stk%d = %s;", pc, id, init);
+                emit_line(cg, "%s %s = &_sl_stk%d;", ctype_of(cg, t),
+                          sanitize_ident(s->as.let.name), id);
+            }
             emit_drop_flag(cg, s->as.let.name);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
                 StructDef *sd_stk = struct_find_canon(cg, t);
@@ -1873,16 +1920,21 @@ void gen_stmt(CG *cg, Stmt *s) {
                     char *kname = xasprintf("_sl_k%d", id);
                     char *miss = map_miss_call(cg, mk, kname,
                                                panic_at(cg, s->line));
+                    char *mslot = xasprintf(
+                        "((%s *)_sl_p%d)->%s%s%s", vc, id,
+                        mid[0] ? mid + 1 : sanitize_ident(sd->fields[fi]),
+                        mid[0] ? "." : "",
+                        mid[0] ? sanitize_ident(sd->fields[fi]) : "");
+                    char *mstore = rc_field_store(
+                        cg, ft, xasprintf("&%s", mslot), mb, val,
+                        s->as.assign.value);
+                    if (!mstore[0])
+                        mstore = xasprintf("%s = %s;", mslot, val);
                     emit_line(cg,
                               "{ %s%s %s = %s; void *_sl_p%d = sl_map_get(%s, "
-                              "&%s); if (!_sl_p%d) %s; ((%s *)_sl_p%d)->%s%s%s "
-                              "= %s;%s }",
+                              "&%s); if (!_sl_p%d) %s; %s%s }",
                               prelude.data, kc, kname, key, id, mb, kname, id,
-                              miss, vc, id,
-                              mid[0] ? mid + 1 : sanitize_ident(sd->fields[fi]),
-                              mid[0] ? "." : "",
-                              mid[0] ? sanitize_ident(sd->fields[fi]) : "",
-                              val,
+                              miss, mstore,
                               type_has_gc_roots(cg, ft)
                                   ? xasprintf(" sl_rt_preempt_disable(); "
                                               "sl_map_value_stored(%s); "
@@ -1914,14 +1966,20 @@ void gen_stmt(CG *cg, Stmt *s) {
                     cg->ambient_count = ambient_mark;
                     move_consume(cg, s->as.assign.value);
                     char *at = panic_at(cg, s->line);
-                    emit_line(cg,
-                              "%s((%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), "
-                              "%s))->%s%s%s = %s;",
-                              prelude.data, ec, lb, li, ec, at,
-                              mid[0] ? mid + 1 : sanitize_ident(sd->fields[fi]),
-                              mid[0] ? "." : "",
-                              mid[0] ? sanitize_ident(sd->fields[fi]) : "",
-                              val);
+                    char *aslot = xasprintf(
+                        "((%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), "
+                        "%s))->%s%s%s",
+                        ec, lb, li, ec, at,
+                        mid[0] ? mid + 1 : sanitize_ident(sd->fields[fi]),
+                        mid[0] ? "." : "",
+                        mid[0] ? sanitize_ident(sd->fields[fi]) : "");
+                    char *astore = rc_field_store(
+                        cg, ft, xasprintf("&%s", aslot), lb, val,
+                        s->as.assign.value);
+                    if (astore[0])
+                        emit_line(cg, "%s%s", prelude.data, astore);
+                    else
+                        emit_line(cg, "%s%s = %s;", prelude.data, aslot, val);
                     if (type_has_gc_roots(cg, ft))
                         emit_line(cg, "{ sl_rt_preempt_disable(); sl_arr_remember_at(%s, %s); sl_rt_preempt_enable(); }", lb, li);
                     break;
@@ -1933,6 +1991,32 @@ void gen_stmt(CG *cg, Stmt *s) {
                                    gen_expr(cg, s->as.assign.value));
             cg->expect = se6;
             move_consume(cg, s->as.assign.value);
+            {
+                const char *ft = sd->ftypes[fi];
+                int arrow = strcmp(struct_access(cg, bt), ".") != 0;
+                /* The base once, before the value (a gc struct pointer);
+                   a by-value base is an lvalue whose address is taken. */
+                char *gstore =
+                    arrow ? rc_field_store(
+                                cg, ft,
+                                xasprintf("&_sl_fb->%s",
+                                          sanitize_ident(sd->fields[fi])),
+                                sd->is_gc ? "_sl_fb" : NULL, val,
+                                s->as.assign.value)
+                          : rc_field_store(
+                                cg, ft,
+                                xasprintf("&(%s).%s", b,
+                                          sanitize_ident(sd->fields[fi])),
+                                NULL, val, s->as.assign.value);
+                if (gstore[0]) {
+                    if (arrow)
+                        emit_line(cg, "{ %s _sl_fb = %s; %s }",
+                                  ctype_of(cg, bt), b, gstore);
+                    else
+                        emit_line(cg, "%s", gstore);
+                    break;
+                }
+            }
             emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                       sanitize_ident(sd->fields[fi]), val);
             /* Generational barrier (coarse v1): unconditional remember
@@ -2831,7 +2915,9 @@ void gen_stmt(CG *cg, Stmt *s) {
          * the moment this C block's stack space is reused. */
         if (cg->cur_loop_has_bp)
             emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
+        /* Every local declared in the loop body, not only the innermost
+           block's: `let p = m[k]; if c { break; }` leaked p. */
+        emit_scope_drops(cg, cg->break_var_base[top]);
         if (cg->break_arena_mark[top] >= 0)
             emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
                       cg->break_arena_mark[top]);
@@ -2843,7 +2929,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg_error(s->line, "'continue' outside a loop");
         if (cg->cur_loop_has_bp)
             emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
+        /* Every local declared since the nearest loop's body began (see
+           ST_BREAK). */
+        for (int k = cg->break_len - 1; k >= 0; k--) {
+            if (cg->break_kind[k] == 0) {
+                emit_scope_drops(cg, cg->break_var_base[k]);
+                break;
+            }
+        }
         for (int k = cg->break_len - 1; k >= 0; k--) {
             if (cg->break_kind[k] == 0) {
                 if (cg->break_arena_mark[k] >= 0)
@@ -3799,6 +3892,39 @@ static void check_err_binding(const char *err_name, Expr *ee, Expr *expr,
         cg_error(line, "err_of argument must match the %s expression", what);
 }
 
+/* The error side of a result a guard let / if let found failed, held in
+ * _sl_g<gid>: the error binding owns it (taking a reference when the
+ * scrutinee was not fresh); with no binding a fresh scrutinee's error is
+ * released here. Both used to be left alone, so every failed guard on a
+ * fresh result leaked its error (a str, usually). */
+static void emit_failed_result_err(CG *cg, Expr *scrut, const char *et,
+                                   int gid, const char *acc,
+                                   const char *err_name) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER || !is_result(et))
+        return;
+    char *tv, *tev;
+    result_te(et, &tv, &tev);
+    int fresh = expr_is_rc_fresh(scrut);
+    if (err_name) {
+        VarSym *ev = var_find(cg, err_name);
+        if (!ev)
+            return;
+        if (type_is_rc_managed(cg, tev)) {
+            ev->rc_owned = 1;
+            if (!fresh)
+                emit_line(cg, "%s((void *)%s);", rc_retain_fn(tev),
+                          sanitize_ident(err_name));
+        } else if (type_is_rc_value(cg, tev)) {
+            ev->rc_owned = 4;
+            if (!fresh)
+                emit_rc_val_op(cg, sanitize_ident(err_name), tev, 3);
+        }
+        return;
+    }
+    if (fresh)
+        emit_rc_val_op(cg, xasprintf("_sl_g%d%se", gid, acc), tev, 0);
+}
+
 static void gen_guard_else_body(CG *cg, Stmt *s, int gid, const char *acc) {
     int from = cg->vars.count;
     if (s->as.guard_let.err_name) {
@@ -3812,6 +3938,9 @@ static void gen_guard_else_body(CG *cg, Stmt *s, int gid, const char *acc) {
         emit_line(cg, "%s %s = _sl_g%d%se;", ec,
                   sanitize_ident(s->as.guard_let.err_name), gid, acc);
     }
+    emit_failed_result_err(cg, s->as.guard_let.expr,
+                           infer_type(cg, s->as.guard_let.expr), gid, acc,
+                           s->as.guard_let.err_name);
     gen_stmts(cg, s->as.guard_let.body->stmts, s->as.guard_let.body->count);
     emit_scope_drops(cg, from);
 }
@@ -3881,23 +4010,20 @@ static void gen_if_let(CG *cg, Stmt *s) {
             emit_drop_flag(cg, s->as.if_let.err_name);
             emit_line(cg, "%s %s = _sl_g%d%se;", ctype_of(cg, tev),
                       sanitize_ident(s->as.if_let.err_name), id, acc);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                VarSym *elv = var_find(cg, s->as.if_let.err_name);
-                if (elv && type_is_rc_managed(cg, tev)) {
-                    elv->rc_owned = 1;
-                    if (!expr_is_rc_fresh(s->as.if_let.expr))
-                        emit_line(cg, "%s((void *)%s);", rc_retain_fn(tev), sanitize_ident(s->as.if_let.err_name));
-                } else if (elv && type_is_rc_value(cg, tev)) {
-                    elv->rc_owned = 4;
-                    if (!expr_is_rc_fresh(s->as.if_let.expr))
-                        emit_rc_val_op(cg, sanitize_ident(s->as.if_let.err_name), tev, 3);
-                }
-            }
         }
+        emit_failed_result_err(cg, s->as.if_let.expr, et, id, acc,
+                               s->as.if_let.err_name);
         gen_stmts(cg, s->as.if_let.else_blk->stmts,
                   s->as.if_let.else_blk->count);
         emit_scope_drops(cg, efrom);
         var_scope_pop(cg);
+        cg->indent--;
+    } else if (is_res && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+               expr_is_rc_fresh(s->as.if_let.expr) &&
+               (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))) {
+        emit_line(cg, "} else {");
+        cg->indent++;
+        emit_failed_result_err(cg, s->as.if_let.expr, et, id, acc, NULL);
         cg->indent--;
     }
     emit_line(cg, "}");

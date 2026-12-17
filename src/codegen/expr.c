@@ -2695,16 +2695,23 @@ char *gen_expr(CG *cg, Expr *e) {
          * safepoint below for as long as the call runs. */
         char *spawn_loc = spawn_loc_literal(NULL, e->line,
                                             sft ? "<fn>" : name);
+        /* A task of its own holds a reference to its join until it has
+           finished it (released by the spawn trampoline, or by sl_rt_fail
+           when it panics), so dropping the handle early is safe. */
+        const char *task_ref =
+            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER
+                ? xasprintf("sl_retain((void *)_sl_sa%d.join); ", id)
+                : "";
         char *inner = e->as.spawn.joined
             ? xasprintf("({ sl_protect_run(%s_inline, &_sl_sa%d, _sl_sa%d.join); "
                         "_sl_sa%d.join; })",
                         shape->tname, id, id, id)
             : xasprintf(
-                  "({ sl_rt_active_spawns_inc(); "
+                  "({ %ssl_rt_active_spawns_inc(); "
                   "sl_task_submit_copy(%s_entry, &_sl_sa%d, sizeof(_sl_sa%d), "
                   "sl_gc_trace_%s, %s); "
                   "_sl_sa%d.join; })",
-                  shape->tname, id, id, shape->sname, spawn_loc, id);
+                  task_ref, shape->tname, id, id, shape->sname, spawn_loc, id);
         char *result = wrap_safepoint(cg, e, "sl_join *", prelude.data, inner);
         cg->ambient_count = ambient_mark;
         return result;

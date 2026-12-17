@@ -1041,7 +1041,7 @@ static void compute_struct_cycles(CG *cg) {
     uint8_t *vis = n > 0 ? (uint8_t *)xmalloc((size_t)n) : NULL;
     for (int i = 0; i < n; i++) {
         StructDef *sd = cg->structs.items[i];
-        sd->type_id = 4 + i; /* SL_TID_USER_BASE + i */
+        sd->type_id = 7 + i; /* SL_TID_USER_BASE + i */
         sd->is_cyclic = 0;
         if (!sd->is_gc) continue;
         memset(vis, 0, (size_t)n);
@@ -1064,6 +1064,7 @@ int struct_has_rc_fields(CG *cg, StructDef *sd) {
 static int type_has_rc_fields(CG *cg, const char *t) {
     if (!t || !t[0]) return 0;
     if (is_arr(t) || is_map(t) || !strcmp(t, "bytes") || !strcmp(t, "str")) return 1;
+    if (is_chan(t) || is_mutex(t) || is_join(t)) return 1;
     StructDef *sd = struct_find_canon(cg, t);
     if (sd) {
         if (sd->is_gc) return 1;
@@ -1174,9 +1175,24 @@ char *rc_val_op_str(CG *cg, const char *expr, const char *t, int mode) {
             return xasprintf("%s((void *)(%s)); ", rc_share_fn(t), expr);
         if (mode == 3)
             return xasprintf("%s((void *)(%s)); ", rc_retain_fn(t), expr);
+        /* mode 2: an ORC visit, with `cb` and `ctx` in scope. A str is a
+           leaf (and may be a literal, which has no header). */
+        if (mode == 2 && strcmp(t, "str") != 0)
+            return xasprintf("if (%s) cb((void *)(%s), ctx); ", expr, expr);
         return xstrdup("");
     }
     StructDef *sd = struct_find_canon(cg, t);
+    if (sd && !sd->is_gc && struct_has_rc_fields(cg, sd) && mode == 2) {
+        StrBuf v;
+        sb_init(&v);
+        sb_append(&v, "");
+        for (int i = 0; i < sd->nfields; i++)
+            sb_append(&v, rc_val_op_str(cg,
+                                        xasprintf("(%s).%s", expr,
+                                                  sanitize_ident(sd->fields[i])),
+                                        sd->ftypes[i], 2));
+        return v.data;
+    }
     if (sd && !sd->is_gc && struct_has_rc_fields(cg, sd)) {
         char *m = mangle_struct(sd->canonical);
         if (mode == 0)
@@ -1323,6 +1339,10 @@ void emit_elem_ops_table(CG *cg) {
                       i, opname[o], ct, ct,
                       rc_val_op_str(cg, "(*_sl_e)", t, opmode[o]));
         }
+        emit_line(cg, "static void sl_eop%d_visit(void *_sl_p, void (*cb)(void *, "
+                      "void *), void *ctx) { %s *_sl_e = (%s *)_sl_p; (void)cb; "
+                      "(void)ctx; (void)_sl_e; %s}",
+                  i, ct, ct, rc_val_op_str(cg, "(*_sl_e)", t, 2));
     }
     if (cg->n_elem_val > 0) {
         emit_line(cg, "static const sl_elem_ops sl_elem_ops_table[%d] = {",
@@ -1331,8 +1351,8 @@ void emit_elem_ops_table(CG *cg) {
         for (int i = 0; i < cg->n_elem_val; i++) {
             char *name = c_string_literal(cg->elem_val_types[i]);
             emit_line(cg, "{ sl_eop%d_drop, sl_eop%d_share, sl_eop%d_retain, "
-                          "(uint32_t)sizeof(%s), %s },",
-                      i, i, i, ctype_of(cg, cg->elem_val_types[i]), name);
+                          "sl_eop%d_visit, (uint32_t)sizeof(%s), %s },",
+                      i, i, i, i, ctype_of(cg, cg->elem_val_types[i]), name);
         }
         cg->indent--;
         emit_line(cg, "};");
@@ -1411,7 +1431,7 @@ static void emit_tritier_type_table(CG *cg) {
         emit_line(cg, "");
     }
 
-    int count = cg->structs.count + 4; /* SL_TID_USER_BASE + nstructs */
+    int count = cg->structs.count + 7; /* SL_TID_USER_BASE + nstructs */
     if (cg->split_emit_mode == 3) {
         StrBuf *prev = cg_use_hdr(cg);
         emit_line(cg, "extern const sl_type_desc sl_tritier_type_table[%d];", count);
@@ -1422,9 +1442,12 @@ static void emit_tritier_type_table(CG *cg) {
     }
     cg->indent++;
     emit_line(cg, "{ NULL, NULL, NULL, 0, 0, \"raw\" },");
-    emit_line(cg, "{ sl_drop_arr, sl_share_arr, NULL, (uint32_t)sizeof(sl_arr), 0, \"arr\" },");
-    emit_line(cg, "{ sl_drop_map, sl_share_map, NULL, (uint32_t)sizeof(sl_map), 0, \"map\" },");
+    emit_line(cg, "{ sl_drop_arr, sl_share_arr, sl_visit_arr, (uint32_t)sizeof(sl_arr), 0, \"arr\" },");
+    emit_line(cg, "{ sl_drop_map, sl_share_map, sl_visit_map, (uint32_t)sizeof(sl_map), 0, \"map\" },");
     emit_line(cg, "{ NULL, NULL, NULL, (uint32_t)sizeof(sl_bytes), 0, \"bytes\" },");
+    emit_line(cg, "{ sl_drop_chan, NULL, NULL, (uint32_t)sizeof(sl_chan), 0, \"chan\" },");
+    emit_line(cg, "{ sl_drop_mutex, NULL, NULL, (uint32_t)sizeof(sl_mutex), 0, \"mutex\" },");
+    emit_line(cg, "{ sl_drop_join, NULL, NULL, (uint32_t)sizeof(sl_join), 0, \"join\" },");
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
         char *m = mangle_struct(sd->canonical);
@@ -2209,6 +2232,10 @@ void emit_spawn_trampolines(CG *cg) {
             emit_spawn_args_release(cg, sig);
         }
         emit_line(cg, "if (_sl_j) sl_rt_cur()->join = NULL;");
+        /* The task's own reference to its join, taken at the spawn site
+           (EX_SPAWN); a panicking task drops it in sl_rt_fail. */
+        if (g_mem_mode == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "if (_sl_j) sl_release((void *)_sl_j);");
         /* Also decremented inside sl_rt_error's non-main-thread path,
          * since a task that panics never reaches this line -- both
          * paths must decrement exactly once. */
@@ -2943,7 +2970,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     if (g_mem_mode == SL_MEM_MODE_TRITIER) {
         emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
         emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
-                  cg->structs.count + 4);
+                  cg->structs.count + 7);
         emit_elem_ops_register(cg);
     }
     if (!cg->collect_errors) {
