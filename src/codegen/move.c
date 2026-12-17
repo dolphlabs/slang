@@ -877,6 +877,8 @@ int type_is_rc_managed(CG *cg, const char *t) {
     if (!strcmp(t, "str")) return 1;
     if (struct_type_is_gc(cg, t)) return 1;
     if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
+    /* Born shared (runtime/sl_containers.c, sl_drop_chan and friends). */
+    if (is_chan(t) || is_mutex(t) || is_join(t)) return 1;
     return 0;
 }
 
@@ -978,6 +980,7 @@ int expr_is_rc_fresh(Expr *e) {
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||
            e->kind == EX_SLICE || e->kind == EX_STRING ||
+           e->kind == EX_SPAWN ||
            (e->kind == EX_BINARY &&
             (!strcmp(e->as.binary.op, "+") || !strcmp(e->as.binary.op, "??")));
 }

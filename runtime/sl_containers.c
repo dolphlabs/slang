@@ -110,6 +110,25 @@ static void sl_slot_op(int kind, size_t sz, void *slot, int op) {
         o->retain(slot);
 }
 
+/* Every RC block one slot holds, for the cycle collector (sl_orc.c). A
+ * pointer slot may be a str literal, which has no header: only a real RC
+ * block is handed on. */
+static void sl_slot_visit(int kind, size_t sz, void *slot,
+                          void (*cb)(void *, void *), void *ctx) {
+    if (kind == SL_ELEM_RC) {
+        if (sz != sizeof(void *))
+            return;
+        void *p;
+        memcpy(&p, slot, sizeof p);
+        if (p && sl_str_is_rc(p))
+            cb(p, ctx);
+        return;
+    }
+    const sl_elem_ops *o = sl_rc_elem_ops_of(kind, sz);
+    if (o && o->visit)
+        o->visit(slot, cb, ctx);
+}
+
 /* The op on slots [from, to) of a contiguous run. */
 static void sl_slots_op(int kind, size_t sz, unsigned char *base,
                         long long from, long long to, int op) {
@@ -159,9 +178,35 @@ static void sl_gc_trace_chan(void *p, void (*mark)(void *)) {
     }
 }
 
+#ifdef SL_MEM_TRITIER
+/* A channel, a mutex and a join exist to be reached from more than one
+ * task, so each is born shared (atomic counts). They used to be raw
+ * blocks that nothing released: make_chan leaked two blocks, make_mutex
+ * one, every spawn's join one or two. */
+SL_API void sl_drop_chan(void *p) {
+    sl_chan *c = (sl_chan *)p;
+    if (c->buf) {
+        /* Values still queued: each holds the reference its send took. */
+        for (int k = 0; k < c->count; k++) {
+            int i = (c->head + k) % c->cap;
+            sl_slot_op(c->elem_is_ptr, c->elemsz,
+                       c->buf + (size_t)i * c->elemsz, SL_SLOT_DROP);
+        }
+        sl_rc_free_block(c->buf);
+        c->buf = NULL;
+    }
+    pthread_mutex_destroy(&c->mu);
+}
+#endif
+
 SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
     if (cap < 1) cap = 1;
+#ifdef SL_MEM_TRITIER
+    sl_chan *c = (sl_chan *)sl_rc_alloc(sizeof(sl_chan), SL_TID_CHAN,
+                                        SL_HDR_SHARED);
+#else
     sl_chan *c = (sl_chan *)sl_gc_alloc(sizeof(sl_chan), sl_gc_trace_chan);
+#endif
     c->buf = (unsigned char *)sl_gc_alloc_owned(elemsz * (size_t)cap, c);
     c->elemsz = elemsz;
     c->cap = cap;
@@ -431,8 +476,19 @@ typedef struct {
 } sl_mutex;
 /* SL_DEV_DECL_END */
 
+#ifdef SL_MEM_TRITIER
+SL_API void sl_drop_mutex(void *p) {
+    pthread_mutex_destroy(&((sl_mutex *)p)->mu);
+}
+#endif
+
 SL_API sl_mutex *sl_mutex_new(void) {
+#ifdef SL_MEM_TRITIER
+    sl_mutex *m = (sl_mutex *)sl_rc_alloc(sizeof(sl_mutex), SL_TID_MUTEX,
+                                          SL_HDR_SHARED);
+#else
     sl_mutex *m = (sl_mutex *)sl_gc_alloc(sizeof(sl_mutex), NULL);
+#endif
     m->held = 0;
     m->owner = NULL;
     m->waiters = NULL;
@@ -1230,6 +1286,18 @@ SL_API void sl_drop_arr(void *p) {
     }
 }
 
+/* A list is a node of the cycle collector's graph like the struct holding
+ * it: a cycle through [Node] (a tree with parent links) was never found,
+ * since only gc structs were traced, and leaked whole. */
+SL_API void sl_visit_arr(void *p, void (*cb)(void *, void *), void *ctx) {
+    sl_arr *a = (sl_arr *)p;
+    if (!a->data || !sl_slot_has_rc(a->elem_is_ptr, a->esz))
+        return;
+    for (long long i = 0; i < a->len; i++)
+        sl_slot_visit(a->elem_is_ptr, a->esz, a->data + (size_t)i * a->esz,
+                      cb, ctx);
+}
+
 SL_API void sl_share_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     sl_slots_op(a->elem_is_ptr, a->esz, a->data, 0, a->len, SL_SLOT_SHARE);
@@ -1547,6 +1615,25 @@ SL_API void sl_drop_map(void *p) {
     if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }
     if (m->order) { sl_rc_free_block(m->order); m->order = NULL; }
     if (m->pos)   { sl_rc_free_block(m->pos);   m->pos = NULL; }
+}
+
+SL_API void sl_visit_map(void *p, void (*cb)(void *, void *), void *ctx) {
+    sl_map *m = (sl_map *)p;
+    if (!m->order || m->count <= 0)
+        return;
+    int on_k = m->keys && sl_slot_has_rc(m->key_is_ptr, m->ksz);
+    int on_v = m->vals && sl_slot_has_rc(m->val_is_ptr, m->vsz);
+    for (long long i = 0; i < m->olen && (on_k || on_v); i++) {
+        long long slot = m->order[i];
+        if (slot < 0)
+            continue;
+        if (on_k)
+            sl_slot_visit(m->key_is_ptr, m->ksz,
+                          m->keys + (size_t)slot * m->ksz, cb, ctx);
+        if (on_v)
+            sl_slot_visit(m->val_is_ptr, m->vsz,
+                          m->vals + (size_t)slot * m->vsz, cb, ctx);
+    }
 }
 
 SL_API void sl_share_map(void *p) {
@@ -2153,8 +2240,46 @@ static void sl_gc_trace_join(void *p, void (*mark)(void *)) {
     sl_gc_mark_slot(j->val, j->valsz, j->val_is_ptr, mark);
 }
 
+#ifdef SL_MEM_TRITIER
+/* The join owns the task's result (or its panic message) until the last
+ * reference goes: the spawner's handle, and the task's own until it has
+ * finished (the spawn site retains, the trampoline or a panic releases;
+ * sl_join_task_done). join_wait and join_err hand out references of
+ * their own. */
+SL_API void sl_drop_join(void *p) {
+    sl_join *j = (sl_join *)p;
+    if (j->done && !j->panicked && j->val)
+        sl_slot_op(j->val_is_ptr, j->valsz, j->val, SL_SLOT_DROP);
+    if (j->err) {
+        sl_release_str(j->err);
+        j->err = NULL;
+    }
+    if (!j->inline_only) {
+        if (j->val)
+            sl_rc_free_block(j->val);
+        j->val = NULL;
+        pthread_mutex_destroy(&j->mu);
+    }
+}
+#endif
+
+/* The finished task's reference to its join (sl_core.c's panic path; the
+ * trampoline releases it in generated code). */
+static void sl_join_task_done(void *j) {
+#ifdef SL_MEM_TRITIER
+    sl_release(j);
+#else
+    (void)j;
+#endif
+}
+
 SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
+#ifdef SL_MEM_TRITIER
+    sl_join *j = (sl_join *)sl_rc_alloc(sizeof(sl_join), SL_TID_JOIN,
+                                        SL_HDR_SHARED);
+#else
     sl_join *j = (sl_join *)sl_gc_alloc(sizeof(sl_join), sl_gc_trace_join);
+#endif
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
     j->val = (unsigned char *)sl_gc_alloc_owned(valsz > 0 ? valsz : 1, j);
@@ -2167,8 +2292,13 @@ SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
  * directly after the mutex-free prefix and skips pthread_mutex_init. */
 SL_API sl_join *sl_join_new_inline(size_t valsz, int val_is_ptr) {
     size_t base = (offsetof(sl_join, mu) + 15) & ~(size_t)15;
+#ifdef SL_MEM_TRITIER
+    sl_join *j = (sl_join *)sl_rc_alloc(base + (valsz > 0 ? valsz : 1),
+                                        SL_TID_JOIN, 0);
+#else
     sl_join *j = (sl_join *)sl_gc_alloc(base + (valsz > 0 ? valsz : 1),
                                         sl_gc_trace_join);
+#endif
     j->inline_only = 1;
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
@@ -2237,7 +2367,11 @@ static void sl_join_fail(void *jp, const char *msg) {
             j->done = 1;
             sl_gc_remember_obj((sl_gc_obj *)j - 1);
         } else {
-            free(err);
+            /* An RC block (sl_strdup): this was free(err), a free() of a
+               pointer into the middle of an allocation. */
+#ifdef SL_MEM_TRITIER
+            sl_release_str(err);
+#endif
         }
         return;
     }
@@ -2262,8 +2396,12 @@ static void sl_join_fail(void *jp, const char *msg) {
 SL_API int sl_join_wait(sl_join *j, void *out) {
     if (j->inline_only) {
         int ok = !j->panicked;
-        if (ok && out && j->valsz)
+        if (ok && out && j->valsz) {
             memcpy(out, j->val, j->valsz);
+#ifdef SL_MEM_TRITIER
+            sl_slot_op(j->val_is_ptr, j->valsz, out, SL_SLOT_RETAIN);
+#endif
+        }
         return ok;
     }
     sl_rt_preempt_disable();
@@ -2275,15 +2413,26 @@ SL_API int sl_join_wait(sl_join *j, void *out) {
         pthread_mutex_lock(&j->mu);
     }
     int ok = !j->panicked;
-    if (ok && out && j->valsz)
+    if (ok && out && j->valsz) {
         memcpy(out, j->val, j->valsz);
+        /* The caller's own reference: the join keeps its, so a second
+           join_wait reads the same live value. */
+#ifdef SL_MEM_TRITIER
+        sl_slot_op(j->val_is_ptr, j->valsz, out, SL_SLOT_RETAIN);
+#endif
+    }
     pthread_mutex_unlock(&j->mu);
     sl_rt_preempt_enable();
     return ok;
 }
 
 SL_API char *sl_join_err(sl_join *j) {
-    return j->err ? j->err : sl_strdup("task panicked");
+    if (!j->err)
+        return sl_strdup("task panicked");
+#ifdef SL_MEM_TRITIER
+    sl_retain_str(j->err); /* the join keeps its own */
+#endif
+    return j->err;
 }
 
 /* A joined spawn run in place: `body` (a spawn shape's _inline entry)

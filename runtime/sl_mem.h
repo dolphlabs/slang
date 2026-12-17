@@ -35,7 +35,10 @@ _Static_assert(sizeof(sl_hdr) == 8, "sl_hdr must be exactly 8 bytes");
 #define SL_TID_ARR       1u
 #define SL_TID_MAP       2u
 #define SL_TID_BYTES     3u
-#define SL_TID_USER_BASE 4u
+#define SL_TID_CHAN      4u
+#define SL_TID_MUTEX     5u
+#define SL_TID_JOIN      6u
+#define SL_TID_USER_BASE 7u
 
 /* Header flag bits */
 #define SL_HDR_SHARED     (1u << 0) /* Multi-thread visible: use atomic RC */
@@ -78,6 +81,8 @@ typedef struct sl_elem_ops {
     sl_elem_fn drop;   /* release what the slot holds */
     sl_elem_fn share;  /* promote what it holds to shared counts */
     sl_elem_fn retain; /* take another reference to what it holds */
+    /* hand every RC pointer it holds to cb (the cycle collector) */
+    void (*visit)(void *slot, void (*cb)(void *child, void *ctx), void *ctx);
     uint32_t   size;   /* sizeof the slot, checked against the container's */
     const char *name;  /* the slang type, for diagnostics */
 } sl_elem_ops;

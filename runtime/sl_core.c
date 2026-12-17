@@ -410,6 +410,7 @@ __attribute__((noreturn)) void sl_recover_jump(void **regs);
 #define SL_GC_STAMP_NEVER ((unsigned long)-1)
 
 static void sl_join_fail(void *j, const char *msg);
+static void sl_join_task_done(void *j);
 
 /* Tier 11 second slice: the scheduler's own run queue. Defined here,
  * not in runtime_pool.c where the rest of the pool machinery lives,
@@ -1914,8 +1915,11 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
             quiet = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
         if (!(quiet && t->join))
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
-        if (t->join)
+        if (t->join) {
             sl_join_fail(t->join, loc);
+            sl_join_task_done(t->join);
+            t->join = NULL;
+        }
         sl_rt_active_spawns_dec();
         SL_SWITCH_TO_NATIVE(t);
         sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());

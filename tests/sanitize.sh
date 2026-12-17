@@ -23,6 +23,8 @@ cd "$(dirname "$0")/.." || exit 1
 runs=${1:-${SANITIZE_RUNS:-10}}
 tests=${SANITIZE_TESTS:-"
     rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared
+    rc_sync_objects rc_join_dropped httpc_reverse_proxy http2_unified_tls
+    rc_orc_cycles
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
     spawn_join_local spawn_join_marking

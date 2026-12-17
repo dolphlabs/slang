@@ -609,6 +609,7 @@ struct CG {
     int *break_kind;
     char **break_end;
     int *break_used;
+    int *break_var_base; /* cg->vars.count where the loop/switch body starts */
     int break_len, break_cap;
     int switch_depth;
     /* break/continue, liveness.c side: opaque LiveSet* (same idiom as

@@ -857,7 +857,7 @@ done
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
 for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
-            rc_value_elems; do
+            rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
         echo "FAIL tritier --mem-verify $name"
@@ -1515,7 +1515,8 @@ echo "--- development builds (--dev) ---"
 dv_bad=0
 for name in big_frame json_wide json_deep_nesting crypto sql spawn_isolation \
             gc_stress select select_timeout ffi_stack bytes_global \
-            rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared; do
+            rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared \
+            rc_sync_objects; do
     [ -f "tests/$name/main.sl" ] || continue
     out="/tmp/sl_dev_${name}.out"
     if ! ./slangc "tests/$name/main.sl" --dev --run >"$out" 2>/dev/null \

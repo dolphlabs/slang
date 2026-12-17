@@ -14,11 +14,11 @@ Running every test under `--mem-verify` (zero live RC blocks at exit) on
 2026-12-17 found **219 of 318 tests leaking**, the worst holding 96 MB at
 exit. This outranks everything below: on a server, every request leaks.
 
-- [ ] **0. Temporaries and container ownership.** Progress: 219 → 159
-  leaking tests after the items ticked below; the 96 MB case
-  (`gc_ctor_payload`) is clean. Largest left: `http2_flood` (26 MB),
-  `gc_map_put` (9.6 MB), `method_recv_gc`, `json_deep_nesting`,
-  `audit_roots`, `json_wide`.
+- [ ] **0. Temporaries and container ownership.** Progress: 219 → 159 →
+  109 leaking tests (2026-12-17 sweep; 5 more need fixtures the sweep does
+  not set up). Largest left, about 6-7 MB each: `method_recv_gc`,
+  `json_deep_nesting`, `audit_roots`, `json_wide`, `math_big`; then
+  `escape_roots`, `compress_modern`, `spawn_join_local`.
   - [x] A fresh RC value that is only read is released after the read:
         comparison operands, `print`/`println` arguments, discarded
         results (`f();`), arguments of builtins that only read them
@@ -60,11 +60,21 @@ exit. This outranks everything below: on a server, every request leaks.
         (escape analysis only marked spawn *statements*' arguments). Sharing
         and retaining it wrote into the neighbouring stack slot, and the
         workers read the parent's frame.
-  - [ ] `chan`, `mutex` and `join` objects are never freed: they are not
-        RC-managed types, so `make_chan` leaks two blocks, `make_mutex` one
-        and every `join` handle one or two. Needs them RC-managed with a
-        drop (a channel releases its queued values, a mutex is destroyed),
-        and the spawned task holding its own reference to its join.
+  - [x] `chan`, `mutex` and `join` are RC-managed types (`SL_TID_CHAN`,
+        `SL_TID_MUTEX`, `SL_TID_JOIN`), born shared. A channel's drop
+        releases its queued values; a join owns its task's result and
+        error, and `join_wait` / `join_err` hand out references of their
+        own (a second `join_wait` used to read a freed value once anything
+        released the first). A spawned task holds a reference to its join
+        until it has finished it (spawn site retains; trampoline or
+        `sl_rt_fail` releases), so dropping the handle early is safe.
+        Tests: `rc_sync_objects` (`--mem-verify`), `rc_join_dropped` (ASan).
+  - [x] `sl_join_fail` called libc `free()` on an RC string.
+  - [x] A failed `guard let` / `if let` on a fresh result released nothing:
+        its error leaked, and an `else let e = err_of(..)` binding was a
+        copy nothing dropped.
+  - [x] `break` / `continue` dropped only the innermost block's locals,
+        not the loop body's: `let p = m[k]; if c { continue; }` leaked `p`.
   - [ ] Run every test under `--mem-verify` in `run_tests.sh`, with an
         explicit, reviewed list of the ones that may not reach zero
         (tasks still running at exit, intentional caches).

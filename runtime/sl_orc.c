@@ -61,6 +61,13 @@ static void sl_orc_scan(void *p);
 static void sl_orc_scan_black(void *p);
 static void sl_orc_collect_white(void *p, void ***garbage, size_t *glen, size_t *gcap);
 
+/* Whether a child takes part in trial deletion: an object of a cyclic
+ * type, or a list or map (which may hold one; see sl_visit_arr). */
+static inline int sl_orc_traced(const sl_hdr *h) {
+    return (h->flags & SL_HDR_CYCLIC) || h->type_id == SL_TID_ARR ||
+           h->type_id == SL_TID_MAP;
+}
+
 static void sl_orc_visit_children(void *p, void (*cb)(void *, void *), void *ctx) {
     sl_hdr *h = sl_hdr_of(p);
     uint16_t tid = h->type_id;
@@ -74,7 +81,7 @@ static void sl_orc_cb_mark_gray(void *child, void *ctx) {
     if (!child) return;
     sl_hdr *h = sl_hdr_of(child);
     if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!(h->flags & SL_HDR_CYCLIC)) return;
+    if (!sl_orc_traced(h)) return;
     h->rc--;
     sl_orc_mark_gray(child);
 }
@@ -92,7 +99,7 @@ static void sl_orc_cb_scan_black(void *child, void *ctx) {
     if (!child) return;
     sl_hdr *h = sl_hdr_of(child);
     if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!(h->flags & SL_HDR_CYCLIC)) return;
+    if (!sl_orc_traced(h)) return;
     h->rc++;
     if (h->color != SL_ORC_BLACK)
         sl_orc_scan_black(child);
@@ -109,7 +116,7 @@ static void sl_orc_cb_scan(void *child, void *ctx) {
     if (!child) return;
     sl_hdr *h = sl_hdr_of(child);
     if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!(h->flags & SL_HDR_CYCLIC)) return;
+    if (!sl_orc_traced(h)) return;
     sl_orc_scan(child);
 }
 
@@ -136,7 +143,7 @@ static void sl_orc_cb_collect_white(void *child, void *ctx) {
     if (!child) return;
     sl_hdr *h = sl_hdr_of(child);
     if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!(h->flags & SL_HDR_CYCLIC)) return;
+    if (!sl_orc_traced(h)) return;
     sl_orc_collect_white(child, gb->items, gb->len, gb->cap);
 }
 
@@ -209,7 +216,15 @@ SL_API void sl_orc_collect(void) {
      * every garbage cycle member itself without re-entering cyclic drops. */
     for (size_t i = 0; i < glen; i++) {
         sl_hdr *h = sl_hdr_of(garbage[i]);
-        h->rc = 0; /* mark dead so any cyclic back-edge won't double-destroy */
+        /* Dead: a member's drop releasing another member must do nothing.
+           rc = 0 alone did not: the release took it to UINT32_MAX, which
+           is not zero, so sl_release registered the member as a possible
+           root -- into the next collection's buffer -- and the loop below
+           freed it. That collection then read freed memory (ASan, in
+           stdlib/cache's tests, once list elements were released).
+           SL_HDR_ARENA makes retain and release no-ops. */
+        h->rc = 0;
+        h->flags |= SL_HDR_ARENA;
     }
     for (size_t i = 0; i < glen; i++) {
         void *p = garbage[i];
