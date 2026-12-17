@@ -856,7 +856,8 @@ done
 #                        slack covers a reply split across two recvs.
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
-for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc; do
+for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
+            rc_value_elems; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
         echo "FAIL tritier --mem-verify $name"
@@ -1513,7 +1514,8 @@ rm -rf "$fc_dir"
 echo "--- development builds (--dev) ---"
 dv_bad=0
 for name in big_frame json_wide json_deep_nesting crypto sql spawn_isolation \
-            gc_stress select select_timeout ffi_stack; do
+            gc_stress select select_timeout ffi_stack bytes_global \
+            rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared; do
     [ -f "tests/$name/main.sl" ] || continue
     out="/tmp/sl_dev_${name}.out"
     if ! ./slangc "tests/$name/main.sl" --dev --run >"$out" 2>/dev/null \
@@ -1800,6 +1802,27 @@ else
     fail=1
 fi
 rm -f "$rn_bin" "$rn_bin.gen.c"
+
+# ---- heap store barriers ---------------------------------------------------
+# A value stored where other tasks can reach it must be shared first, for
+# every kind of value. Each store site once wrote that by hand, and one
+# forgot RC values (opt[T], value structs): the mysql pool freed a
+# connection still in use. The helpers in src/codegen/move.c are now the
+# only code that emits the share barrier; a store site naming it directly
+# would be back to deciding per type on its own.
+echo "--- heap store barriers ---"
+hs=$(grep -n 'rc_share_parent_fn(\|rc_parent_shared_test(\|sl_share_if_parent_shared\|sl_share_str_if_parent_shared' \
+        src/codegen/*.c src/codegen/*/*.c 2>/dev/null | grep -v '^src/codegen/move.c:')
+if [ -n "$hs" ]; then
+    echo "FAIL heap store barriers emitted outside src/codegen/move.c's helpers:"
+    printf '%s\n' "$hs"
+    fail=1
+else
+    echo "PASS heap store barriers only from move.c"
+fi
+
+echo "--- thread-local access ---"
+python3 tests/tls_lint.py || fail=1
 
 echo "--- compiler diagnostics ---"
 dg_bad=0

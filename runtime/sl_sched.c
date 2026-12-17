@@ -1053,6 +1053,31 @@ static size_t sl_stack_round(size_t want) {
 
 /* Returns the mapping base; *usable is updated to the page-rounded
    size, and the caller's stack_base is base + one guard page. */
+/* ASan keeps the poison of a finished task's frame redzones in its shadow
+ * after the task is gone: it is not told about green-task stack switches.
+ * A recycled task stack, or a fresh mapping at the address of an unmapped
+ * one, then reports the next task's first writes (sl_ctx_make's context
+ * block) as a stack-buffer-underflow. Clear a stack's shadow whenever it is
+ * handed to a new task. A no-op without ASan. */
+#if defined(__SANITIZE_ADDRESS__)
+#define SL_STACK_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SL_STACK_ASAN 1
+#endif
+#endif
+#ifdef SL_STACK_ASAN
+#include <sanitizer/asan_interface.h>
+static void sl_stack_unpoison(void *base, size_t n) {
+    __asan_unpoison_memory_region(base, n);
+}
+#else
+static void sl_stack_unpoison(void *base, size_t n) {
+    (void)base;
+    (void)n;
+}
+#endif
+
 static void *sl_stack_map(size_t *usable) {
     size_t pg = sl_stack_page();
     size_t sz = sl_stack_round(*usable);
@@ -1067,6 +1092,7 @@ static void *sl_stack_map(size_t *usable) {
         munmap(base, pg + sz);
         return NULL;
     }
+    sl_stack_unpoison((char *)base + pg, sz);
     *usable = sz;
     return base;
 }
@@ -1175,6 +1201,9 @@ static void sl_stack_relocate_copy(void *dst, const void *src, size_t n) {
 
 static void sl_task_grower_entry(void *arg) {
     sl_task *t = (sl_task *)arg;
+#ifdef SL_ASAN
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL); /* on the grower stack */
+#endif
     /* Tier 11 eighth slice: bracketed entry through right before the
      * switch back (never entry-to-return -- this function's own switch
      * never returns; the grower stack is reused fresh next time). Self-
@@ -1331,6 +1360,11 @@ static void sl_task_grower_entry(void *arg) {
     t->grows_seen++;
     sl_rt_preempt_enable();
 
+#ifdef SL_ASAN
+    /* NULL: this grower context is done; the task continues on its new
+       stack, whose bounds ASan must check against from here. */
+    __sanitizer_start_switch_fiber(NULL, t->stack_base, t->stack_size);
+#endif
     sl_ctx_switch(&sl_grower_rsp, t->rsp);
     fprintf(stderr, "slang: internal error: grower context resumed "
                     "after switching back -- unreachable\n");
@@ -1410,10 +1444,19 @@ static void sl_task_stack_grow(sl_task *t) {
     slot[19] = t;
     *grower_rsp = base;
 #endif
+#ifdef SL_ASAN
+    __sanitizer_start_switch_fiber(&t->asan_fake, sl_rt_tls_grower_stack(),
+                                   sizeof(sl_grower_stack));
+#endif
     sl_ctx_switch(&t->rsp, *grower_rsp);
     /* resumes here once the grower switches back, i.e. after the
      * grow has fully completed and t->rsp/stack_base/stack_size are
      * already updated */
+#ifdef SL_ASAN
+    /* Bounds out NULL: it came from the grower, and asan_nat_* must keep
+       naming the worker's native stack for the next switch out. */
+    __sanitizer_finish_switch_fiber(t->asan_fake, NULL, NULL);
+#endif
     sl_rt_preempt_enable();
 }
 
@@ -1510,6 +1553,7 @@ SL_API void sl_task_stack_init(sl_task *t, void (*entry)(void *), void *arg) {
            alignment fudge is unnecessary. */
         t->stack_base = (void *)((char *)raw + sl_stack_page());
     }
+    sl_stack_unpoison(t->stack_base, t->stack_size); /* a cached stack's */
     t->recover = NULL; /* a cached task's last protected call ended */
     t->gc_minor_stamp = SL_GC_STAMP_NEVER; /* not idle until it has run */
     sl_ctx_make(t, entry, arg);
@@ -1653,7 +1697,9 @@ static void sl_task_release(sl_task *t) {
  * dispatched this task (sl_worker_run_loop, or main's own one-off
  * switch-in, program.c) before the switch that landed us here. */
 __attribute__((used)) void sl_preempt_release_initial_disable(void) {
-    atomic_fetch_sub_explicit(&SL_RT_TLS_CUR()->preempt_disable_depth,
+    sl_task *t = SL_RT_TLS_CUR();
+    SL_ASAN_TASK_RESUMED(t); /* a fresh task's first instructions */
+    atomic_fetch_sub_explicit(&t->preempt_disable_depth,
                                1, memory_order_acq_rel);
 }
 

@@ -608,15 +608,17 @@ static void sl_task_park(pthread_mutex_t *held_mu) {
     atomic_store_explicit(&t->tsan_switching, 1, memory_order_release);
     pthread_mutex_unlock(&ps->mu);
     if (held_mu) pthread_mutex_unlock(held_mu);
-    SL_TSAN_SWITCH_TO_NATIVE(t);
+    SL_SWITCH_TO_NATIVE(t);
 #else
     pthread_mutex_unlock(&ps->mu);
     t->park_mu = held_mu;
     t->parked = 1;
+    SL_ASAN_TO_NATIVE(t);
 #endif
     sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());
     /* resumes here once re-submitted (sl_task_resume) and re-switched-
        into by some worker */
+    SL_ASAN_TASK_RESUMED(t);
     sl_task_set_wait(t, NULL);
     sl_rt_preempt_enable();
 }
@@ -722,8 +724,9 @@ static void sl_task_yield_now(void) {
     if (sl_sched_stat_enabled())
         atomic_fetch_add_explicit(&sl_sched_stat_preempt_yield, 1,
                                   memory_order_relaxed);
-    SL_TSAN_SWITCH_TO_NATIVE(t);
+    SL_SWITCH_TO_NATIVE(t);
     sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());
+    SL_ASAN_TASK_RESUMED(t);
     /* resumes here once some worker's run loop dispatches this task
        again -- run_start_ns is reset fresh by that dispatch (see
        sl_worker_run_loop below), so the next sample-interval check
@@ -990,7 +993,7 @@ SL_API void sl_worker_run_loop(long slot_idx) {
             chain_start = now;
 #ifdef SL_TSAN
         sl_pool_slot_occupy(occ, t);
-        SL_TSAN_SWITCH_TO_TASK(t);
+        SL_SWITCH_TO_TASK(t);
         t->run_start_ns = chain_start;
 #else
         t->run_start_ns = chain_start;
@@ -1003,10 +1006,11 @@ SL_API void sl_worker_run_loop(long slot_idx) {
          * thread (a different thread entirely) before any signal based
          * on seeing it could land. */
         sl_pool_slot_occupy(occ, t);
-        SL_TSAN_SWITCH_TO_TASK(t);
+        SL_SWITCH_TO_TASK(t);
 #endif
         sl_ctx_switch(&sl_rt_native_rsp, t->rsp);
         /* resumes here once t either finishes or parks */
+        SL_ASAN_NATIVE_RESUMED(t);
         /* Tier 11 eighth slice: .cur cleared BEFORE sl_worker_after_switch,
          * not after, AND both now held under the slot's own mutex (its
          * comment above has the full story) -- sl_worker_after_switch's
