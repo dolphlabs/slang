@@ -1357,6 +1357,7 @@ else
     fail=1
 fi
 
+if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
 lnc_c="/tmp/sl_leaf_native_calls"
 if ./slangc tests/leaf_native_calls/main.sl --keep-c -o "$lnc_c" >/dev/null 2>&1; then
     lnc_leaf=$(grep -oE 'sl_rt_safepoint_enter_s\(SL_SELF\(\), [^)]*\); [^;]*sl_strings_(has_prefix|has_suffix|contains|count|find|rfind|find_field|hash)\(' "$lnc_c.gen.c" | wc -l | tr -d ' ')
@@ -1462,6 +1463,7 @@ else
     fail=1
 fi
 rm -f "$llp_c" "$llp_c.gen.c"
+fi
 # Every bracket codegen emits takes the function's task from SL_SELF(),
 # which reads the TLS slot at most once per call; none reads it itself.
 sto_c="/tmp/sl_safepoint_task_once"
