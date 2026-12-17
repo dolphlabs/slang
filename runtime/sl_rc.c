@@ -29,6 +29,14 @@
 #define SL_API_INLINE static inline
 #endif
 
+#ifdef SL_MEM_TRITIER
+#define SL_RC_PREEMPT_DISABLE() sl_rt_preempt_disable()
+#define SL_RC_PREEMPT_ENABLE()  sl_rt_preempt_enable()
+#else
+#define SL_RC_PREEMPT_DISABLE() ((void)0)
+#define SL_RC_PREEMPT_ENABLE()  ((void)0)
+#endif
+
 /* Generated per-program type descriptor table (weak default for standalone tests). */
 #ifndef SL_TYPE_TABLE_PROVIDED
 static const sl_type_desc sl_default_type_table[1] = {
@@ -201,6 +209,7 @@ SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8
     size_t alloc_sz = (cls >= 0) ? sl_rc_class_sizes[cls] : need;
     sl_rc_prefix *pre = NULL;
 
+    SL_RC_PREEMPT_DISABLE();
     if (cls >= 0) {
         sl_rc_tcache *tc = sl_rc_get_tcache();
         if (tc->bins[cls]) {
@@ -212,10 +221,12 @@ SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8
     if (!pre) {
         pre = (sl_rc_prefix *)malloc(alloc_sz);
         if (!pre) {
+            SL_RC_PREEMPT_ENABLE();
             fprintf(stderr, "slang: out of memory (requested %zu bytes)\n", payload_size);
             abort();
         }
     }
+    SL_RC_PREEMPT_ENABLE();
 
     pre->total_size = (uint64_t)alloc_sz;
     pre->hdr.rc = 1;
@@ -250,16 +261,19 @@ static void sl_rc_free_block(void *p) {
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_freed, alloc_sz, __ATOMIC_RELAXED);
 #endif
     int cls = sl_rc_size_class(alloc_sz);
+    SL_RC_PREEMPT_DISABLE();
     if (cls >= 0) {
         sl_rc_tcache *tc = sl_rc_get_tcache();
         if (tc->counts[cls] < SL_RC_BIN_CAP) {
             *(void **)pre = tc->bins[cls];
             tc->bins[cls] = (void *)pre;
             tc->counts[cls]++;
+            SL_RC_PREEMPT_ENABLE();
             return;
         }
     }
     free(pre);
+    SL_RC_PREEMPT_ENABLE();
 }
 
 /* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
@@ -276,12 +290,14 @@ static inline void sl_orc_possible_root(void *p) {
 
 /* Iterative destructor: prevents C stack overflow on deep object graphs. */
 SL_API void sl_rc_destroy(void *p) {
+    SL_RC_PREEMPT_DISABLE();
     sl_rc_tcache *tc = sl_rc_get_tcache();
     if (tc->dropping) {
         if (tc->drop_len == tc->drop_cap) {
             size_t ncap = tc->drop_cap ? tc->drop_cap * 2 : 64;
             void **nstack = (void **)realloc(tc->drop_stack, ncap * sizeof(void *));
             if (!nstack) {
+                SL_RC_PREEMPT_ENABLE();
                 fprintf(stderr, "slang: out of memory (drop_stack)\n");
                 abort();
             }
@@ -289,6 +305,7 @@ SL_API void sl_rc_destroy(void *p) {
             tc->drop_cap = ncap;
         }
         tc->drop_stack[tc->drop_len++] = p;
+        SL_RC_PREEMPT_ENABLE();
         return;
     }
 
@@ -306,6 +323,7 @@ SL_API void sl_rc_destroy(void *p) {
         cur = tc->drop_stack[--tc->drop_len];
     }
     tc->dropping = 0;
+    SL_RC_PREEMPT_ENABLE();
 }
 
 /* Static singleton pointer for b"" so sl_retain/sl_release skip it safely. */

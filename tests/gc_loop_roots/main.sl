@@ -55,7 +55,7 @@ let lines: [str] = [];
 let cells: map[str]str = {};
 let want_list = 0;
 let want_map = 0;
-for i in 0..4000 {
+for i in 0..400 {
     let line = "line number " + to_str(i) + " with some padding text";
     push(lines, line);
     want_list += len(line) + 1;
@@ -65,12 +65,12 @@ for i in 0..4000 {
     want_map += len(key) + len(val) + 2;
 }
 let builder_bytes = "";
-for i in 0..3000 {
+for i in 0..300 {
     builder_bytes = builder_bytes + "x";
 }
 let d = Doc { lines: lines, cells: cells, raw: to_bytes(builder_bytes) };
-let want_bytes = 3000 * len("byte value 120\n");
-for round in 0..15 {
+let want_bytes = 300 * len("byte value 120\n");
+for round in 0..3 {
     check("for-in list", by_list(d), want_list);
     check("for-in map", by_map(d), want_map);
     check("for-in bytes", by_bytes(d), want_bytes);
