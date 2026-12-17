@@ -5287,14 +5287,14 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [outbox](packages/outbox.md) -- source package, 5 public items
 - [pg](packages/pg.md) -- source package, 58 public items
 - [pool](packages/pool.md) -- source package, 11 public items
-- [proc](packages/proc.md) -- compiler-provided, 15 public items
+- [proc](packages/proc.md) -- compiler-provided, 18 public items
 - [protobuf](packages/protobuf.md) -- source package, 40 public items
 - [proxyproto](packages/proxyproto.md) -- source package, 6 public items
 - [rand](packages/rand.md) -- source package, 15 public items
 - [redis](packages/redis.md) -- source package, 161 public items
 - [regex](packages/regex.md) -- compiler-provided, 9 public items
 - [resilience](packages/resilience.md) -- source package, 32 public items
-- [runtime](packages/runtime.md) -- source package, 6 public items
+- [runtime](packages/runtime.md) -- source package, 10 public items
 - [s3](packages/s3.md) -- source package, 23 public items
 - [sigv4](packages/sigv4.md) -- source package, 14 public items
 - [singleflight](packages/singleflight.md) -- source package, 7 public items

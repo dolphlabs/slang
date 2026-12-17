@@ -124,6 +124,12 @@ working directory as `result[str, str]`.
 
 ### `proc.heap_profile() -> str`
 
+### `proc.arena_reset()`
+
+### `proc.arena_live_bytes() -> int`
+
+### `proc.arena_peak_bytes() -> int`
+
 ### `proc.kill(int, int) -> result[bool,str]`
 
 ### `proc.wait(int, until) -> result[int,str]`

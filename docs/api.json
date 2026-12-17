@@ -1,6 +1,6 @@
 {
   "project": "slang",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "maintainer": {
     "name": "Dolphlabs",
     "entity": "Dolph Tech Limited",
@@ -15799,6 +15799,27 @@
           "sig": "proc.heap_profile() -> str"
         },
         {
+          "name": "arena_reset",
+          "params": [],
+          "ret": null,
+          "tls": false,
+          "sig": "proc.arena_reset()"
+        },
+        {
+          "name": "arena_live_bytes",
+          "params": [],
+          "ret": "int",
+          "tls": false,
+          "sig": "proc.arena_live_bytes() -> int"
+        },
+        {
+          "name": "arena_peak_bytes",
+          "params": [],
+          "ret": "int",
+          "tls": false,
+          "sig": "proc.arena_peak_bytes() -> int"
+        },
+        {
           "name": "kill",
           "params": [
             "int",
@@ -18022,12 +18043,44 @@
           "line": 54
         },
         {
+          "name": "arena_reset",
+          "decl": "fn",
+          "sig": "fn arena_reset()",
+          "doc": "Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.",
+          "file": "stdlib/runtime/runtime.sl",
+          "line": 61
+        },
+        {
+          "name": "arena_live_bytes",
+          "decl": "fn",
+          "sig": "fn arena_live_bytes() -> int",
+          "doc": "",
+          "file": "stdlib/runtime/runtime.sl",
+          "line": 65
+        },
+        {
+          "name": "arena_peak_bytes",
+          "decl": "fn",
+          "sig": "fn arena_peak_bytes() -> int",
+          "doc": "",
+          "file": "stdlib/runtime/runtime.sl",
+          "line": 69
+        },
+        {
+          "name": "arena_scope",
+          "decl": "fn",
+          "sig": "fn arena_scope(body: fn())",
+          "doc": "Run `body` inside a Tier 2 arena scope and rewind the current task's bump arena when it completes.",
+          "file": "stdlib/runtime/runtime.sl",
+          "line": 75
+        },
+        {
           "name": "pprof_text",
           "decl": "fn",
           "sig": "fn pprof_text(path: str) -> result[str, str]",
           "doc": "Text handler for HTTP /debug/pprof endpoints: /debug/pprof, /debug/pprof/ /debug/pprof/tasks /debug/pprof/heap /debug/pprof/cpu[?ms=500] /debug/pprof/stats",
           "file": "stdlib/runtime/runtime.sl",
-          "line": 64
+          "line": 86
         }
       ]
     },

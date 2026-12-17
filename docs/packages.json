@@ -1,6 +1,6 @@
 {
   "project": "slang",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "builtin": [
     {
       "name": "acme",
@@ -1226,7 +1226,7 @@
       "name": "proc",
       "kind": "native",
       "url": "packages/proc",
-      "items": 15,
+      "items": 18,
       "symbols": [
         "shutdown_requested",
         "active_tasks",
@@ -1241,6 +1241,9 @@
         "task_dump",
         "cpu_profile",
         "heap_profile",
+        "arena_reset",
+        "arena_live_bytes",
+        "arena_peak_bytes",
         "kill",
         "wait"
       ]
@@ -1387,13 +1390,17 @@
       "name": "runtime",
       "kind": "source",
       "url": "packages/runtime",
-      "items": 6,
+      "items": 10,
       "symbols": [
         "Stats",
         "stats",
         "task_dump",
         "cpu_profile",
         "heap_profile",
+        "arena_reset",
+        "arena_live_bytes",
+        "arena_peak_bytes",
+        "arena_scope",
         "pprof_text"
       ]
     },

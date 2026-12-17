@@ -246,7 +246,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | GC'd heap record (shared)     |
+| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
@@ -1100,7 +1100,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | GC'd heap record (shared)     |
+| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
@@ -8661,14 +8661,14 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [outbox](packages/outbox.md) -- source package, 5 public items
 - [pg](packages/pg.md) -- source package, 58 public items
 - [pool](packages/pool.md) -- source package, 11 public items
-- [proc](packages/proc.md) -- compiler-provided, 15 public items
+- [proc](packages/proc.md) -- compiler-provided, 18 public items
 - [protobuf](packages/protobuf.md) -- source package, 40 public items
 - [proxyproto](packages/proxyproto.md) -- source package, 6 public items
 - [rand](packages/rand.md) -- source package, 15 public items
 - [redis](packages/redis.md) -- source package, 161 public items
 - [regex](packages/regex.md) -- compiler-provided, 9 public items
 - [resilience](packages/resilience.md) -- source package, 32 public items
-- [runtime](packages/runtime.md) -- source package, 6 public items
+- [runtime](packages/runtime.md) -- source package, 10 public items
 - [s3](packages/s3.md) -- source package, 23 public items
 - [sigv4](packages/sigv4.md) -- source package, 14 public items
 - [singleflight](packages/singleflight.md) -- source package, 7 public items
@@ -9020,61 +9020,39 @@ Inspect what slang generates:
 
 ## Memory management
 
-Compiled programs embed a precise mark-sweep collector
-(`runtime/sl_gc.c`). Allocations go through `sl_gc_alloc`. `main()`
-registers the thread, starts the worker pool, and switches into the
-main task. There is no `libgc` dependency.
+Compiled programs embed a deterministic **Scope-Owned (Tri-Tier)**
+memory runtime (`runtime/sl_rc.c`, `runtime/sl_arena.c`,
+`runtime/sl_orc.c`) with zero stop-the-world GC pauses and no `libgc`
+dependency. `main()` registers the thread, starts the worker pool, and
+switches into the main task.
 
-What this means in practice:
+Every allocation is statically routed by `slangc`'s escape analysis
+(`src/codegen/escape.c`) through three tiers:
 
-- No manual memory management in slang; no leaks from string churn.
-- Collection is tracing (mark-and-sweep), so reference cycles are
-  collected — unlike refcounting.
-- Cost: stop-the-world pauses. The allocator still serializes on a
-  mutex (batched); that is the current throughput ceiling.
-- Every pool worker is registered with the collector. A collection
-  stops the world, walks safepoint roots, the run queue, parked
-  tasks, and (for async-preempted tasks) a conservative stack scan.
-- Pacing follows the live heap, like Go's default (`GOGC=100`): the next
-  collection comes after allocating as much as survived the last one,
-  and never before 8MB. The heap peaks near twice what is live, however
-  much garbage a program makes — streaming three million database rows
-  runs in under 20MB.
-- Generational and non-moving: new objects start in a nursery, and a
-  minor collection runs after every 512KB of allocation. The nursery
-  grows, up to 2MB per worker (16MB at most), while minors take a large
-  share of the time and keep finding much of it live -- a busy server
-  re-marking its in-flight requests -- and shrinks back when they do not,
-  so a program whose garbage dies young keeps the small footprint. It marks from
-  the roots and the remembered set (old objects a write barrier saw gain
-  a pointer to a young one), sweeps only the nursery, and promotes what
-  survives two minors: data that is merely in use when a minor lands,
-  like a request half way through, stays young and dies young instead of
-  being left for a major. Old objects are never traced by a minor, so its
-  cost follows the nursery, not the heap: about 0.8ms per minor whether a
-  program keeps 20k or a million long-lived objects. Majors sweep
-  everything and promote what they keep.
-- Both kinds mark and sweep in parallel: the threads stopped for a
-  collection share root scanning, steal queued subgraphs via the
-  mark donation pool when a single root dominates a large heap
-  (`mark_steals` in `SLANG_GC_STAT=1`), and take a share of the heap's
-  pages to sweep (`sweep_helps`, `mark_helps`, `major_mark_helps`).
-- A list or map whose elements hold no pointer -- numbers, `bool`, enums,
-  and value structs made only of those -- is never traced at all: a
-  table of a million ints costs a collection nothing to keep.
-- A list or map written since the last minor is traced from the first
-  position written, not from the start, so filling a million-entry list
-  or map costs each minor only what was added since the previous one.
-  Updating an existing map key is the exception: its position is not
-  recorded, so the next minor traces that whole map.
-- `SLANG_GC_PERCENT=n` tunes major-collection headroom like Go's `GOGC`
-  (default `100`; `off` or `<= 0` disables ratio-triggered majors).
-  `SLANG_GC_MEMLIMIT_MB=n` sets a soft live-heap cap that tightens the
-  major threshold as retained memory approaches `n` MB (clamped safely
-  above a 1 MB / `live/16` floor to prevent thrashing).
-- `SLANG_GC_STAT=1` prints collection counts and pause times at exit
-  (`minor_pause_ns_total` for the minors, `mark_steals` for work-sharing
-  transfers). `SLANG_GC_THRESHOLD_KB=n` collects every n KB instead,
+- **Tier 1 (Stack & Implicit Borrow):** Non-escaping `gc struct`s and
+  small `[T]` arrays (`<= 16` elements) lower directly to C stack frames
+  (0 ns alloc/free). Interprocedural `param_no_escape` / `param_no_retain`
+  summaries keep values on the stack even when passed to read-only helpers
+  and methods.
+- **Tier 2 (Per-Task Bump Arena, `runtime/sl_arena.c`):** Scope-bounded
+  allocations and large non-escaping structs (`> 16` fields) allocate from
+  a lock-free per-task bump-pointer slab (~2 ns) with automatic O(1)
+  `sl_t2_arena_save` / `sl_t2_arena_rewind_fast` checkpoints around loops
+  and functions, plus explicit `runtime.arena_scope()` / `runtime.arena_reset()`
+  hooks for HTTP request and actor command boundaries.
+- **Tier 3 (Isolated Owned Heap, `runtime/sl_rc.c`):** Escaping objects
+  use a lock-free thread-local size-class freelist with an 8-byte header
+  and non-atomic reference counting by default (upgraded to atomic RC via
+  `SL_HDR_SHARED` only when aliased across `spawn` or `chan_send`).
+  Iterative drop worklists prevent stack overflow on deep graphs.
+- **Cycle Collection (`runtime/sl_orc.c`):** Compile-time type-graph SCC
+  analysis tags only potentially cyclic types with `SL_HDR_CYCLIC`;
+  acyclic types pay zero cycle-collector overhead, while cyclic graphs are
+  reclaimed per-task via Bacon-Rajan trial deletion.
+- **Source Compatibility:** `gc struct` remains accepted as an alias for
+  heap-owned reference structs so all existing Slang code compiles unchanged.
+- **Verification:** Pass `--mem-verify` to assert zero leaked Tier 3
+  allocations at process exit.
   with no pacing: for tests, since a rooting bug only shows when a
   collection lands at the one safepoint where an object is unrooted.
   `SLANG_GC_NURSERY_KB=n` does the same for minors.
@@ -18869,6 +18847,12 @@ working directory as `result[str, str]`.
 
 ### `proc.heap_profile() -> str`
 
+### `proc.arena_reset()`
+
+### `proc.arena_live_bytes() -> int`
+
+### `proc.arena_peak_bytes() -> int`
+
 ### `proc.kill(int, int) -> result[bool,str]`
 
 ### `proc.wait(int, until) -> result[int,str]`
@@ -20149,6 +20133,18 @@ Sample running worker PCs at 100 Hz for `duration_ms` (clamped to 10..60000 ms) 
 ### `fn heap_profile() -> str`
 
 Format GC/memory summary plus sampled allocation hotspots (defaults to 1 sample per 512 KB allocated; override via SLANG_ALLOC_PROFILE_RATE).
+
+### `fn arena_reset()`
+
+Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
+
+### `fn arena_live_bytes() -> int`
+
+### `fn arena_peak_bytes() -> int`
+
+### `fn arena_scope(body: fn())`
+
+Run `body` inside a Tier 2 arena scope and rewind the current task's bump arena when it completes.
 
 ### `fn pprof_text(path: str) -> result[str, str]`
 

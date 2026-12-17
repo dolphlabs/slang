@@ -57,6 +57,18 @@ Sample running worker PCs at 100 Hz for `duration_ms` (clamped to 10..60000 ms) 
 
 Format GC/memory summary plus sampled allocation hotspots (defaults to 1 sample per 512 KB allocated; override via SLANG_ALLOC_PROFILE_RATE).
 
+### `fn arena_reset()`
+
+Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
+
+### `fn arena_live_bytes() -> int`
+
+### `fn arena_peak_bytes() -> int`
+
+### `fn arena_scope(body: fn())`
+
+Run `body` inside a Tier 2 arena scope and rewind the current task's bump arena when it completes.
+
 ### `fn pprof_text(path: str) -> result[str, str]`
 
 Text handler for HTTP /debug/pprof endpoints: /debug/pprof, /debug/pprof/ /debug/pprof/tasks /debug/pprof/heap /debug/pprof/cpu[?ms=500] /debug/pprof/stats
