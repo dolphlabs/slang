@@ -125,6 +125,10 @@ struct Expr {
     ExprKind kind;
     int line;
     const char *inf_ty; /* memoized slang type, filled by codegen inference */
+    /* Set while a C temp already holds this expression's value: gen_expr
+       returns the temp's name instead of generating it again (a builtin's
+       temporary argument, src/codegen/expr.c: gen_call). */
+    const char *c_tmp;
     int in_unsafe;
     void *live_set; /* LiveSet*, filled by the Tier 10 liveness pass
                       * (src/codegen/liveness.c); non-NULL only on

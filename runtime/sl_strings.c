@@ -227,7 +227,7 @@ SL_API char *sl_strings_replace(const char *s, const char *old,
  * the partially-built list is only reachable from this C frame, so the
  * safepoint holds it across every allocation. */
 SL_API sl_arr *sl_strings_split(const char *s, const char *sep) {
-    sl_arr *out = sl_arr_new(sizeof(char *), 1);
+    sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     void *roots[1];
     sl_safepoint sp;
     if (!s) return out;

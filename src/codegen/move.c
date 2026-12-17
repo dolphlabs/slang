@@ -880,8 +880,100 @@ int type_is_rc_managed(CG *cg, const char *t) {
     return 0;
 }
 
+/* ---- Heap stores ---------------------------------------------------------
+ * The one place that decides what storing an RC-managed value into memory
+ * other tasks may reach costs, for every kind of value: an RC pointer (str,
+ * a gc struct, a list, a map, bytes) and an RC value (opt[T], result[T, E],
+ * a value struct holding RC pointers). Each returns C statements ("" when
+ * the type needs none) to splice in front of the store.
+ *
+ * A store site that wrote this by hand once forgot the RC-value case: the
+ * value reached another task on non-atomic counts, a count was lost, and it
+ * was freed while in use (the mysql pool's w.c = some(c)). run_tests.sh
+ * checks that the share barriers are emitted from nowhere else. */
+
+/* C test that the RC block at `parent` is shared across threads. Spelled
+ * with sl_mem.h's sl_hdr rather than the runtime's static sl_hdr_of, which a
+ * split --dev build's user units do not see. */
+char *rc_parent_shared_test(const char *parent) {
+    return xasprintf("(((const sl_hdr *)(const void *)(%s)) - 1)->flags & "
+                     "SL_HDR_SHARED", parent);
+}
+
+/* The new value's reference, unless `fresh` (the expression already handed
+   one over: expr_is_rc_fresh). */
+char *rc_store_retain(CG *cg, const char *t, const char *val, int fresh) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER || fresh)
+        return xstrdup("");
+    return rc_val_op_str(cg, val, t, 3);
+}
+
+/* Promote the value to shared counts if the container it is stored into
+   (`parent`, a heap RC block) is shared already. */
+char *rc_store_share(CG *cg, const char *t, const char *parent,
+                     const char *val) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
+        return xstrdup("");
+    if (type_is_rc_managed(cg, t))
+        return xasprintf("%s((const void *)(%s), (void *)(%s)); ",
+                         rc_share_parent_fn(t), parent, val);
+    if (type_is_rc_value(cg, t))
+        return xasprintf("if (%s) { %s} ", rc_parent_shared_test(parent),
+                         rc_val_op_str(cg, val, t, 1));
+    return xstrdup("");
+}
+
+/* Promote the value unconditionally: it is being handed to another task
+   (spawn arguments, chan_send, a select send arm). */
+char *rc_publish(CG *cg, const char *t, const char *val) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
+        return xstrdup("");
+    return rc_val_op_str(cg, val, t, 1);
+}
+
+/* The overwritten value's reference. */
+char *rc_store_release_old(CG *cg, const char *t, const char *old) {
+    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
+        return xstrdup("");
+    return rc_val_op_str(cg, old, t, 0);
+}
+
+/* ---- Temporaries ----------------------------------------------------------
+ * A fresh RC value (expr_is_rc_fresh: a call's result, a concatenation, a
+ * list literal) carries a reference nobody else holds. Stored, returned or
+ * passed to a slang function, that reference moves with it. Read where
+ * nothing takes it over -- an operand of ==, an argument of len() or
+ * println(), the base of `f().x` -- it must be released once the reading
+ * expression is done, or the value leaks: 219 of 318 tests leaked so under
+ * --mem-verify before these were used. A string literal is never RC. */
+int rc_is_tmp(CG *cg, Expr *e, const char *t) {
+    return codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && e && t &&
+           e->kind != EX_STRING && expr_is_rc_fresh(e) &&
+           (type_is_rc_managed(cg, t) || type_is_rc_value(cg, t));
+}
+
+/* The release of `cname`, the C temp `e`'s value was bound to, if `e` is a
+   temporary; else "". */
+char *rc_tmp_release(CG *cg, Expr *e, const char *t, const char *cname) {
+    if (!rc_is_tmp(cg, e, t))
+        return xstrdup("");
+    return rc_store_release_old(cg, t, cname);
+}
+
 int expr_is_rc_fresh(Expr *e) {
     if (!e) return 0;
+    /* a read out of a temporary is retained before the temporary is
+       released (gen_read_of_tmp, expr.c) */
+    if (e->kind == EX_FIELD)
+        return e->as.field.base->kind != EX_STRING &&
+               expr_is_rc_fresh(e->as.field.base);
+    if (e->kind == EX_INDEX)
+        return e->as.index.base->kind != EX_STRING &&
+               expr_is_rc_fresh(e->as.index.base);
+    /* push(xs, v) returns xs itself */
+    if (e->kind == EX_CALL && e->as.call.name &&
+        !strcmp(e->as.call.name, "push"))
+        return 0;
     return e->kind == EX_STRUCTLIT || e->kind == EX_CALL ||
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||

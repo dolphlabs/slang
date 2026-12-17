@@ -372,8 +372,12 @@ char *gen_comparison(CG *cg, Expr *e, const char *lt, const char *rt) {
                         : is_enum(cg, lt) && is_enum(cg, rt) ? lt
                                                        : pt;
     const char *ct = ctype_of(cg, seq_t);
+    /* An operand that is a temporary is released after the comparison,
+       by the name it was sequenced into: never flat. */
+    int tmp_l = rc_is_tmp(cg, e->as.binary.lhs, lt);
+    int tmp_r = rc_is_tmp(cg, e->as.binary.rhs, rt);
     int flat = expr_is_flat(cg, e->as.binary.lhs) &&
-               expr_is_flat(cg, e->as.binary.rhs);
+               expr_is_flat(cg, e->as.binary.rhs) && !tmp_l && !tmp_r;
     StrBuf prelude;
     sb_init(&prelude);
     int ambient_mark = cg->ambient_count;
@@ -396,36 +400,30 @@ char *gen_comparison(CG *cg, Expr *e, const char *lt, const char *rt) {
                          &prelude);
     }
     cg->ambient_count = ambient_mark;
-    const char *wrap = flat ? "" : prelude.data;
-    const char *open = flat ? "" : "({ ";
-    const char *close = flat ? "" : "; })";
+    char *cmp;
     if (is_str(lt) && is_str(rt))
-        return xasprintf("%s%s(strcmp(%s, %s) %s 0)%s", open, wrap, a, b,
-                         op, close);
-    if (is_bytes(lt) && is_bytes(rt)) {
-        if (!strcmp(op, "=="))
-            return xasprintf("%s%ssl_bytes_eq(%s, %s)%s", open, wrap, a, b,
-                             close);
-        return xasprintf("%s%s!sl_bytes_eq(%s, %s)%s", open, wrap, a, b,
-                         close);
-    }
-    if (is_fault(lt) && is_fault(rt)) {
-        if (!strcmp(op, "=="))
-            return xasprintf("%s%ssl_fault_eq(%s, %s)%s", open, wrap, a, b,
-                             close);
-        return xasprintf("%s%s!sl_fault_eq(%s, %s)%s", open, wrap, a, b,
-                         close);
-    }
-    if (is_peer(lt) && is_peer(rt)) {
-        if (!strcmp(op, "=="))
-            return xasprintf("%s%ssl_peer_eq(%s, %s)%s", open, wrap, a, b,
-                             close);
-        return xasprintf("%s%s!sl_peer_eq(%s, %s)%s", open, wrap, a, b,
-                         close);
-    }
+        cmp = xasprintf("(strcmp(%s, %s) %s 0)", a, b, op);
+    else if (is_bytes(lt) && is_bytes(rt))
+        cmp = xasprintf("%ssl_bytes_eq(%s, %s)", strcmp(op, "==") ? "!" : "",
+                        a, b);
+    else if (is_fault(lt) && is_fault(rt))
+        cmp = xasprintf("%ssl_fault_eq(%s, %s)", strcmp(op, "==") ? "!" : "",
+                        a, b);
+    else if (is_peer(lt) && is_peer(rt))
+        cmp = xasprintf("%ssl_peer_eq(%s, %s)", strcmp(op, "==") ? "!" : "",
+                        a, b);
+    else
+        cmp = xasprintf("(%s %s %s)", a, op, b);
     if (flat)
-        return xasprintf("(%s %s %s)", a, op, b);
-    return xasprintf("({ %s(%s %s %s); })", prelude.data, a, op, b);
+        return cmp;
+    if (tmp_l || tmp_r) {
+        int id = cg->tmp_id++;
+        return xasprintf("({ %sbool _sl_cmp%d = %s; %s%s_sl_cmp%d; })",
+                         prelude.data, id, cmp,
+                         rc_tmp_release(cg, e->as.binary.lhs, lt, a),
+                         rc_tmp_release(cg, e->as.binary.rhs, rt, b), id);
+    }
+    return xasprintf("({ %s%s; })", prelude.data, cmp);
 }
 
 /* Tier 10: every builtin allocates (or could -- e.g. push growing the
@@ -488,16 +486,11 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * no safepoint and no call. Only growing takes the bracketed path.
          * Every push used to take it -- a bracket, a call, a preemption
          * bracket and a barrier: 30-200 ns, where Go's append is ~2 ns. */
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, elem) &&
-            !expr_is_rc_fresh(e->as.call.args[1])) {
-            v = xasprintf("({ %s _sl_rcp = %s; %s((void *)_sl_rcp); _sl_rcp; })",
-                          ec, v, rc_retain_fn(elem));
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, elem) &&
-                   !expr_is_rc_fresh(e->as.call.args[1])) {
-            v = xasprintf("({ %s _sl_rcp = %s; %s_sl_rcp; })",
-                          ec, v, rc_val_op_str(cg, "_sl_rcp", elem, 3));
+        {
+            char *ret = rc_store_retain(cg, elem, "_sl_rcp",
+                                        expr_is_rc_fresh(e->as.call.args[1]));
+            if (ret[0])
+                v = xasprintf("({ %s _sl_rcp = %s; %s_sl_rcp; })", ec, v, ret);
         }
         if (elem_trace_flag(cg, elem) == 2) {
             char *slow = wrap_safepoint(
@@ -514,11 +507,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                 return xasprintf("({ %s%s; })", prelude.data, fast);
             return fast;
         }
-        const char *share_push =
-            (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-             type_is_rc_managed(cg, elem))
-                ? xasprintf("%s((const void *)_sl_a, (void *)_sl_v); ", rc_share_parent_fn(elem))
-                : "";
+        const char *share_push = rc_store_share(cg, elem, "_sl_a", "_sl_v");
         char *inner = xasprintf(
             "({ %s _sl_v = %s; sl_arr *_sl_a = %s; %ssl_arr_push(_sl_a, "
             "&_sl_v, sizeof(%s)); _sl_a; })",
@@ -553,6 +542,14 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         const char *t = infer_type(cg, e->as.call.args[0]);
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = conv_to_str(cg, t, a);
+        /* A call's result carries its own reference (expr_is_rc_fresh);
+           to_str of a str is that str, so it takes one. `let b = to_str(a)`
+           otherwise released a twice. */
+        if (is_str(t) && !expr_is_rc_fresh(e->as.call.args[0]) &&
+            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+            inner = xasprintf("({ const char *_sl_ts = %s; "
+                              "sl_retain_str((void *)_sl_ts); _sl_ts; })",
+                              inner);
         return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
     }
     if (!strcmp(name, "inspect")) {
@@ -634,20 +631,10 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         v = sequence_one(cg, seq_id, 1, ctype_of(cg, elem), elem, v,
                          e->as.call.args[1], &prelude);
         int id = cg->tmp_id++;
-        const char *rc_send = "";
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, elem)) {
-            rc_send = expr_is_rc_fresh(e->as.call.args[1])
-                          ? xasprintf("%s((void *)_sl_cv%d); ", rc_share_fn(elem), id)
-                          : xasprintf("%s((void *)_sl_cv%d); %s((void *)_sl_cv%d); ",
-                                      rc_share_fn(elem), id, rc_retain_fn(elem), id);
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, elem)) {
-            char *cv = xasprintf("_sl_cv%d", id);
-            char *sh = rc_val_op_str(cg, cv, elem, 1);
-            char *rt = expr_is_rc_fresh(e->as.call.args[1]) ? xstrdup("") : rc_val_op_str(cg, cv, elem, 3);
-            rc_send = xasprintf("%s%s", sh, rt);
-        }
+        char *cv = xasprintf("_sl_cv%d", id);
+        const char *rc_send = xasprintf(
+            "%s%s", rc_publish(cg, elem, cv),
+            rc_store_retain(cg, elem, cv, expr_is_rc_fresh(e->as.call.args[1])));
         char *inner = xasprintf(
             "({ %s _sl_cv%d = %s; %ssl_chan_send(%s, &_sl_cv%d); })",
             ctype_of(cg, elem), id, v, rc_send, ch, id);
@@ -918,6 +905,15 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                 "({ %s _sl_r = %s; if (_sl_r.ok) sl_rt_error_at(\"err_of on ok "
                 "result\", 0, 0, %s); _sl_r.e; })",
                 rc, a, at);
+        /* The error is a piece of the result: it takes its own reference,
+           as a call's result must (expr_is_rc_fresh). A temporary result
+           is released after (builtin_borrows_arg). */
+        {
+            char *ret = rc_store_retain(cg, tev, "_sl_eo", 0);
+            if (ret[0])
+                inner = xasprintf("({ %s _sl_eo = %s; %s_sl_eo; })",
+                                  ctype_of(cg, tev), inner, ret);
+        }
         return wrap_safepoint(cg, e, ctype_of(cg, tev), NULL, inner);
     }
     if (!strcmp(name, "peer_v4")) {
@@ -1124,6 +1120,25 @@ char *gen_ctor(CG *cg, Expr *e) {
 /* Generate a call into a native package (time/net). Numeric arguments
  * are widened to the C parameter types of the runtime helpers. */
 
+/* Builtins that only read argument `i` (of type `at`): their result never
+ * is, or points into, that argument. to_str returns a str argument itself,
+ * and err_of a piece of its argument, so neither is listed for those. */
+static int builtin_borrows_arg(const char *name, int i, const char *at) {
+    (void)i;
+    static const char *const all[] = {
+        "len", "to_int", "to_float", "to_bytes", "has", "del", "inspect",
+        "to_le", "to_be", "from_le", "from_be", "err_of", NULL,
+    };
+    for (int k = 0; all[k]; k++)
+        if (!strcmp(name, all[k]))
+            return 1;
+    if (!strcmp(name, "to_str"))
+        return !at || !is_str(at); /* NULL: asked by name only */
+    /* assert's message is built only when the assert fails: hoisting it
+       would build it every time (and err_of(r) in one panics on ok). */
+    return 0;
+}
+
 char *gen_call(CG *cg, Expr *e) {
     const char *name = e->as.call.name;
     if (!strcmp(name, "print") || !strcmp(name, "println"))
@@ -1182,7 +1197,42 @@ char *gen_call(CG *cg, Expr *e) {
 
     int handled = 0;
     if (is_builtin_name(name)) {
+        /* A builtin that only reads an argument leaves a temporary one
+           (len(f()), to_int(a + b)) to be released after it: bound to a
+           C temp first, which the builtin's own code then names. */
+        StrBuf pre, post;
+        sb_init(&pre);
+        sb_init(&post);
+        int ntmp = 0;
+        for (int i = 0; i < e->as.call.nargs; i++) {
+            Expr *a = e->as.call.args[i];
+            /* Asked by name first: inferring an argument before its
+               builtin sets the expected type fails for err(...) and
+               friends (chan_send(ch, err(msg))). */
+            if (!builtin_borrows_arg(name, i, NULL))
+                continue;
+            const char *at = infer_type(cg, a);
+            if (!builtin_borrows_arg(name, i, at) || !rc_is_tmp(cg, a, at))
+                continue;
+            char *tn = xasprintf("_sl_bt%d", cg->tmp_id++);
+            sb_append(&pre, xasprintf("%s %s = %s; ", ctype_of(cg, at), tn,
+                                      gen_expr(cg, a)));
+            sb_append(&post, rc_tmp_release(cg, a, at, tn));
+            a->c_tmp = tn;
+            ntmp++;
+        }
         char *r = gen_builtin_call(cg, e, &handled);
+        for (int i = 0; i < e->as.call.nargs; i++)
+            e->as.call.args[i]->c_tmp = NULL;
+        if (handled && ntmp) {
+            const char *rt = infer_type(cg, e);
+            if (!rt || !rt[0] || !strcmp(rt, "void"))
+                return xasprintf("({ %s(void)(%s); %s})", pre.data, r,
+                                 post.data);
+            int id = cg->tmp_id++;
+            return xasprintf("({ %s%s _sl_br%d = %s; %s_sl_br%d; })",
+                             pre.data, ctype_of(cg, rt), id, r, post.data, id);
+        }
         if (handled)
             return r;
     }
@@ -1999,6 +2049,16 @@ char *gen_index(CG *cg, Expr *e) {
         int id = cg->tmp_id++;
         char *at = panic_at(cg, e->line);
         char *miss = map_miss_call(cg, k, xasprintf("_sl_k%d", id), at);
+        /* A temporary key (m["p" + to_str(i)]) is only looked up. */
+        char *krel = rc_tmp_release(cg, e->as.index.index, k,
+                                    xasprintf("_sl_k%d", id));
+        if (krel[0])
+            return xasprintf(
+                "({ %s%s _sl_k%d = %s; void *_sl_p%d = sl_map_get(%s, "
+                "&_sl_k%d); if (!_sl_p%d) %s; %s _sl_mv%d = "
+                "*(%s *)(void *)_sl_p%d; %s_sl_mv%d; })",
+                prelude.data, kc, id, ix, id, b, id, id, miss, vc, id, vc,
+                id, krel, id);
         return xasprintf(
             "({ %s%s _sl_k%d = %s; void *_sl_p%d = sl_map_get(%s, "
             "&_sl_k%d); if (!_sl_p%d) %s; *(%s *)(void *)_sl_p%d; })",
@@ -2174,7 +2234,38 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
     return sb.data;
 }
 
+/* `f().x`, `f()[i]`, `f()[a..b]`: a read out of a temporary. The base is
+ * held in a C temp while the read runs and released after; a result that
+ * is itself RC is retained first, so it outlives the base (expr_is_rc_fresh
+ * reports such a read as fresh: it now carries its own reference). */
+static char *gen_read_of_tmp(CG *cg, Expr *e, Expr *base) {
+    const char *bt = infer_type(cg, base);
+    const char *rt = infer_type(cg, e);
+    char *tn = xasprintf("_sl_rb%d", cg->tmp_id++);
+    char *pre = xasprintf("%s %s = %s; ", ctype_of(cg, bt), tn,
+                          gen_expr(cg, base));
+    base->c_tmp = tn;
+    char *r = gen_expr(cg, e);
+    base->c_tmp = NULL;
+    int id = cg->tmp_id++;
+    char *rn = xasprintf("_sl_rr%d", id);
+    return xasprintf("({ %s%s %s = %s; %s%s%s; })", pre, ctype_of(cg, rt),
+                     rn, r,
+                     rc_store_retain(cg, rt, rn, e->kind == EX_SLICE),
+                     rc_tmp_release(cg, base, bt, tn), rn);
+}
+
 char *gen_expr(CG *cg, Expr *e) {
+    if (e->c_tmp)
+        return xstrdup(e->c_tmp);
+    {
+        Expr *base = e->kind == EX_FIELD   ? e->as.field.base
+                     : e->kind == EX_INDEX ? e->as.index.base
+                     : e->kind == EX_SLICE ? e->as.slice.base
+                                           : NULL;
+        if (base && !base->c_tmp && rc_is_tmp(cg, base, infer_type(cg, base)))
+            return gen_read_of_tmp(cg, e, base);
+    }
     switch (e->kind) {
     case EX_INT:
         /* Above i64 the stored value is a bit pattern; print it back as
@@ -2483,6 +2574,14 @@ char *gen_expr(CG *cg, Expr *e) {
             b = sequence_one(cg, seq_id, 1, bc, "bytes", b,
                              e->as.binary.rhs, &prelude);
             cg->ambient_count = ambient_mark;
+            /* A temporary operand (f() + b) is only read. */
+            char *rel = xasprintf(
+                "%s%s", rc_tmp_release(cg, e->as.binary.lhs, "bytes", a),
+                rc_tmp_release(cg, e->as.binary.rhs, "bytes", b));
+            if (rel[0])
+                return xasprintf("({ %s%s _sl_bc = sl_bytes_concat(%s, %s); "
+                                 "%s_sl_bc; })",
+                                 prelude.data, bc, a, b, rel);
             return xasprintf("({ %ssl_bytes_concat(%s, %s); })",
                              prelude.data, a, b);
         }
@@ -2499,6 +2598,16 @@ char *gen_expr(CG *cg, Expr *e) {
             b = sequence_one(cg, seq_id, 1, ac, lt, b,
                              e->as.binary.rhs, &prelude);
             cg->ambient_count = ambient_mark;
+            /* The result takes its own reference to every element
+               (sl_arr_concat); a temporary operand (xs[1..3] + ys) is
+               only read. */
+            char *rel = xasprintf(
+                "%s%s", rc_tmp_release(cg, e->as.binary.lhs, lt, a),
+                rc_tmp_release(cg, e->as.binary.rhs, rt, b));
+            if (rel[0])
+                return xasprintf("({ %ssl_arr *_sl_ac = sl_arr_concat(%s, %s); "
+                                 "%s_sl_ac; })",
+                                 prelude.data, a, b, rel);
             return xasprintf("({ %ssl_arr_concat(%s, %s); })",
                              prelude.data, a, b);
         }
@@ -2559,19 +2668,12 @@ char *gen_expr(CG *cg, Expr *e) {
             char *a = gen_expr(cg, call->as.call.args[i]);
             a = maybe_cast(cg, sig->param_slang[i], at, a);
             sb_append(&prelude, xasprintf("_sl_sa%d.a%d = %s; ", id, i, a));
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                type_is_rc_managed(cg, sig->param_slang[i])) {
-                sb_append(&prelude, xasprintf("%s((void *)_sl_sa%d.a%d); ",
-                                              rc_share_fn(sig->param_slang[i]), id, i));
-                if (!expr_is_rc_fresh(call->as.call.args[i]))
-                    sb_append(&prelude, xasprintf("%s((void *)_sl_sa%d.a%d); ",
-                                                  rc_retain_fn(sig->param_slang[i]), id, i));
-            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                       type_is_rc_value(cg, sig->param_slang[i])) {
+            {
                 char *sa = xasprintf("_sl_sa%d.a%d", id, i);
-                sb_append(&prelude, rc_val_op_str(cg, sa, sig->param_slang[i], 1));
-                if (!expr_is_rc_fresh(call->as.call.args[i]))
-                    sb_append(&prelude, rc_val_op_str(cg, sa, sig->param_slang[i], 3));
+                sb_append(&prelude, rc_publish(cg, sig->param_slang[i], sa));
+                sb_append(&prelude,
+                          rc_store_retain(cg, sig->param_slang[i], sa,
+                                          expr_is_rc_fresh(call->as.call.args[i])));
             }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);
@@ -2789,6 +2891,20 @@ void gen_print(CG *cg, Expr *call, int newline) {
     Expr *arg = call->as.call.args[0];
     const char *t = infer_type(cg, arg);
     char *v = gen_expr(cg, arg);
+    /* Bound to a temp when it is one (released after printing), and for
+       bytes/wire always: their printing names the value twice, which
+       pasted the expression -- a call, say -- twice. */
+    int tmp = rc_is_tmp(cg, arg, t);
+    if (tmp || is_bytes(t) || is_wire(t)) {
+        emit_line(cg, "{ %s _sl_pv = %s;", ctype_of(cg, t), v);
+        cg->indent++;
+        gen_print_val(cg, t, "_sl_pv", newline, call->line);
+        if (tmp)
+            emit_line(cg, "%s", rc_tmp_release(cg, arg, t, "_sl_pv"));
+        cg->indent--;
+        emit_line(cg, "}");
+        return;
+    }
     gen_print_val(cg, t, v, newline, call->line);
 }
 

@@ -87,7 +87,7 @@ static void sl_x509_strs_free(sl_x509_strs *s) {
 /* The list result, built after the bracket: the array is rooted while
  * each string is copied into the collector's heap. */
 static sl_res__str__str *sl_x509_ok_list(sl_x509_strs *s) {
-    sl_arr *a = sl_arr_new(sizeof(char *), 1);
+    sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     void *roots[] = {(void *)a};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);

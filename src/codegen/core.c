@@ -1281,10 +1281,36 @@ int type_is_pointer_free(CG *cg, const char *t) {
  * (runtime/sl_containers.c, sl_gc_mark_slot): 1 when they hold GC
  * pointers, SL_ELEM_NOPTR (2) when they provably hold none and are never
  * scanned, 0 when neither is known and every word is a candidate. */
+#define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
+
+/* The element kind for an RC value (type_is_rc_value): SL_ELEM_VAL plus
+ * the type's index in the program's element table, which is emitted once
+ * every body is generated (emit_elem_ops_table); codegen_finish checks
+ * that none was added after it. */
+static int elem_val_kind(CG *cg, const char *t) {
+    for (int i = 0; i < cg->n_elem_val; i++)
+        if (!strcmp(cg->elem_val_types[i], t))
+            return CG_SL_ELEM_VAL + i;
+    if (cg->n_elem_val == cg->cap_elem_val) {
+        cg->cap_elem_val = cg->cap_elem_val ? cg->cap_elem_val * 2 : 8;
+        cg->elem_val_types = (char **)realloc(
+            cg->elem_val_types, (size_t)cg->cap_elem_val * sizeof(char *));
+        if (!cg->elem_val_types) {
+            fprintf(stderr, "slang: out of memory\n");
+            exit(1);
+        }
+    }
+    cg->elem_val_types[cg->n_elem_val] = xstrdup(t);
+    return CG_SL_ELEM_VAL + cg->n_elem_val++;
+}
+
 int elem_trace_flag(CG *cg, const char *t) {
     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
         type_is_rc_managed(cg, t))
         return 3; /* SL_ELEM_RC */
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+        type_is_rc_value(cg, t))
+        return elem_val_kind(cg, t);
     if (type_has_gc_roots(cg, t))
         return 1;
     return type_is_pointer_free(cg, t) ? 2 : 0;

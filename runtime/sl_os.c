@@ -126,7 +126,7 @@ SL_API sl_res_bool_str *sl_os_unsetenv(const char *k) {
  * a plain list rather than a map: an environment may legally contain a
  * repeated key, and a map would silently drop one. */
 SL_API sl_arr *sl_os_environ(void) {
-    sl_arr *a = sl_arr_new(sizeof(char *), 1);
+    sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     void *roots[] = { (void *)a };
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1); /* a is live across every
@@ -265,7 +265,7 @@ SL_API sl_res__str__str *sl_os_read_dir(const char *p) {
     if (!d)
         return sl_os_err_list(strerror(oe));
 
-    sl_arr *a = sl_arr_new(sizeof(char *), 1);
+    sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     void *roots[] = { (void *)a };
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
@@ -720,7 +720,7 @@ SL_API sl_res__str__str *sl_os_watch_next(int handle, int64_t deadline) {
             }
             pthread_mutex_unlock(&w->mu);
 
-            sl_arr *a = sl_arr_new(sizeof(char *), 1);
+            sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
             void *roots[] = { (void *)a };
             sl_safepoint sp;
             sl_rt_safepoint_enter(&sp, roots, 1);
