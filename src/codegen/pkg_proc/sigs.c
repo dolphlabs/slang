@@ -25,6 +25,9 @@ const NatSig PROC_SIGS[] = {
     {"proc", "task_dump", 0, {0}, "str", 0},
     {"proc", "cpu_profile", 1, {NA_INT}, "str", 0},
     {"proc", "heap_profile", 0, {0}, "str", 0},
+    {"proc", "arena_reset", 0, {0}, NULL, 0},
+    {"proc", "arena_live_bytes", 0, {0}, "int", 0},
+    {"proc", "arena_peak_bytes", 0, {0}, "int", 0},
     {"proc", "kill", 2, {NA_INT, NA_INT}, "result[bool,str]", 0},
     {"proc", "wait", 2, {NA_INT, NA_UNTIL}, "result[int,str]", 0},
 };

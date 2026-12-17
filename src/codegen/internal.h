@@ -211,6 +211,14 @@ typedef struct {
      * call anything but builtins and leaf natives, so a call to it is no
      * collection point and gets no safepoint bracket. */
     int leaf;
+    /* Interprocedural escape summary (compute_escape, escape.c):
+     * bit i == 1 => parameter i (0 <= i < 64) never escapes this function.
+     * param_no_retain: bit i == 1 => parameter i also never triggers
+     * sl_retain/sl_release inside this function, so Tier 1 stack objects
+     * can be passed directly without a Tier 2/3 header. */
+    uint64_t param_no_escape;
+    uint64_t param_no_retain;
+    int has_arena_allocs; /* 1 if body has any ESC_ARENA local */
 } FuncSig;
 
 /* One instance of a generic method: a body no package declares, which
@@ -628,6 +636,9 @@ struct CG {
     int want_fswatch; /* set once os.watch is type-checked */
     int want_compress_ext; /* bitmask: 2=zstd, 4=brotli, 8=lz4 */
     int stack_box;
+    int arena_box;
+    int cur_fn_arena_mark;     /* >= 0 if current function has a Tier 2 arena mark */
+    int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
     DeferInfo **fn_defers;
     int fn_ndefers;

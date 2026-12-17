@@ -55,6 +55,28 @@ pub fn heap_profile() -> str {
     return proc.heap_profile();
 }
 
+// Rewind the current task's Tier 2 bump-pointer arena to empty in O(1).
+// Call at request or actor-command boundaries to recycle scratch slabs
+// with zero heap frees.
+pub fn arena_reset() {
+    proc.arena_reset();
+}
+
+pub fn arena_live_bytes() -> int {
+    return proc.arena_live_bytes();
+}
+
+pub fn arena_peak_bytes() -> int {
+    return proc.arena_peak_bytes();
+}
+
+// Run `body` inside a Tier 2 arena scope and rewind the current task's
+// bump arena when it completes.
+pub fn arena_scope(body: fn()) {
+    body();
+    proc.arena_reset();
+}
+
 // Text handler for HTTP /debug/pprof endpoints:
 //   /debug/pprof, /debug/pprof/
 //   /debug/pprof/tasks

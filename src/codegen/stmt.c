@@ -742,6 +742,17 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
     } else {
         emit_line(cg, "(void)(%s);", code);
     }
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        if (d->has_recv && !d->recv_by_addr &&
+            type_is_rc_managed(cg, d->recv_ty))
+            emit_line(cg, "sl_release((void *)_sl_def_%d_r);", d->id);
+        for (int i = 0; i < d->nargs; i++) {
+            if (i == 0 && d->is_send_static)
+                continue;
+            if (type_is_rc_managed(cg, d->arg_tys[i]))
+                emit_line(cg, "sl_release((void *)_sl_def_%d_a%d);", d->id, i);
+        }
+    }
 
     if (pushed_tmp_scope)
         var_scope_pop(cg);
@@ -1013,7 +1024,47 @@ static void gen_scoped_block(CG *cg, Block *b) {
  * three loop cases below), switches push kind 1 around their arms
  * (see ST_SWITCH). ST_BREAK reads the top; ST_CONTINUE scans down
  * for the nearest loop. */
-static void break_push(CG *cg, int kind, const char *end) {
+static int loop_block_has_arena(Block *b);
+
+static int loop_stmt_has_arena(Stmt *s) {
+    if (!s) return 0;
+    switch (s->kind) {
+    case ST_LET:
+        return s->as.let.esc_tier == ESC_ARENA;
+    case ST_IF:
+        return loop_block_has_arena(s->as.if_stmt.then_blk) ||
+               loop_block_has_arena(s->as.if_stmt.else_blk);
+    case ST_GUARD_LET:
+        return loop_block_has_arena(s->as.guard_let.body);
+    case ST_IF_LET:
+        return loop_block_has_arena(s->as.if_let.then_blk) ||
+               loop_block_has_arena(s->as.if_let.else_blk);
+    case ST_UNSAFE:
+        return loop_block_has_arena(s->as.unsafe_blk.body);
+    case ST_SWITCH:
+        for (int i = 0; i < s->as.switch_stmt.ncases; i++)
+            if (loop_block_has_arena(s->as.switch_stmt.cases[i].body))
+                return 1;
+        return loop_block_has_arena(s->as.switch_stmt.def);
+    case ST_SELECT:
+        for (int i = 0; i < s->as.select_stmt.ncases; i++)
+            if (loop_block_has_arena(s->as.select_stmt.cases[i].body))
+                return 1;
+        return loop_block_has_arena(s->as.select_stmt.def);
+    default:
+        return 0;
+    }
+}
+
+static int loop_block_has_arena(Block *b) {
+    if (!b) return 0;
+    for (int i = 0; i < b->count; i++)
+        if (loop_stmt_has_arena(b->stmts[i]))
+            return 1;
+    return 0;
+}
+
+static void break_push(CG *cg, int kind, const char *end, int arena_mark) {
     if (cg->break_len == cg->break_cap) {
         cg->break_cap = cg->break_cap ? cg->break_cap * 2 : 8;
         cg->break_kind = (int *)xrealloc(cg->break_kind,
@@ -1023,10 +1074,13 @@ static void break_push(CG *cg, int kind, const char *end) {
                                              sizeof(char *));
         cg->break_used = (int *)xrealloc(cg->break_used,
                                         (size_t)cg->break_cap * sizeof(int));
+        cg->break_arena_mark = (int *)xrealloc(cg->break_arena_mark,
+                                        (size_t)cg->break_cap * sizeof(int));
     }
     cg->break_kind[cg->break_len] = kind;
     cg->break_end[cg->break_len] = end ? xstrdup(end) : NULL;
     cg->break_used[cg->break_len] = 0;
+    cg->break_arena_mark[cg->break_len] = arena_mark;
     cg->break_len++;
 }
 
@@ -1472,20 +1526,49 @@ void gen_stmt(CG *cg, Stmt *s) {
                      : ann ? "" : " (annotate the variable to force a "
                                   "conversion)");
         }
-        char *init;
-        if (ann_list)
-            init = gen_list(cg, s->as.let.init, arr_elem(ann));
-        else if (ann_map)
-            init = gen_maplit(cg, s->as.let.init, ak, av);
-        else
-            init = gen_expr(cg, s->as.let.init);
-        move_consume(cg, s->as.let.init);
+        if (s->as.let.stack && s->as.let.init->kind == EX_LIST && is_arr(t)) {
+            /* Tier 1 stack-allocated small array (0 heap allocs unless grown). */
+            Expr *le = s->as.let.init;
+            char *elem = arr_elem(t);
+            const char *ec = ctype_of(cg, elem);
+            int id = cg->tmp_id++;
+            int n = le->as.list.nelems;
+            StrBuf sb;
+            sb_init(&sb);
+            for (int i = 0; i < n; i++) {
+                if (i) sb_append(&sb, ", ");
+                const char *esaved = expect_push(cg, elem);
+                const char *et = infer_type(cg, le->as.list.elems[i]);
+                char *ev = gen_expr(cg, le->as.list.elems[i]);
+                cg->expect = esaved;
+                ev = maybe_cast(cg, elem, et, ev);
+                sb_append(&sb, ev);
+            }
+            cg->expect = saved_expect;
+            var_redecl_check(cg, s->as.let.name, s->line);
+            var_push(cg, s->as.let.name, t);
+            cg->vars.items[cg->vars.count - 1].stack = 1;
+            emit_line(cg, "%s _sl_sbuf%d[%d] = { %s };", ec, id, n, sb.data ? sb.data : "");
+            emit_line(cg, "sl_arr _sl_sarr%d = { %d, %d, (unsigned char *)_sl_sbuf%d, sizeof(%s), %d, SL_ARR_STACK_BUF };",
+                      id, n, n, id, ec, elem_trace_flag(cg, elem));
+            emit_line(cg, "sl_arr *%s = &_sl_sarr%d;",
+                      sanitize_ident(s->as.let.name), id);
+            emit_drop_flag(cg, s->as.let.name);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                VarSym *lv = var_find(cg, s->as.let.name);
+                if (lv) lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
+            }
+            break;
+        }
+        char *init = NULL;
         if (s->as.let.stack) {
             char *inner;
             TypeWrap w = type_wrap(t, &inner);
             int id = cg->tmp_id++;
             const char *pc;
             if (w == TW_OWN || w == TW_GC) {
+                init = gen_expr(cg, s->as.let.init);
+                move_consume(cg, s->as.let.init);
                 pc = ctype_of(cg, inner);
                 init = maybe_cast(cg, inner, it, init);
             } else {
@@ -1493,6 +1576,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->stack_box = 1;
                 init = gen_expr(cg, s->as.let.init);
                 cg->stack_box = 0;
+                move_consume(cg, s->as.let.init);
             }
             cg->expect = saved_expect;
             var_redecl_check(cg, s->as.let.name, s->line);
@@ -1510,6 +1594,33 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             break;
         }
+        if (s->as.let.esc_tier == ESC_ARENA &&
+            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+            /* Tier 2 per-task bump-pointer arena allocation (O(1) rewind). */
+            cg->arena_box = 1;
+            init = gen_expr(cg, s->as.let.init);
+            cg->arena_box = 0;
+            move_consume(cg, s->as.let.init);
+            init = maybe_cast(cg, t, it, init);
+            cg->expect = saved_expect;
+            var_redecl_check(cg, s->as.let.name, s->line);
+            var_push(cg, s->as.let.name, t);
+            emit_line(cg, "%s %s = %s;", ctype_of(cg, t),
+                      sanitize_ident(s->as.let.name), init);
+            emit_drop_flag(cg, s->as.let.name);
+            StructDef *sd_ar = struct_find_canon(cg, t);
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv && sd_ar && sd_ar->is_gc && struct_has_rc_fields(cg, sd_ar))
+                lv->rc_owned = 2; /* drop Tier 3 fields before arena rewind */
+            break;
+        }
+        if (ann_list)
+            init = gen_list(cg, s->as.let.init, arr_elem(ann));
+        else if (ann_map)
+            init = gen_maplit(cg, s->as.let.init, ak, av);
+        else
+            init = gen_expr(cg, s->as.let.init);
+        move_consume(cg, s->as.let.init);
         init = maybe_cast(cg, t, it, init);
         cg->expect = saved_expect;
         var_redecl_check(cg, s->as.let.name, s->line);
@@ -2081,8 +2192,14 @@ void gen_stmt(CG *cg, Stmt *s) {
                                          eid, NULL);
             emit_poll_endif(cg, scalar && quiet);
         }
+        int loop_am = -1;
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            loop_block_has_arena(s->as.while_stmt.body)) {
+            loop_am = cg->tmp_id++;
+            emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+        }
         cg->loop_depth++;
-        break_push(cg, 0, NULL);
+        break_push(cg, 0, NULL, loop_am);
         int saved_loop_bp = cg->cur_loop_has_bp;
         cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
@@ -2092,6 +2209,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                       s->as.while_stmt.body->count);
             emit_scope_drops(cg, from);
         }
+        if (loop_am >= 0)
+            emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
@@ -2198,8 +2317,14 @@ void gen_stmt(CG *cg, Stmt *s) {
                                          NULL);
             emit_poll_endif(cg, scalar && quiet);
         }
+        int loop_am = -1;
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            loop_block_has_arena(s->as.for_stmt.body)) {
+            loop_am = cg->tmp_id++;
+            emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+        }
         cg->loop_depth++;
-        break_push(cg, 0, NULL);
+        break_push(cg, 0, NULL, loop_am);
         int saved_loop_bp = cg->cur_loop_has_bp;
         cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
@@ -2209,6 +2334,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                       s->as.for_stmt.body->count);
             emit_scope_drops(cg, from);
         }
+        if (loop_am >= 0)
+            emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
@@ -2291,11 +2418,19 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s %s = (*(%s *)(void *)sl_arr_at(_sl_it%d, "
                           "_sl_i%d, sizeof(%s)));",
                       ec, vname, ec, id, id, ec);
+            int loop_am = -1;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                loop_block_has_arena(s->as.for_in.body)) {
+                loop_am = cg->tmp_id++;
+                emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+            }
             cg->loop_depth++;
-            break_push(cg, 0, NULL);
+            break_push(cg, 0, NULL, loop_am);
             int saved_loop_bp = cg->cur_loop_has_bp;
             cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
+            if (loop_am >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
             cg->cur_loop_has_bp = saved_loop_bp;
@@ -2350,11 +2485,19 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)_sl_bt%d->ptr[_sl_i%d];",
                       vname, id, id);
+            int loop_am = -1;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                loop_block_has_arena(s->as.for_in.body)) {
+                loop_am = cg->tmp_id++;
+                emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+            }
             cg->loop_depth++;
-            break_push(cg, 0, NULL);
+            break_push(cg, 0, NULL, loop_am);
             int saved_loop_bp = cg->cur_loop_has_bp;
             cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
+            if (loop_am >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
             cg->cur_loop_has_bp = saved_loop_bp;
@@ -2412,11 +2555,19 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)(unsigned char)_sl_bt%d[_sl_i%d];",
                       vname, id, id);
+            int loop_am = -1;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                loop_block_has_arena(s->as.for_in.body)) {
+                loop_am = cg->tmp_id++;
+                emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+            }
             cg->loop_depth++;
-            break_push(cg, 0, NULL);
+            break_push(cg, 0, NULL, loop_am);
             int saved_loop_bp = cg->cur_loop_has_bp;
             cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
+            if (loop_am >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
             cg->cur_loop_has_bp = saved_loop_bp;
@@ -2486,11 +2637,19 @@ void gen_stmt(CG *cg, Stmt *s) {
                       "%s %s = *(%s *)(void *)(_sl_m%d->vals + _sl_slot%d * "
                       "_sl_m%d->vsz);",
                       vc, v2name, vc, id, id, id);
+            int loop_am = -1;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                loop_block_has_arena(s->as.for_in.body)) {
+                loop_am = cg->tmp_id++;
+                emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
+            }
             cg->loop_depth++;
-            break_push(cg, 0, NULL);
+            break_push(cg, 0, NULL, loop_am);
             int saved_loop_bp = cg->cur_loop_has_bp;
             cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
+            if (loop_am >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
             cg->cur_loop_has_bp = saved_loop_bp;
@@ -2544,6 +2703,9 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, NULL, NULL);
             emit_scope_drops(cg, 0);
+            if (cg->cur_fn_arena_mark >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
+                          cg->cur_fn_arena_mark);
             emit_line(cg, "return;");
         } else {
             if (!cg->cur_ret)
@@ -2583,6 +2745,9 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, cg->cur_ret, "_sl_rv");
             emit_scope_drops(cg, 0);
+            if (cg->cur_fn_arena_mark >= 0)
+                emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
+                          cg->cur_fn_arena_mark);
             emit_line(cg, "return _sl_rv;");
         }
         break;
@@ -2614,24 +2779,26 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (cg->cur_loop_has_bp)
             emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
+        if (cg->break_arena_mark[top] >= 0)
+            emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
+                      cg->break_arena_mark[top]);
         emit_line(cg, "break;");
         break;
     }
     case ST_CONTINUE: {
         if (cg->loop_depth == 0)
             cg_error(s->line, "'continue' outside a loop");
-        /* Same as ST_BREAK, but for jumping to the next iteration
-         * instead of out of the loop entirely: without closing the
-         * current iteration's bracket first, the next iteration's own
-         * sl_rt_safepoint_enter() would push a second level on top of
-         * an already-open one that nothing will ever pop (the loop's
-         * own closing exit(), reached once per iteration normally, is
-         * skipped exactly like a bare "continue;" skips the rest of
-         * the loop body) -- one extra, permanently unpopped level per
-         * skipped iteration. */
         if (cg->cur_loop_has_bp)
             emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
+        for (int k = cg->break_len - 1; k >= 0; k--) {
+            if (cg->break_kind[k] == 0) {
+                if (cg->break_arena_mark[k] >= 0)
+                    emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
+                              cg->break_arena_mark[k]);
+                break;
+            }
+        }
         emit_line(cg, "continue;");
         break;
     }
@@ -2953,7 +3120,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "{");
         cg->indent++;
         emit_line(cg, "%s %s = %s;", ctype_of(cg, st), svname, sv);
-        break_push(cg, 1, endname);
+        break_push(cg, 1, endname, -1);
         cg->switch_depth++;
         for (int i = 0; i < ncases; i++) {
             SwitchCase *sc = &s->as.switch_stmt.cases[i];
@@ -3140,6 +3307,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             char *rn = xasprintf("_sl_def_%d_r", d->id);
             emit_line(cg, "%s = %s;", rn, r_c);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                !d->recv_by_addr && type_is_rc_managed(cg, d->recv_ty) &&
+                (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
+                emit_line(cg, "sl_retain((void *)%s);", rn);
+            }
             if (type_has_gc_roots(cg, d->recv_ty)) {
                 ambient_push_value_roots(cg, rn, d->recv_ty);
                 if (d->is_method_expr)
@@ -3164,6 +3336,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             av = maybe_cast(cg, d->arg_tys[i], at, av);
             char *an = xasprintf("_sl_def_%d_a%d", d->id, i);
             emit_line(cg, "%s = %s;", an, av);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                type_is_rc_managed(cg, d->arg_tys[i]) &&
+                !expr_is_rc_fresh(args[i])) {
+                emit_line(cg, "sl_retain((void *)%s);", an);
+            }
             if (type_has_gc_roots(cg, d->arg_tys[i])) {
                 ambient_push_value_roots(cg, an, d->arg_tys[i]);
                 expr_tmp_register(cg, args[i], an, d->arg_tys[i]);

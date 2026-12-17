@@ -898,6 +898,8 @@ void emit_scope_drops(CG *cg, int from) {
                 char *m = mangle_struct(sd->canonical);
                 emit_line(cg, "sl_drop_%s((void *)%s);", m, sanitize_ident(v->name));
             }
+        } else if (v->rc_owned == 3) {
+            emit_line(cg, "sl_drop_arr((void *)%s);", sanitize_ident(v->name));
         }
         if (!v->drop)
             continue;

@@ -493,6 +493,31 @@ SL_API sl_arr *sl_proc_runtime_stats(void) {
     return a;
 }
 
+SL_API void sl_proc_arena_reset(void) {
+#ifdef SL_MEM_TRITIER
+    sl_t2_arena *a = sl_task_arena();
+    sl_t2_arena_mark zero;
+    memset(&zero, 0, sizeof(zero));
+    sl_t2_arena_rewind(a, zero);
+#endif
+}
+
+SL_API long long sl_proc_arena_live_bytes(void) {
+#ifdef SL_MEM_TRITIER
+    return (long long)sl_task_arena()->bytes_live;
+#else
+    return 0;
+#endif
+}
+
+SL_API long long sl_proc_arena_peak_bytes(void) {
+#ifdef SL_MEM_TRITIER
+    return (long long)sl_task_arena()->bytes_peak;
+#else
+    return 0;
+#endif
+}
+
 static char *sl_prof_take_cstr(char *buf) {
     char *s = sl_strdup(buf ? buf : "");
     free(buf);

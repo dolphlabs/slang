@@ -1093,6 +1093,7 @@ typedef struct {
 
 _Static_assert(sizeof(sl_arr) == 5 * sizeof(long long),
                "sl_arr: gc_clean must fit in the existing padding");
+#define SL_ARR_STACK_BUF (-2)
 /* SL_DEV_DECL_END */
 
 static int sl_gc_clean_at(long long n) {
@@ -1169,7 +1170,7 @@ SL_API void sl_arr_remember_at(sl_arr *a, long long i) {
 #ifdef SL_MEM_TRITIER
 SL_API void sl_drop_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
-    if (a->data) {
+    if (a->data && a->gc_clean != SL_ARR_STACK_BUF) {
         sl_rc_free_block(a->data);
         a->data = NULL;
     }
@@ -1194,25 +1195,27 @@ SL_API void sl_arr_reserve(sl_arr *a, long long need) {
     if (need <= a->cap) return;
     long long cap = a->cap ? a->cap : 8;
     while (cap < need) cap *= 2;
-    /* One bracket over the realloc, the swap and the barrier: the new
-     * buffer takes a's generation (sl_gc_realloc_owned), and that read
-     * must still be true when the buffer lands in a->data -- no
-     * collection may promote `a` in between.
-     *
-     * Post-swap barrier: `a` itself may be old, and the swap overwrote
-     * its a->data field (which sl_gc_trace_arr follows). Registers `a`
-     * for the NEXT minor, no matter how many cycles intervene since the
-     * last store. (A pre-swap barrier is useless: realloc never collects
-     * synchronously, so no collection can land between a pre-barrier
-     * and the swap; dedup would make it free anyway. Post-only.) */
+#ifdef SL_MEM_TRITIER
+    if (a->gc_clean == SL_ARR_STACK_BUF) {
+        unsigned char *nw = (unsigned char *)sl_rc_alloc((size_t)cap * a->esz, 0, 0);
+        if (a->len > 0 && a->data)
+            memcpy(nw, a->data, (size_t)a->len * a->esz);
+        a->data = nw;
+        a->cap = cap;
+        a->gc_clean = 0;
+        return;
+    }
+    a->data = (unsigned char *)sl_gc_realloc_owned(a->data,
+                                                   (size_t)cap * a->esz, a);
+    a->cap = cap;
+#else
     sl_rt_preempt_disable();
     a->data = (unsigned char *)sl_gc_realloc_owned(a->data,
                                                    (size_t)cap * a->esz, a);
     a->cap = cap;
-    /* The elements kept their positions, so gc_clean still describes
-     * them: remembered without lowering it. */
     sl_gc_remember_obj((sl_gc_obj *)a - 1);
     sl_rt_preempt_enable();
+#endif
 }
 
 SL_API void *sl_arr_get(sl_arr *a, long long i, size_t esz, const char *at) {
@@ -1235,6 +1238,9 @@ SL_API void sl_arr_push(sl_arr *a, void *val, size_t esz) {
     sl_arr_reserve(a, a->len + 1);
     memcpy(a->data + (size_t)a->len * esz, val, esz);
     a->len++;
+#ifdef SL_MEM_TRITIER
+    return;
+#endif
     /* A pointer-free element can reference nothing young, and the tracer
      * never reads those slots (sl_gc_trace_arr): no barrier. */
     if (a->elem_is_ptr == SL_ELEM_NOPTR)

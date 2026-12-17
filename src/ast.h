@@ -253,6 +253,12 @@ typedef enum {
 
 typedef struct Stmt Stmt;
 
+typedef enum {
+    ESC_HEAP  = 0, /* Tier 3: owned heap (deterministic RC) */
+    ESC_NONE  = 1, /* Tier 1: C stack frame (0 ns alloc/free) */
+    ESC_ARENA = 2  /* Tier 2: per-task bump-pointer arena (O(1) rewind) */
+} EscTier;
+
 struct Stmt {
     StmtKind kind;
     int line;
@@ -270,6 +276,7 @@ struct Stmt {
             Expr *init;
             int is_pub;
             int stack;
+            EscTier esc_tier;
         } let;
         struct {
             Expr *target; /* EX_IDENT or EX_INDEX */

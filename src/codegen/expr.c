@@ -1763,6 +1763,8 @@ char *gen_structlit(CG *cg, Expr *e) {
      * building one by value there is a C type error. */
     int boxed_here = cg->stack_box;
     cg->stack_box = 0;
+    int arena_here = cg->arena_box;
+    cg->arena_box = 0;
     int is_gc = sd->is_gc && !boxed_here;
     const char *dot = is_gc ? "->" : ".";
     /* Every field value is evaluated into its own temp first, and the
@@ -1808,10 +1810,16 @@ char *gen_structlit(CG *cg, Expr *e) {
     cg->ambient_count = ambient_mark;
     if (is_gc) {
         if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-            unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
-            sb_append(&sb,
-                      xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
-                                sc, sc, sc, sd->type_id, rc_flags));
+            if (arena_here) {
+                sb_append(&sb,
+                          xasprintf("%s *_sl_s = (%s *)sl_t2_arena_alloc(sl_task_arena(), sizeof(%s), %d); ",
+                                    sc, sc, sc, sd->type_id));
+            } else {
+                unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
+                sb_append(&sb,
+                          xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
+                                    sc, sc, sc, sd->type_id, rc_flags));
+            }
         } else {
             const char *trace = struct_has_gc_fields(cg, sd)
                                      ? xasprintf("sl_gc_trace_%s", sc)

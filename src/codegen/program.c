@@ -2277,6 +2277,13 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         emit_line(cg, "%s%s %s(%s) {", vis, rett, sym, params.data);
     /* The call's task, resolved by its first bracket (SL_SELF, sl_core.c). */
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sig->has_arena_allocs) {
+        int am = cg->tmp_id++;
+        cg->cur_fn_arena_mark = am;
+        emit_line(cg, "    sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", am);
+    } else {
+        cg->cur_fn_arena_mark = -1;
+    }
     for (int j = 0; j < f->nparams; j++)
         emit_drop_flag(cg, f->params[j]);
     cg->fn_ndefers = 0;
@@ -2285,6 +2292,11 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     size_t body_at = cg->out->len;
     gen_fn_body(cg, f->body);
     emit_scope_drops(cg, 0);
+    if (cg->cur_fn_arena_mark >= 0) {
+        emit_line(cg, "    sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
+                  cg->cur_fn_arena_mark);
+    }
+    cg->cur_fn_arena_mark = -1;
     defer_emit_fn_decls_at(cg, body_at);
     /* A collection point in a leaf body runs while every caller's live
      * values sit unrooted: heap corruption far from here. Fail the
@@ -2504,9 +2516,11 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
                       : "static void sl_main_task_entry(void *_sl_unused_arg) {");
     emit_line(cg, "    (void)_sl_unused_arg;");
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
+    cg->cur_fn_arena_mark = -1;
     gen_main_body_checked(cg, pkgs[main_index].prog->main_body);
     emit_scope_drops(cg, 0);
     if (g_mem_mode == SL_MEM_MODE_TRITIER && g_mem_verify) {
+        emit_line(cg, "    sl_t2_arena_destroy(sl_task_arena());");
         emit_line(cg, "    sl_orc_shutdown_thread();");
         emit_line(cg, "    sl_rc_flush_tcache();");
         emit_line(cg, "    if (sl_mem_verify_check()) exit(1);");
