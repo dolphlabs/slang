@@ -496,9 +496,22 @@ SL_API sl_arr *sl_proc_runtime_stats(void) {
 SL_API void sl_proc_arena_reset(void) {
 #ifdef SL_MEM_TRITIER
     sl_t2_arena *a = sl_task_arena();
+    a->scopes = NULL;
     sl_t2_arena_mark zero;
     memset(&zero, 0, sizeof(zero));
     sl_t2_arena_rewind(a, zero);
+#endif
+}
+
+SL_API void sl_proc_arena_scope_enter(void) {
+#ifdef SL_MEM_TRITIER
+    sl_t2_arena_scope_push(sl_task_arena());
+#endif
+}
+
+SL_API void sl_proc_arena_scope_exit(void) {
+#ifdef SL_MEM_TRITIER
+    sl_t2_arena_scope_pop(sl_task_arena());
 #endif
 }
 

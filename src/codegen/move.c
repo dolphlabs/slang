@@ -874,6 +874,7 @@ void emit_drop_overwrite(CG *cg, const char *name) {
 
 int type_is_rc_managed(CG *cg, const char *t) {
     if (!t || !t[0]) return 0;
+    if (!strcmp(t, "str")) return 1;
     if (struct_type_is_gc(cg, t)) return 1;
     if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
     return 0;
@@ -884,14 +885,15 @@ int expr_is_rc_fresh(Expr *e) {
     return e->kind == EX_STRUCTLIT || e->kind == EX_CALL ||
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||
-           e->kind == EX_SLICE;
+           e->kind == EX_SLICE || e->kind == EX_STRING ||
+           (e->kind == EX_BINARY && !strcmp(e->as.binary.op, "+"));
 }
 
 void emit_scope_drops(CG *cg, int from) {
     for (int i = cg->vars.count - 1; i >= from; i--) {
         VarSym *v = &cg->vars.items[i];
         if (v->rc_owned == 1) {
-            emit_line(cg, "sl_release((void *)%s);", sanitize_ident(v->name));
+            emit_line(cg, "%s((void *)%s);", rc_release_fn(v->slang), sanitize_ident(v->name));
         } else if (v->rc_owned == 2) {
             StructDef *sd = struct_find_canon(cg, v->slang);
             if (sd) {

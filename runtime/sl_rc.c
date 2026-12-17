@@ -18,6 +18,7 @@
 #endif
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,8 +82,69 @@ static inline int sl_rc_size_class(size_t total) {
  * Wait: keeping total header at 16 bytes (8B alloc_size + 8B sl_hdr) guarantees
  * 16-byte alignment for every payload (SIMD / long double / max_align_t) AND
  * lets sl_rc_free know the exact size class in O(1) without a lookup table! */
+/* Upper 24 bits of pre->total_size carry an invalid-UTF-8 magic tag
+ * (0x534CFF) so sl_retain_str/sl_release_str can distinguish heap-owned
+ * Slang strings from .rodata literals or C-allocated extern strings without
+ * ever breaking the `const char *` C ABI. Lower 40 bits hold alloc_sz (up to 1 TB). */
+#define SL_RC_MAGIC_MASK 0xFFFFFF0000000000ULL
+#define SL_RC_MAGIC      0x534CFF0000000000ULL
+#define SL_RC_SIZE_MASK  0x000000FFFFFFFFFFULL
+
+/* 3-level lock-free atomic radix bitmap of 4 KB pages that have ever held an
+ * sl_rc_alloc block. Guarantees sl_prefix_of(s) is mapped readable before
+ * inspecting SL_RC_MAGIC (never faults on .rodata, stack, or unmapped pages). */
+static _Atomic(void *) sl_rc_pg_l0[4096];
+
+static void sl_rc_page_mark(const void *p) {
+    uintptr_t pg = (uintptr_t)p >> 12;
+    if (pg >= (1ULL << 36)) return;
+    size_t i0 = (size_t)(pg >> 24);
+    size_t i1 = (size_t)((pg >> 12) & 0xFFFu);
+    size_t i2 = (size_t)((pg >> 6) & 0x3Fu);
+    uint64_t bit = 1ULL << (pg & 63u);
+
+    _Atomic(void *) *l1 = (_Atomic(void *) *)atomic_load_explicit(&sl_rc_pg_l0[i0], memory_order_acquire);
+    if (__builtin_expect(!l1, 0)) {
+        _Atomic(void *) *nl1 = (_Atomic(void *) *)calloc(4096, sizeof(_Atomic(void *)));
+        if (!nl1) return;
+        void *exp = NULL;
+        if (atomic_compare_exchange_strong_explicit(&sl_rc_pg_l0[i0], &exp, (void *)nl1,
+                                                    memory_order_release, memory_order_acquire)) {
+            l1 = nl1;
+        } else {
+            free(nl1);
+            l1 = (_Atomic(void *) *)exp;
+        }
+    }
+    _Atomic(uint64_t) *l2 = (_Atomic(uint64_t) *)atomic_load_explicit(&l1[i1], memory_order_acquire);
+    if (__builtin_expect(!l2, 0)) {
+        _Atomic(uint64_t) *nl2 = (_Atomic(uint64_t) *)calloc(64, sizeof(_Atomic(uint64_t)));
+        if (!nl2) return;
+        void *exp = NULL;
+        if (atomic_compare_exchange_strong_explicit(&l1[i1], &exp, (void *)nl2,
+                                                    memory_order_release, memory_order_acquire)) {
+            l2 = nl2;
+        } else {
+            free(nl2);
+            l2 = (_Atomic(uint64_t) *)exp;
+        }
+    }
+    atomic_fetch_or_explicit(&l2[i2], bit, memory_order_relaxed);
+}
+
+SL_API_INLINE int sl_rc_page_has(const void *p) {
+    uintptr_t pg = (uintptr_t)p >> 12;
+    if (pg >= (1ULL << 36)) return 0;
+    _Atomic(void *) *l1 = (_Atomic(void *) *)atomic_load_explicit(&sl_rc_pg_l0[pg >> 24], memory_order_acquire);
+    if (!l1) return 0;
+    _Atomic(uint64_t) *l2 = (_Atomic(uint64_t) *)atomic_load_explicit(&l1[(pg >> 12) & 0xFFFu], memory_order_acquire);
+    if (!l2) return 0;
+    uint64_t w = atomic_load_explicit(&l2[(pg >> 6) & 0x3Fu], memory_order_relaxed);
+    return (int)((w >> (pg & 63u)) & 1u);
+}
+
 typedef struct sl_rc_prefix {
-    uint64_t total_size; /* Total malloc'd bytes (16 + payload) */
+    uint64_t total_size; /* SL_RC_MAGIC | total malloc'd bytes (16 + payload) */
     sl_hdr   hdr;        /* 8 bytes, immediately before payload */
 } sl_rc_prefix;
 
@@ -225,10 +287,11 @@ SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8
             fprintf(stderr, "slang: out of memory (requested %zu bytes)\n", payload_size);
             abort();
         }
+        sl_rc_page_mark(pre);
     }
     SL_RC_PREEMPT_ENABLE();
 
-    pre->total_size = (uint64_t)alloc_sz;
+    pre->total_size = SL_RC_MAGIC | ((uint64_t)alloc_sz & SL_RC_SIZE_MASK);
     pre->hdr.rc = 1;
     pre->hdr.type_id = type_id;
     pre->hdr.flags = flags;
@@ -255,7 +318,8 @@ SL_API_INLINE void *sl_rc_alloc_uninit(size_t payload_size, uint16_t type_id, ui
 
 static void sl_rc_free_block(void *p) {
     sl_rc_prefix *pre = sl_prefix_of(p);
-    size_t alloc_sz = (size_t)pre->total_size;
+    size_t alloc_sz = (size_t)(pre->total_size & SL_RC_SIZE_MASK);
+    pre->total_size = 0; /* clear magic immediately so freed blocks never match SL_RC_MAGIC */
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.tier3_frees, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_freed, alloc_sz, __ATOMIC_RELAXED);
@@ -390,4 +454,49 @@ SL_API void sl_mark_shared_deep(void *p) {
     if (tid < sl_rc_type_count && sl_rc_type_table[tid].share) {
         sl_rc_type_table[tid].share(p);
     }
+}
+
+/* Lean-4 style store-share barrier: if a local RC child is stored into a
+ * parent that has already been promoted to SL_HDR_SHARED, recursively promote
+ * the child before the store completes so concurrent readers/writers never
+ * race on non-atomic RC fields. */
+SL_API_INLINE void sl_share_if_parent_shared(const void *parent, void *child) {
+    if (!parent || !child || parent == sl_rc_static_empty_bytes ||
+        child == sl_rc_static_empty_bytes)
+        return;
+    if (__builtin_expect((sl_hdr_of((void *)parent)->flags & SL_HDR_SHARED) != 0, 0))
+        sl_mark_shared_deep(child);
+}
+
+/* Safe str RC operations: verify the prefix page is an sl_rc_alloc page and
+ * carries SL_RC_MAGIC before touching the header. Immortal .rodata literals
+ * and C-allocated extern strings are instant no-ops. */
+SL_API_INLINE int sl_str_is_rc(const void *s) {
+    if (!s) return 0;
+    const void *pre_ptr = (const void *)(((const sl_rc_prefix *)s) - 1);
+    if (!sl_rc_page_has(pre_ptr)) return 0;
+    const sl_rc_prefix *pre = (const sl_rc_prefix *)pre_ptr;
+    return (pre->total_size & SL_RC_MAGIC_MASK) == SL_RC_MAGIC;
+}
+
+SL_API_INLINE void sl_retain_str(const void *s) {
+    if (sl_str_is_rc(s))
+        sl_retain((void *)s);
+}
+
+SL_API_INLINE void sl_release_str(const void *s) {
+    if (sl_str_is_rc(s))
+        sl_release((void *)s);
+}
+
+SL_API_INLINE void sl_mark_shared_str(const void *s) {
+    if (sl_str_is_rc(s))
+        sl_mark_shared_deep((void *)s);
+}
+
+SL_API_INLINE void sl_share_str_if_parent_shared(const void *parent, const void *child) {
+    if (!parent || !child || parent == sl_rc_static_empty_bytes)
+        return;
+    if (__builtin_expect((sl_hdr_of((void *)parent)->flags & SL_HDR_SHARED) != 0, 0))
+        sl_mark_shared_str(child);
 }

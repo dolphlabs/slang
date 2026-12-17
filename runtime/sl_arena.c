@@ -43,6 +43,11 @@ struct sl_t2_arena_spill {
     uint8_t data[] __attribute__((aligned(16)));
 };
 
+struct sl_t2_arena_scope {
+    sl_t2_arena_mark mark;
+    struct sl_t2_arena_scope *prev;
+};
+
 static sl_t2_arena_slab *sl_t2_arena_new_slab(size_t cap) {
     sl_t2_arena_slab *s = (sl_t2_arena_slab *)malloc(sizeof(sl_t2_arena_slab) + cap);
     if (!s) {
@@ -108,6 +113,10 @@ SL_API void sl_t2_arena_rewind(sl_t2_arena *a, sl_t2_arena_mark m) {
         }
     }
     if (a->cur) {
+#ifdef SL_MEM_VERIFY
+        if (a->cur->used > m.used)
+            memset(a->cur->data + m.used, 0xDE, a->cur->used - m.used);
+#endif
         a->cur->used = m.used;
     }
     a->bytes_live = m.bytes_live;
@@ -120,7 +129,13 @@ SL_API void sl_t2_arena_rewind(sl_t2_arena *a, sl_t2_arena_mark m) {
  * allocated since the mark (2 instructions, zero function call). */
 SL_API_INLINE void sl_t2_arena_rewind_fast(sl_t2_arena *a, sl_t2_arena_mark m) {
     if (__builtin_expect(a->cur == m.slab && a->spills == m.spill, 1)) {
-        if (a->cur) a->cur->used = m.used;
+        if (a->cur) {
+#ifdef SL_MEM_VERIFY
+            if (a->cur->used > m.used)
+                memset(a->cur->data + m.used, 0xDE, a->cur->used - m.used);
+#endif
+            a->cur->used = m.used;
+        }
         a->bytes_live = m.bytes_live;
 #ifdef SL_MEM_VERIFY
         __atomic_fetch_add(&sl_rc_stats.arena_rewinds, 1, __ATOMIC_RELAXED);
@@ -202,4 +217,22 @@ SL_API_INLINE void *sl_t2_arena_alloc(sl_t2_arena *a, size_t payload_size, uint1
         return payload;
     }
     return sl_t2_arena_alloc_slow(a, payload_size, type_id);
+}
+
+/* Nested mark-based scope push/pop: safe even when callers have live
+ * ESC_ARENA locals above this scope (never clobbers outer arena objects). */
+SL_API void sl_t2_arena_scope_push(sl_t2_arena *a) {
+    sl_t2_arena_mark m = sl_t2_arena_save(a);
+    sl_t2_arena_scope *sc = (sl_t2_arena_scope *)sl_t2_arena_alloc(a, sizeof(sl_t2_arena_scope), 0);
+    sc->mark = m;
+    sc->prev = a->scopes;
+    a->scopes = sc;
+}
+
+SL_API void sl_t2_arena_scope_pop(sl_t2_arena *a) {
+    if (!a->scopes) return;
+    sl_t2_arena_scope *sc = a->scopes;
+    sl_t2_arena_mark m = sc->mark;
+    a->scopes = sc->prev;
+    sl_t2_arena_rewind_fast(a, m);
 }

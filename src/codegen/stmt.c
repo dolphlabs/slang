@@ -745,12 +745,12 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
         if (d->has_recv && !d->recv_by_addr &&
             type_is_rc_managed(cg, d->recv_ty))
-            emit_line(cg, "sl_release((void *)_sl_def_%d_r);", d->id);
+            emit_line(cg, "%s((void *)_sl_def_%d_r);", rc_release_fn(d->recv_ty), d->id);
         for (int i = 0; i < d->nargs; i++) {
             if (i == 0 && d->is_send_static)
                 continue;
             if (type_is_rc_managed(cg, d->arg_tys[i]))
-                emit_line(cg, "sl_release((void *)_sl_def_%d_a%d);", d->id, i);
+                emit_line(cg, "%s((void *)_sl_def_%d_a%d);", rc_release_fn(d->arg_tys[i]), d->id, i);
         }
     }
 
@@ -1639,8 +1639,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (lv) {
                 lv->rc_owned = 1;
                 if (!expr_is_rc_fresh(s->as.let.init)) {
-                    emit_line(cg, "sl_retain((void *)%s);",
-                              sanitize_ident(s->as.let.name));
+                    emit_line(cg, "%s((void *)%s);",
+                              rc_retain_fn(t), sanitize_ident(s->as.let.name));
                 }
             }
         }
@@ -1692,8 +1692,12 @@ void gen_stmt(CG *cg, Stmt *s) {
                     const char *fn = sanitize_ident(sd->fields[fi]);
                     emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
                     if (!expr_is_rc_fresh(s->as.assign.value))
-                        emit_line(cg, "  sl_retain((void *)_sl_rcv);");
-                    emit_line(cg, "  sl_release((void *)(%s%s%s));", b, acc, fn);
+                        emit_line(cg, "  %s((void *)_sl_rcv);", rc_retain_fn(sd->ftypes[fi]));
+                    VarSym *bv = var_find(cg, left);
+                    if (sd->is_gc && (!bv || !bv->stack))
+                        emit_line(cg, "  %s((const void *)%s, (void *)_sl_rcv);",
+                                  rc_share_parent_fn(sd->ftypes[fi]), b);
+                    emit_line(cg, "  %s((void *)(%s%s%s));", rc_release_fn(sd->ftypes[fi]), b, acc, fn);
                     emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
@@ -1727,8 +1731,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (v->rc_owned) {
                 emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
                 if (!expr_is_rc_fresh(s->as.assign.value))
-                    emit_line(cg, "  sl_retain((void *)_sl_rcv);");
-                emit_line(cg, "  sl_release((void *)%s);", sanitize_ident(name));
+                    emit_line(cg, "  %s((void *)_sl_rcv);", rc_retain_fn(v->slang));
+                emit_line(cg, "  %s((void *)%s);", rc_release_fn(v->slang), sanitize_ident(name));
                 emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
                 break;
             }
@@ -2031,15 +2035,27 @@ void gen_stmt(CG *cg, Stmt *s) {
             for (int ai = 0; ai < cg->ambient_count; ai++)
                 sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                const char *ret_k =
+                    (type_is_rc_managed(cg, k) && !expr_is_rc_fresh(tgt->as.index.index))
+                        ? xasprintf("%s((void *)_sl_k); ", rc_retain_fn(k))
+                        : "";
+                const char *share_k =
+                    type_is_rc_managed(cg, k)
+                        ? xasprintf("%s((const void *)_sl_mpm, (void *)_sl_k); ", rc_share_parent_fn(k))
+                        : "";
                 const char *ret_stmt =
                     (type_is_rc_managed(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? "sl_retain((void *)_sl_v); "
+                        ? xasprintf("%s((void *)_sl_v); ", rc_retain_fn(v))
+                        : "";
+                const char *share_stmt =
+                    type_is_rc_managed(cg, v)
+                        ? xasprintf("%s((const void *)_sl_mpm, (void *)_sl_v); ", rc_share_parent_fn(v))
                         : "";
                 emit_line(cg,
                           "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
-                          "%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
+                          "%s%s%s%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
                           prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
-                          val, ret_stmt);
+                          val, ret_k, share_k, ret_stmt, share_stmt);
                 break;
             }
             emit_line(cg,
@@ -2097,12 +2113,16 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
                 const char *ret_s =
                     (type_is_rc_managed(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
-                        ? xasprintf("sl_retain((void *)(%s)); ", val)
+                        ? xasprintf("%s((void *)(%s)); ", rc_retain_fn(elem), val)
+                        : "";
+                const char *share_s =
+                    type_is_rc_managed(cg, elem)
+                        ? xasprintf("%s((const void *)(%s), (void *)(%s)); ", rc_share_parent_fn(elem), b, val)
                         : "";
                 emit_line(cg,
-                          "%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
+                          "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
                           "(%s)(%s);",
-                          prelude.data, ret_s, ec, b, i, ec, at, ec, val);
+                          prelude.data, ret_s, share_s, ec, b, i, ec, at, ec, val);
                 break;
             }
             emit_line(cg,
@@ -2738,7 +2758,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                     }
                 }
                 if (!moved_local && !expr_is_rc_fresh(s->as.ret.value)) {
-                    emit_line(cg, "sl_retain((void *)_sl_rv);");
+                    emit_line(cg, "%s((void *)_sl_rv);", rc_retain_fn(cg->cur_ret));
                 }
             }
             for (int i = 0; i < cg->open_backedge_brackets; i++)
@@ -2910,9 +2930,9 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_line(cg, "_sl_selv%d_%d = %s;", id, i, v);
                     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
                         type_is_rc_managed(cg, elems[i])) {
-                        emit_line(cg, "sl_mark_shared_deep((void *)_sl_selv%d_%d);", id, i);
+                        emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_share_fn(elems[i]), id, i);
                         if (!expr_is_rc_fresh(sc->val))
-                            emit_line(cg, "sl_retain((void *)_sl_selv%d_%d);", id, i);
+                            emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_retain_fn(elems[i]), id, i);
                     }
                 }
                 if (sc->guard) {
@@ -3213,9 +3233,9 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "_sl_sa%d.a%d = %s;", id, i, a);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
                 type_is_rc_managed(cg, sig->param_slang[i])) {
-                emit_line(cg, "sl_mark_shared_deep((void *)_sl_sa%d.a%d);", id, i);
+                emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_share_fn(sig->param_slang[i]), id, i);
                 if (!expr_is_rc_fresh(call->as.call.args[i]))
-                    emit_line(cg, "sl_retain((void *)_sl_sa%d.a%d);", id, i);
+                    emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_retain_fn(sig->param_slang[i]), id, i);
             }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);
@@ -3310,7 +3330,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
                 !d->recv_by_addr && type_is_rc_managed(cg, d->recv_ty) &&
                 (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
-                emit_line(cg, "sl_retain((void *)%s);", rn);
+                emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->recv_ty), rn);
             }
             if (type_has_gc_roots(cg, d->recv_ty)) {
                 ambient_push_value_roots(cg, rn, d->recv_ty);
@@ -3339,7 +3359,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
                 type_is_rc_managed(cg, d->arg_tys[i]) &&
                 !expr_is_rc_fresh(args[i])) {
-                emit_line(cg, "sl_retain((void *)%s);", an);
+                emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->arg_tys[i]), an);
             }
             if (type_has_gc_roots(cg, d->arg_tys[i])) {
                 ambient_push_value_roots(cg, an, d->arg_tys[i]);

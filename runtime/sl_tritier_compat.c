@@ -168,7 +168,7 @@ SL_API void *sl_gc_alloc_owned(size_t n, const void *owner) {
 SL_API void *sl_gc_realloc(void *old, size_t newn) {
     if (!old) return sl_rc_alloc(newn, 0, 0);
     sl_rc_prefix *pre = sl_prefix_of(old);
-    size_t old_payload = (size_t)pre->total_size - sizeof(sl_rc_prefix);
+    size_t old_payload = (size_t)(pre->total_size & SL_RC_SIZE_MASK) - sizeof(sl_rc_prefix);
     void *nw = sl_rc_alloc(newn, pre->hdr.type_id, pre->hdr.flags);
     size_t copy = old_payload < newn ? old_payload : newn;
     if (copy > 0) memcpy(nw, old, copy);
@@ -182,7 +182,7 @@ SL_API void *sl_gc_realloc_owned(void *old, size_t newn, const void *owner) {
     void *nw = sl_rc_alloc(newn, 0, 0);
     if (old) {
         sl_rc_prefix *pre = sl_prefix_of(old);
-        size_t old_payload = (size_t)pre->total_size - sizeof(sl_rc_prefix);
+        size_t old_payload = (size_t)(pre->total_size & SL_RC_SIZE_MASK) - sizeof(sl_rc_prefix);
         size_t copy = old_payload < newn ? old_payload : newn;
         if (copy > 0) memcpy(nw, old, copy);
         sl_rc_free_block(old);

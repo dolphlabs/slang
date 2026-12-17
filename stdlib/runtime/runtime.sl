@@ -70,11 +70,12 @@ pub fn arena_peak_bytes() -> int {
     return proc.arena_peak_bytes();
 }
 
-// Run `body` inside a Tier 2 arena scope and rewind the current task's
-// bump arena when it completes.
+// Run `body` inside a nested Tier 2 arena scope and rewind only to the
+// mark saved at entry (safe even when callers hold live arena values).
 pub fn arena_scope(body: fn()) {
+    proc.arena_scope_enter();
     body();
-    proc.arena_reset();
+    proc.arena_scope_exit();
 }
 
 // Text handler for HTTP /debug/pprof endpoints:

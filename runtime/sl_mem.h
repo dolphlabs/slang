@@ -83,11 +83,13 @@ typedef struct sl_mem_stats {
  * headers see them without duplicating sl_arena.c). */
 typedef struct sl_t2_arena_slab  sl_t2_arena_slab;
 typedef struct sl_t2_arena_spill sl_t2_arena_spill;
+typedef struct sl_t2_arena_scope sl_t2_arena_scope;
 
 typedef struct sl_t2_arena {
     sl_t2_arena_slab  *cur;
     sl_t2_arena_slab  *reserve;
     sl_t2_arena_spill *spills;
+    sl_t2_arena_scope *scopes;
     size_t             bytes_live;
     size_t             bytes_peak;
 } sl_t2_arena;

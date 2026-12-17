@@ -1012,7 +1012,7 @@ int struct_has_rc_fields(CG *cg, StructDef *sd) {
 
 static int type_has_rc_fields(CG *cg, const char *t) {
     if (!t || !t[0]) return 0;
-    if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
+    if (is_arr(t) || is_map(t) || !strcmp(t, "bytes") || !strcmp(t, "str")) return 1;
     StructDef *sd = struct_find_canon(cg, t);
     if (sd) {
         if (sd->is_gc) return 1;
@@ -1038,11 +1038,11 @@ static int type_has_rc_fields(CG *cg, const char *t) {
 static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) {
     if (type_is_rc_managed(cg, t)) {
         if (mode == 0) {
-            emit_line(cg, "if (o->%s) { sl_release((void *)o->%s); o->%s = NULL; }",
-                      path, path, path);
+            emit_line(cg, "if (o->%s) { %s((void *)o->%s); o->%s = NULL; }",
+                      path, rc_release_fn(t), path, path);
         } else if (mode == 1) {
-            emit_line(cg, "sl_mark_shared_deep((void *)o->%s);", path);
-        } else {
+            emit_line(cg, "%s((void *)o->%s);", rc_share_fn(t), path);
+        } else if (strcmp(t, "str") != 0) {
             emit_line(cg, "if (o->%s) cb((void *)o->%s, ctx);", path, path);
         }
         return;

@@ -1010,6 +1010,20 @@ void emit_scope_drops(CG *cg, int from);
 int  expr_is_rc_fresh(Expr *e);
 int  struct_has_rc_fields(CG *cg, StructDef *sd);
 int  type_is_rc_managed(CG *cg, const char *t);
+
+static inline const char *rc_retain_fn(const char *t) {
+    return (t && !strcmp(t, "str")) ? "sl_retain_str" : "sl_retain";
+}
+static inline const char *rc_release_fn(const char *t) {
+    return (t && !strcmp(t, "str")) ? "sl_release_str" : "sl_release";
+}
+static inline const char *rc_share_fn(const char *t) {
+    return (t && !strcmp(t, "str")) ? "sl_mark_shared_str" : "sl_mark_shared_deep";
+}
+static inline const char *rc_share_parent_fn(const char *t) {
+    return (t && !strcmp(t, "str")) ? "sl_share_str_if_parent_shared"
+                                    : "sl_share_if_parent_shared";
+}
 void emit_drop_ty(CG *cg, const char *cexpr, const char *ty, int stack);
 void emit_line(CG *cg, const char *fmt, ...);
 int is_builtin_name(const char *name);
