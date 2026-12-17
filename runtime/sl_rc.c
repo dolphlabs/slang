@@ -442,7 +442,8 @@ SL_API_INLINE int sl_is_unique(void *p) {
  * a thread boundary (`spawn` / aliased `chan_send`). Cycle-safe because the
  * flag is set before visiting children. */
 SL_API void sl_mark_shared_deep(void *p) {
-    if (!p) return;
+    if (!p || p == sl_rc_static_empty_bytes) return;
+    if (!sl_rc_page_has((const void *)(((const sl_rc_prefix *)p) - 1))) return;
     sl_hdr *h = sl_hdr_of(p);
     if (h->flags & (SL_HDR_SHARED | SL_HDR_ARENA))
         return;
