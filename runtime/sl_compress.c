@@ -116,11 +116,18 @@ static sl_res_bytes_str *sl_z_compress(sl_bytes *in, int level,
     deflateEnd(&zs);
     sl_rt_preempt_enable();
 
-    if (why)
+    if (why) {
+#ifdef SL_MEM_TRITIER
+        sl_release(out);
+#endif
         return sl_z_err(why);
+    }
 
     sl_bytes *b = sl_bytes_alloc((long long)produced);
     if (produced) memcpy(b->ptr, out, (size_t)produced);
+#ifdef SL_MEM_TRITIER
+    sl_release(out);
+#endif
     return sl_z_ok(b);
 }
 
@@ -187,6 +194,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
                 sl_rt_preempt_disable();
                 inflateEnd(&zs);
                 sl_rt_preempt_enable();
+#ifdef SL_MEM_TRITIER
+                sl_release(out);
+#endif
                 char m[160];
                 snprintf(m, sizeof(m),
                          "%s: output exceeds the %lld byte limit "
@@ -197,6 +207,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+#ifdef SL_MEM_TRITIER
+            sl_release(out);
+#endif
             out = bigger;
             cap = next;
         }
@@ -225,6 +238,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
             sl_rt_preempt_disable();
             inflateEnd(&zs);
             sl_rt_preempt_enable();
+#ifdef SL_MEM_TRITIER
+            sl_release(out);
+#endif
             return sl_z_err("zlib made no progress (corrupt input)");
         }
 
@@ -237,6 +253,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
                 sl_rt_preempt_disable();
                 inflateEnd(&zs);
                 sl_rt_preempt_enable();
+#ifdef SL_MEM_TRITIER
+                sl_release(out);
+#endif
                 return sl_z_err("truncated input");
             }
             continue;
@@ -248,6 +267,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
             sl_rt_preempt_disable();
             inflateEnd(&zs);
             sl_rt_preempt_enable();
+#ifdef SL_MEM_TRITIER
+            sl_release(out);
+#endif
             return sl_z_err(m);
         }
     }
@@ -259,6 +281,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
     /* The stream can finish exactly as it crosses into the slack byte,
        so the limit is checked once more on the real figure. */
     if ((long long)have > max_out) {
+#ifdef SL_MEM_TRITIER
+        sl_release(out);
+#endif
         char m[160];
         snprintf(m, sizeof(m),
                  "%s: output exceeds the %lld byte limit "
@@ -268,6 +293,9 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
 
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+#ifdef SL_MEM_TRITIER
+    sl_release(out);
+#endif
     return sl_z_ok(b);
 }
 

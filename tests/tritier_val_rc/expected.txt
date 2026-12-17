@@ -1,0 +1,1 @@
+PASS tritier_val_rc (2000 result[opt[Frame], str] iters, 0 leaks)

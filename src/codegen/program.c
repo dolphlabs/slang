@@ -1317,8 +1317,8 @@ static void emit_tritier_type_table(CG *cg) {
     }
     cg->indent++;
     emit_line(cg, "{ NULL, NULL, NULL, 0, 0, \"raw\" },");
-    emit_line(cg, "{ sl_drop_arr, NULL, NULL, (uint32_t)sizeof(sl_arr), 0, \"arr\" },");
-    emit_line(cg, "{ sl_drop_map, NULL, NULL, (uint32_t)sizeof(sl_map), 0, \"map\" },");
+    emit_line(cg, "{ sl_drop_arr, sl_share_arr, NULL, (uint32_t)sizeof(sl_arr), 0, \"arr\" },");
+    emit_line(cg, "{ sl_drop_map, sl_share_map, NULL, (uint32_t)sizeof(sl_map), 0, \"map\" },");
     emit_line(cg, "{ NULL, NULL, NULL, (uint32_t)sizeof(sl_bytes), 0, \"bytes\" },");
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];

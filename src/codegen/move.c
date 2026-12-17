@@ -886,7 +886,8 @@ int expr_is_rc_fresh(Expr *e) {
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||
            e->kind == EX_SLICE || e->kind == EX_STRING ||
-           (e->kind == EX_BINARY && !strcmp(e->as.binary.op, "+"));
+           (e->kind == EX_BINARY &&
+            (!strcmp(e->as.binary.op, "+") || !strcmp(e->as.binary.op, "??")));
 }
 
 void emit_scope_drops(CG *cg, int from) {

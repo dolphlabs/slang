@@ -1,0 +1,1 @@
+PASS tritier_escape (1M arena iters, 0 leaks)

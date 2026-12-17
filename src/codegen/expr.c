@@ -1498,6 +1498,8 @@ have_sig:;
     char **names = (char **)xmalloc(sizeof(char *) * (size_t)(nargs > 0 ? nargs : 1));
     StrBuf prelude;
     sb_init(&prelude);
+    StrBuf rc_epilogue;
+    sb_init(&rc_epilogue);
     if (callee_expr_t) {
         /* a fn value is a plain C function pointer: no GC roots, so this
          * only fixes the order, and registers nothing */
@@ -1505,17 +1507,48 @@ have_sig:;
                               ctype_of(cg, callee_expr_t), callee_expr_t,
                               callee, e->as.call.callee, &prelude);
     }
-    int seq_id = nargs > 1 ? cg->tmp_id++ : -1;
+    int has_rc_tmp = 0;
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && !sig->is_extern) {
+        for (int i = 0; i < nargs; i++) {
+            Expr *arg = e->as.call.args[i];
+            const char *pt = sig->param_slang[argi + i];
+            char *tw_in = NULL;
+            TypeWrap tw = type_wrap(pt, &tw_in);
+            free(tw_in);
+            if (arg->kind != EX_STRING && expr_is_rc_fresh(arg) &&
+                tw != TW_OWN &&
+                (type_is_rc_managed(cg, pt) || type_is_rc_value(cg, pt))) {
+                has_rc_tmp = 1;
+                break;
+            }
+        }
+    }
+    int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
     int ambient_mark = cg->ambient_count;
     for (int i = 0; i < nargs; i++) {
-        const char *saved = expect_push(cg, sig->param_slang[argi + i]);
+        const char *pt = sig->param_slang[argi + i];
+        const char *saved = expect_push(cg, pt);
         const char *at = infer_type(cg, e->as.call.args[i]);
         char *a = gen_expr(cg, e->as.call.args[i]);
         cg->expect = saved;
-        char *casted = maybe_cast(cg, sig->param_slang[argi + i], at, a);
-        const char *ctype = ctype_of(cg, sig->param_slang[argi + i]);
-        names[i] = sequence_one(cg, seq_id, i, ctype, sig->param_slang[argi + i],
+        char *casted = maybe_cast(cg, pt, at, a);
+        const char *ctype = ctype_of(cg, pt);
+        names[i] = sequence_one(cg, seq_id, i, ctype, pt,
                                 casted, e->as.call.args[i], &prelude);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && !sig->is_extern &&
+            e->as.call.args[i]->kind != EX_STRING &&
+            expr_is_rc_fresh(e->as.call.args[i])) {
+            char *tw_in = NULL;
+            TypeWrap tw = type_wrap(pt, &tw_in);
+            free(tw_in);
+            if (tw != TW_OWN) {
+                if (type_is_rc_managed(cg, pt))
+                    sb_append(&rc_epilogue, xasprintf("%s((void *)%s); ",
+                                                      rc_release_fn(pt), names[i]));
+                else if (type_is_rc_value(cg, pt))
+                    sb_append(&rc_epilogue, rc_val_op_str(cg, names[i], pt, 0));
+            }
+        }
     }
     StrBuf sb;
     sb_init(&sb);
@@ -1534,6 +1567,18 @@ have_sig:;
     }
     sb_putc(&sb, ')');
     move_consume(cg, e);
+    if (rc_epilogue.len > 0) {
+        int rid = cg->tmp_id++;
+        char *wrapped;
+        if (sig->ret_slang)
+            wrapped = xasprintf("({ %s _sl_cr%d = %s; %s_sl_cr%d; })",
+                                ctype_of(cg, sig->ret_slang), rid, sb.data,
+                                rc_epilogue.data, rid);
+        else
+            wrapped = xasprintf("({ %s; %s})", sb.data, rc_epilogue.data);
+        sb_init(&sb);
+        sb_append(&sb, wrapped);
+    }
 
     /* Tier 10: bracket this call with a root list built from the
      * liveness pass's own live_set for this node (see wrap_safepoint)
@@ -2311,6 +2356,28 @@ char *gen_expr(CG *cg, Expr *e) {
                 cg->expect = saved;
                 b = maybe_cast(cg, inner, rt, b);
                 cg->ambient_count = ambient_mark;
+                if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                    (type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
+                    char *lh_ret = "";
+                    char *rh_ret = "";
+                    if (!expr_is_rc_fresh(e->as.binary.lhs)) {
+                        lh_ret = type_is_rc_managed(cg, inner)
+                            ? xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(inner), id)
+                            : rc_val_op_str(cg, xasprintf("_sl_qr%d", id), inner, 3);
+                    }
+                    if (!expr_is_rc_fresh(e->as.binary.rhs)) {
+                        rh_ret = type_is_rc_managed(cg, inner)
+                            ? xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(inner), id)
+                            : rc_val_op_str(cg, xasprintf("_sl_qr%d", id), inner, 3);
+                    }
+                    return xasprintf(
+                        "({ %s %s = %s; %s _sl_qr%d; "
+                        "if (%s.has) { _sl_qr%d = %s.v; %s} "
+                        "else { _sl_qr%d = (%s)(%s); %s} _sl_qr%d; })",
+                        oc, qname, a, ic, id,
+                        qname, id, qname, lh_ret,
+                        id, ic, b, rh_ret, id);
+                }
                 return xasprintf(
                     "({ %s %s = %s; "
                     "(%s.has ? %s.v : (%s)(%s)); })",
@@ -2327,6 +2394,38 @@ char *gen_expr(CG *cg, Expr *e) {
             cg->expect = saved;
             b = maybe_cast(cg, tv, rt, b);
             cg->ambient_count = ambient_mark;
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                (type_is_rc_managed(cg, tv) || type_is_rc_value(cg, tv) ||
+                 (expr_is_rc_fresh(e->as.binary.lhs) &&
+                  (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))))) {
+                char *lh_ret = "";
+                char *rh_ret = "";
+                char *err_rel = "";
+                if (!expr_is_rc_fresh(e->as.binary.lhs)) {
+                    if (type_is_rc_managed(cg, tv))
+                        lh_ret = xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(tv), id);
+                    else if (type_is_rc_value(cg, tv))
+                        lh_ret = rc_val_op_str(cg, xasprintf("_sl_qr%d", id), tv, 3);
+                } else {
+                    if (type_is_rc_managed(cg, tev))
+                        err_rel = xasprintf("%s((void *)(%s%se)); ", rc_release_fn(tev), qname, acc);
+                    else if (type_is_rc_value(cg, tev))
+                        err_rel = rc_val_op_str(cg, xasprintf("%s%se", qname, acc), tev, 0);
+                }
+                if (!expr_is_rc_fresh(e->as.binary.rhs)) {
+                    if (type_is_rc_managed(cg, tv))
+                        rh_ret = xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(tv), id);
+                    else if (type_is_rc_value(cg, tv))
+                        rh_ret = rc_val_op_str(cg, xasprintf("_sl_qr%d", id), tv, 3);
+                }
+                return xasprintf(
+                    "({ %s %s = %s; %s _sl_qr%d; "
+                    "if (%s%sok) { _sl_qr%d = %s%sv; %s} "
+                    "else { %s_sl_qr%d = (%s)(%s); %s} _sl_qr%d; })",
+                    oc, qname, a, ic, id,
+                    qname, acc, id, qname, acc, lh_ret,
+                    err_rel, id, ic, b, rh_ret, id);
+            }
             return xasprintf(
                 "({ %s %s = %s; "
                 "(%s%sok ? %s%sv : (%s)(%s)); })",

@@ -1,0 +1,1 @@
+PASS tritier_arena (100k iterations, 0 leaks)

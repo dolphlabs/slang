@@ -2073,10 +2073,15 @@ void gen_stmt(CG *cg, Stmt *s) {
                 const char *ret_stmt =
                     (type_is_rc_managed(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
                         ? xasprintf("%s((void *)_sl_v); ", rc_retain_fn(v))
+                    : (type_is_rc_value(cg, v) && !expr_is_rc_fresh(s->as.assign.value))
+                        ? rc_val_op_str(cg, "_sl_v", v, 3)
                         : "";
                 const char *share_stmt =
                     type_is_rc_managed(cg, v)
                         ? xasprintf("%s((const void *)_sl_mpm, (void *)_sl_v); ", rc_share_parent_fn(v))
+                    : type_is_rc_value(cg, v)
+                        ? xasprintf("if (sl_hdr_of((void *)_sl_mpm)->flags & SL_HDR_SHARED) { %s} ",
+                                    rc_val_op_str(cg, "_sl_v", v, 1))
                         : "";
                 emit_line(cg,
                           "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
@@ -2141,10 +2146,15 @@ void gen_stmt(CG *cg, Stmt *s) {
                 const char *ret_s =
                     (type_is_rc_managed(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
                         ? xasprintf("%s((void *)(%s)); ", rc_retain_fn(elem), val)
+                    : (type_is_rc_value(cg, elem) && !expr_is_rc_fresh(s->as.assign.value))
+                        ? rc_val_op_str(cg, val, elem, 3)
                         : "";
                 const char *share_s =
                     type_is_rc_managed(cg, elem)
                         ? xasprintf("%s((const void *)(%s), (void *)(%s)); ", rc_share_parent_fn(elem), b, val)
+                    : type_is_rc_value(cg, elem)
+                        ? xasprintf("if (sl_hdr_of((void *)(%s))->flags & SL_HDR_SHARED) { %s} ",
+                                    b, rc_val_op_str(cg, val, elem, 1))
                         : "";
                 emit_line(cg,
                           "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "

@@ -363,7 +363,22 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                                  sanitize_ident(fname)));
     StrBuf prelude;
     sb_init(&prelude);
-    int seq_id = nargs > 1 ? cg->tmp_id++ : -1;
+    StrBuf rc_epilogue;
+    sb_init(&rc_epilogue);
+    int has_rc_tmp = 0;
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        for (int i = 0; i < nargs; i++) {
+            Expr *arg = e->as.call.args[i];
+            if (arg->kind != EX_STRING && expr_is_rc_fresh(arg)) {
+                const char *at = infer_type(cg, arg);
+                if (type_is_rc_managed(cg, at) || type_is_rc_value(cg, at)) {
+                    has_rc_tmp = 1;
+                    break;
+                }
+            }
+        }
+    }
+    int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
     int ambient_mark = cg->ambient_count;
     for (int i = 0; i < nargs; i++) {
         if (i)
@@ -407,6 +422,15 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         }
         a = sequence_one(cg, seq_id, i, ctype_of(cg, cast_t), cast_t, a,
                          e->as.call.args[i], &prelude);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            e->as.call.args[i]->kind != EX_STRING &&
+            expr_is_rc_fresh(e->as.call.args[i])) {
+            if (type_is_rc_managed(cg, cast_t))
+                sb_append(&rc_epilogue, xasprintf("%s((void *)%s); ",
+                                                  rc_release_fn(cast_t), a));
+            else if (type_is_rc_value(cg, cast_t))
+                sb_append(&rc_epilogue, rc_val_op_str(cg, a, cast_t, 0));
+        }
         sb_append(&sb, a);
     }
     const char *rt = infer_type(cg, e);
@@ -443,9 +467,29 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
      * slang holds both by value, so the call's struct is copied out here. The box is garbage
      * from this point, and nothing else holds it. */
     if (rt && (is_result(rt) || is_opt(rt))) {
-        char *boxed = xasprintf("(*%s)", sb.data);
+        char *boxed;
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+            int bid = cg->tmp_id++;
+            boxed = xasprintf(
+                "({ %s *_sl_nb%d = %s; %s _sl_nv%d = *_sl_nb%d; "
+                "sl_release((void *)_sl_nb%d); _sl_nv%d; })",
+                rc, bid, sb.data, rc, bid, bid, bid, bid);
+        } else {
+            boxed = xasprintf("(*%s)", sb.data);
+        }
         sb_init(&sb);
         sb_append(&sb, boxed);
+    }
+    if (rc_epilogue.len > 0) {
+        int rid = cg->tmp_id++;
+        char *wrapped;
+        if (rc)
+            wrapped = xasprintf("({ %s _sl_nr%d = %s; %s_sl_nr%d; })",
+                                rc, rid, sb.data, rc_epilogue.data, rid);
+        else
+            wrapped = xasprintf("({ %s; %s})", sb.data, rc_epilogue.data);
+        sb_init(&sb);
+        sb_append(&sb, wrapped);
     }
     /* Tier 10: wrap_safepoint must see every sequenced argument's
      * ambient registration -- a native function (net/time/proc) has no

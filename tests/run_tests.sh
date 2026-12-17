@@ -1260,7 +1260,7 @@ else
     pfc="$pfdir/prog.gen.c"
     missing=""
     for want in 'sl_arr_new(sizeof(long long), 2)' 'sl_arr_new(sizeof(double), 2)' \
-                'sl_arr_new(sizeof(int32_t), 2)' 'sl_arr_new(sizeof(const char *), 1)' \
+                'sl_arr_new(sizeof(int32_t), 2)' 'sl_arr_new(sizeof(const char *), 3)' \
                 'sizeof(long long), sizeof(long long), 0, 2, 2)'; do
         grep -qF "$want" "$pfc" || missing="$missing [$want]"
     done

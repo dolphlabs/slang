@@ -1270,7 +1270,7 @@ static void sl_cpu_detect(void) {
  * 32 KB initial stack and 16 KB guard margin while keeping glibc Linux and
  * macOS at 8192 / 2048. */
 #if defined(SL_TSAN) || defined(SL_MEM_TRITIER)
-#define SL_TASK_INITIAL_STACK_SIZE 262144
+#define SL_TASK_INITIAL_STACK_SIZE 4194304
 #elif defined(SL_DEV_BUILD) || (defined(__linux__) && !defined(__GLIBC__))
 #define SL_TASK_INITIAL_STACK_SIZE 32768
 #else

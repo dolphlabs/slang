@@ -530,7 +530,12 @@ SL_API const char *sl_unicode_truncate(const char *s, long long n) {
         if (cp < 0) clean = false;
         chars++;
     }
-    if (clean && i == len) return s;
+    if (clean && i == len) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        return s;
+    }
     if (clean) {
         char *out = (char *)sl_gc_alloc_leaf_uninit(i + 1, NULL);
         memcpy(out, s, i);
@@ -554,7 +559,12 @@ SL_API const char *sl_unicode_fold(const char *s) {
         /* ASCII: unchanged unless it has an upper-case letter. */
         size_t i = 0;
         while (i < n && !(p[i] >= 'A' && p[i] <= 'Z')) i++;
-        if (i == n) return s;
+        if (i == n) {
+#ifdef SL_MEM_TRITIER
+            sl_retain_str((void *)s);
+#endif
+            return s;
+        }
         char *out = (char *)sl_gc_alloc_leaf_uninit(n + 1, NULL);
         for (size_t k = 0; k < n; k++)
             out[k] = (char)(p[k] >= 'A' && p[k] <= 'Z' ? p[k] + 32 : p[k]);
@@ -566,7 +576,15 @@ SL_API const char *sl_unicode_fold(const char *s) {
     sl_uc_buf_init(&out);
     sl_uc_decode_all(&in, p, n);
     sl_uc_fold(&out, in.p, in.len);
-    const char *r = sl_uc_same(&out, p, n) ? s : sl_uc_to_str(&out);
+    const char *r;
+    if (sl_uc_same(&out, p, n)) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        r = s;
+    } else {
+        r = sl_uc_to_str(&out);
+    }
     sl_uc_buf_free(&in);
     sl_uc_buf_free(&out);
     return r;
@@ -576,7 +594,12 @@ SL_API const char *sl_unicode_nfd(const char *s) {
     if (!s) return sl_uc_empty();
     const unsigned char *p = (const unsigned char *)s;
     size_t n = strlen(s);
-    if (sl_uc_is_nfd(p, n)) return s;
+    if (sl_uc_is_nfd(p, n)) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        return s;
+    }
     sl_uc_buf in, out;
     sl_uc_buf_init(&in);
     sl_uc_buf_init(&out);
@@ -593,11 +616,24 @@ SL_API const char *sl_unicode_nfc(const char *s) {
     const unsigned char *p = (const unsigned char *)s;
     size_t n = strlen(s);
     int q = sl_uc_quick_nfc(p, n);
-    if (q == 1) return s;
+    if (q == 1) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        return s;
+    }
     sl_uc_buf out;
     sl_uc_buf_init(&out);
     sl_uc_nfc_into(&out, p, n);
-    const char *r = (q == -1 && sl_uc_same(&out, p, n)) ? s : sl_uc_to_str(&out);
+    const char *r;
+    if (q == -1 && sl_uc_same(&out, p, n)) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        r = s;
+    } else {
+        r = sl_uc_to_str(&out);
+    }
     sl_uc_buf_free(&out);
     return r;
 }

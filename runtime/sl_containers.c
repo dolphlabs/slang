@@ -1183,6 +1183,17 @@ SL_API void sl_drop_arr(void *p) {
         a->data = NULL;
     }
 }
+
+SL_API void sl_share_arr(void *p) {
+    sl_arr *a = (sl_arr *)p;
+    if (a->data && a->elem_is_ptr == SL_ELEM_RC && a->esz == sizeof(void *)) {
+        void **els = (void **)(void *)a->data;
+        for (long long i = 0; i < a->len; i++) {
+            if (els[i])
+                sl_mark_shared_deep(els[i]);
+        }
+    }
+}
 #endif
 
 SL_API sl_arr *sl_arr_new(size_t esz, int elem_is_ptr) {
@@ -1495,6 +1506,27 @@ SL_API void sl_drop_map(void *p) {
     if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }
     if (m->order) { sl_rc_free_block(m->order); m->order = NULL; }
     if (m->pos)   { sl_rc_free_block(m->pos);   m->pos = NULL; }
+}
+
+SL_API void sl_share_map(void *p) {
+    sl_map *m = (sl_map *)p;
+    if (m->order && m->count > 0) {
+        int sh_k = (m->key_is_ptr == SL_ELEM_RC && m->ksz == sizeof(void *));
+        int sh_v = (m->val_is_ptr == SL_ELEM_RC && m->vsz == sizeof(void *));
+        if (sh_k || sh_v) {
+            for (long long i = 0; i < m->count; i++) {
+                long long slot = m->order[i];
+                if (sh_k && m->keys) {
+                    void *kp = *(void **)(void *)(m->keys + (size_t)slot * m->ksz);
+                    if (kp) sl_mark_shared_deep(kp);
+                }
+                if (sh_v && m->vals) {
+                    void *vp = *(void **)(void *)(m->vals + (size_t)slot * m->vsz);
+                    if (vp) sl_mark_shared_deep(vp);
+                }
+            }
+        }
+    }
 }
 #endif
 

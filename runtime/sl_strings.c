@@ -532,7 +532,12 @@ SL_API char *sl_strings_escape_html(const char *s) {
         unsigned char k = sl_html_class[p[n]];
         if (k) extra += (size_t)sl_html_len[k] - 1;
     }
-    if (!extra) return (char *)s;
+    if (!extra) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        return (char *)s;
+    }
     char *out = (char *)sl_gc_alloc_leaf_uninit(n + extra + 1, NULL);
     char *w = out;
     size_t run = 0;
@@ -591,7 +596,12 @@ SL_API char *sl_strings_escape_js(const char *s) {
             n += 2;
         } else outn += 1;
     }
-    if (outn == n) return (char *)s;
+    if (outn == n) {
+#ifdef SL_MEM_TRITIER
+        sl_retain_str((void *)s);
+#endif
+        return (char *)s;
+    }
     static const char hex[] = "0123456789abcdef";
     char *out = (char *)sl_gc_alloc_leaf_uninit(outn + 1, NULL);
     char *w = out;
