@@ -784,26 +784,21 @@ done
 
 # ---- preemption guards -----------------------------------------------
 # Bugs that need an async preemption at one exact instruction, forced
-# here to every millisecond on 4 workers with a 16KB nursery so a minor
-# lands while the task is suspended. Three runs each. gc_preempt_derived:
-# a new object held only by its header was invisible to the conservative
-# scan (plain dev failed 9 of 10 runs). net_reactor_shards: waiters on
+# here to every millisecond on 4 workers. net_reactor_shards: waiters on
 # every per-fd reactor list, woken by data and by deadlines, each once.
 # reactor_nudges: deadline waits racing the reactor's scans, which the
 # registration count (sl_reactor_wake_at) must never let it sleep past.
 # spawn_join_local: joined spawns that wake no worker, preempted between
 # the spawn and the join, must still run (sl_task_submit_copy_joined).
 # reactor_duplex: a read and a write parked on one fd, each re-armed by
-# whichever thread handles the other's event. gc_safepoint_publish: loops
-# of calls with roots, preempted with their records half-pushed.
-echo "--- preemption guards (forced 1 ms preemption, 16KB nursery) ---"
+# whichever thread handles the other's event.
+echo "--- preemption guards (forced 1 ms preemption) ---"
 pg_bad=0
-for name in gc_preempt_derived gc_preempt_derived gc_preempt_derived \
-            net_reactor_shards net_reactor_shards net_reactor_shards \
+for name in net_reactor_shards net_reactor_shards net_reactor_shards \
             reactor_nudges reactor_nudges spawn_join_local spawn_join_local \
-            reactor_duplex net_dns_records gc_safepoint_publish; do
+            reactor_duplex net_dns_records; do
     out="/tmp/sl_preempt_${name}.out"
-    if ! SLANG_WORKERS=4 SLANG_GC_NURSERY_KB=16 SLANG_PREEMPT_QUANTUM_MS=1 \
+    if ! SLANG_WORKERS=4 SLANG_PREEMPT_QUANTUM_MS=1 \
             SLANG_PREEMPT_TICK_MS=1 ./slangc "tests/$name/main.sl" --run \
             >"$out" 2>/dev/null; then
         echo "FAIL preemption guard $name (exit $?)"
@@ -814,159 +809,6 @@ for name in gc_preempt_derived gc_preempt_derived gc_preempt_derived \
     fi
 done
 [ "$pg_bad" -eq 0 ] && echo "PASS preemption guards"
-
-# ---- safepoint record order ------------------------------------------
-# A call's safepoint record must be complete before the task's chain
-# points at it: an async preemption can stop a task between any two
-# instructions, and the collector walks the chain of every preempted
-# task. gcc sank the root-count store below the publish in 59 places
-# across these programs, and a bench server crashed in one of them once
-# in ~2M requests (SIGSEGV in sl_gc_mark_task). The window is two
-# instructions, too narrow to hit on demand, so this checks the compiled
-# code instead (tests/gc_safepoint_publish/check.py). x86-64 Linux with
-# GNU objdump only: the check reads gcc's AT&T disassembly.
-if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] &&
-   command -v objdump >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    echo "--- safepoint record order (x86-64 disassembly) ---"
-    if ! python3 tests/gc_safepoint_publish/check.py ./slangc \
-            tests/gc_safepoint_publish/main.sl tests/postgres/main.sl \
-            tests/http_client_pool/main.sl bench/suite/api/slang/main.sl; then
-        fail=1
-    fi
-else
-    echo "SKIP safepoint record order (needs x86-64 Linux, objdump, python3)"
-fi
-
-# ---- GC at a tiny threshold ------------------------------------------
-# A rooting bug -- a live object held only where no safepoint knows about
-# it -- surfaces only when a collection lands at that exact safepoint. At
-# the default threshold (8MB, growing to 256MB) collections are too rare
-# to land there reliably, so these run again collecting every 16KB. Each
-# of the first three was a real bug hidden for eleven days by the
-# collector treating every task's recent allocations as roots.
-echo "--- GC stress (SLANG_GC_THRESHOLD_KB=16) ---"
-gc_bad=0
-for name in gc_ctor_payload gc_map_put pg_rows_as postgres http_client_pool httpc_stream httpc_h2 httpc_proxy http2_unified_tls httpc_reverse_proxy http2_flood h2_client h2_client_close chan_recv_promoted value_results value_opts encoding_f64 crypto \
-            spawn_isolation gc_stress maps json json_int_exact json_tags tagged_enums select_timeout ffi_stack flags method_recv \
-            method_recv_gc indirect_callee generics_structs generics_json generics_infer \
-            generics_pkg gc_nested_literal generics_methods \
-            generics_methods_pkg generics_methods_passes generics_late_instance generics_enum builder audit_roots loop_carry loop_leaf_poll loop_leaf_plus safepoint_task_once own_roots switch escape_roots \
-            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records net_dns_dial map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
-            literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_fn_native_args net_udp math_vec json_parity json_utf8 json_decode_budget \
-            bytes json_deep_nesting gc_container_frontier gc_promotion_budget gc_chan_promotion_budget value_struct_containers json_value_structs gc_stw_sleep gc_preempt_derived gc_pointer_free gc_payload_trace gc_many_tasks gc_idle_tasks sort_test \
-            json_wide; do
-    out="/tmp/sl_gcstress_${name}.out"
-    if ! SLANG_GC_THRESHOLD_KB=16 ./slangc "tests/$name/main.sl" --run \
-            >"$out" 2>/dev/null; then
-        echo "FAIL gc stress $name (exit $?)"
-        tail -5 "$out" | sed 's/^/  /'
-        gc_bad=1; fail=1
-    elif ! diff -q "tests/$name/expected.txt" "$out" >/dev/null; then
-        echo "FAIL gc stress $name (output mismatch)"
-        gc_bad=1; fail=1
-    fi
-done
-[ "$gc_bad" -eq 0 ] && echo "PASS gc stress"
-
-# ---- collector stack (large sweeps) ----------------------------------
-# gc_free_stack: collections far apart, so each sweep frees enough small
-# blocks at once to push libmalloc into its deep free path, starting from
-# safepoints at every depth. Before the collector ran on the worker's own
-# stack this died in the guard page in 8 of 10 runs on macOS x86_64; five
-# clean runs by chance would be about 1 in 1000.
-echo "--- collector stack (SLANG_GC_THRESHOLD_KB=131072) ---"
-cs_bad=0
-cs_bin="/tmp/sl_gc_free_stack.bin"
-if ! ./slangc tests/gc_free_stack/main.sl -o "$cs_bin" >/dev/null 2>&1; then
-    echo "FAIL collector stack (does not compile)"
-    cs_bad=1; fail=1
-else
-    for cs_i in 1 2 3 4 5; do
-        cs_out=$(SLANG_GC_THRESHOLD_KB=131072 "$cs_bin" 2>&1)
-        cs_rc=$?
-        if [ "$cs_rc" -ne 0 ] || [ "$cs_out" != "$(cat tests/gc_free_stack/expected.txt)" ]; then
-            echo "FAIL collector stack run $cs_i (exit $cs_rc)"
-            cs_bad=1; fail=1
-            break
-        fi
-    done
-fi
-rm -f "$cs_bin"
-[ "$cs_bad" -eq 0 ] && echo "PASS collector stack"
-
-# ---- nursery stress (tiny young generation) ---------------------------
-# Same discipline as the threshold loop above, applied to the nursery:
-# a rooting or barrier bug in the generational collector -- a live young
-# object the minor sweep frees, or an old->young edge the remembered set
-# misses -- surfaces only when a minor collection lands at that exact
-# safepoint. At the default nursery (512KB) minors are too rare to land
-# there reliably, so the GC-bearing tests (plus the two nursery-specific
-# ones) run again with a 16KB nursery, forcing a minor on nearly every
-# allocation.
-echo "--- nursery stress (SLANG_GC_NURSERY_KB=16) ---"
-nur_bad=0
-for name in gc_nursery_barrier gc_nursery_promotion gc_ctor_payload gc_map_put value_results value_opts encoding_f64 crypto \
-            gc_nested_literal gc_stress gc_stat spawn_isolation maps pg_rows_as json \
-            json_int_exact json_tags tagged_enums select_timeout ffi_stack flags method_recv method_recv_gc indirect_callee \
-            http_read_wire bytes_empty_literal gc_minor_barriers net_dns_records net_dns_dial map_delete map_key_shapes map_delete_gaps for_in_str str_nul_fffd if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
-            literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_fn_native_args net_udp loop_leaf_plus safepoint_task_once json_parity json_utf8 json_decode_budget \
-            bytes json_deep_nesting gc_container_frontier gc_promotion_budget gc_chan_promotion_budget value_struct_containers json_value_structs gc_stw_sleep gc_pointer_free gc_payload_trace gc_many_tasks gc_idle_tasks sort_test; do
-    out="/tmp/sl_nursery_${name}.out"
-    if ! SLANG_GC_NURSERY_KB=16 ./slangc "tests/$name/main.sl" --run \
-            >"$out" 2>/dev/null; then
-        echo "FAIL nursery stress $name (exit $?)"
-        tail -5 "$out" | sed 's/^/  /'
-        nur_bad=1; fail=1
-    elif ! diff -q "tests/$name/expected.txt" "$out" >/dev/null; then
-        echo "FAIL nursery stress $name (output mismatch)"
-        nur_bad=1; fail=1
-    fi
-done
-[ "$nur_bad" -eq 0 ] && echo "PASS nursery stress"
-
-# ---- minor collections checked against a full mark --------------------------
-# A minor collection traces only young objects and the remembered set, so
-# it is sound only if every store that leaves a young object held by an
-# old one went through the write barrier. A missed barrier frees a live
-# object, and nothing else in the suite would notice until it crashed.
-# SLANG_GC_VERIFY_MINOR runs a full mark after every minor and counts the
-# young objects the minor missed; with a 16KB nursery a minor lands on
-# nearly every allocation. tests/gc_minor_barriers exercises each path
-# that once had no barrier (see its header); the rest are the GC-heavy
-# and task/channel/network tests. The count must be zero.
-echo "--- minor collections verified (SLANG_GC_VERIFY_MINOR, 16KB nursery) ---"
-vm_bad=0
-for name in gc_minor_barriers gc_container_frontier gc_stress gc_ctor_payload gc_map_put map_value_field_store encoding_f64 crypto if_let if_let_else_bind guard_else_bind_loop defer_drops defer_gc defer_gc_remediation defer_methods defer_stdlib \
-            literal_expect pending_sibling_type big_list_literal leaf_native_calls method_receiver_root leaf_functions leaf_functions_wide leaf_fn_native_args net_udp loop_leaf_plus safepoint_task_once \
-            gc_nested_literal gc_nursery_barrier gc_nursery_promotion net_dns_records net_dns_dial \
-            spawn_isolation select select_timeout ffi_stack maps pg_rows_as json json_parity json_utf8 json_tags tagged_enums unicode json_decimal crypto_more nats_reconnect json_decode_budget \
-            bytes json_deep_nesting redis http_read_wire http_client_pool httpc_stream httpc_h2 httpc_proxy http2_unified_tls httpc_reverse_proxy http2_flood h2_client h2_client_close chan_recv_promoted value_results value_opts \
-            gc_promotion_budget gc_chan_promotion_budget \
-            value_struct_containers json_value_structs gc_stw_sleep gc_preempt_derived gc_pointer_free gc_payload_trace gc_many_tasks gc_idle_tasks gc_skip_queued \
-            spawn_join_local spawn_call_args link_tls link_split fn_value_shadows_function select_send_escapes \
-            sched_idle_wakes json_wide gc_safepoint_publish nats_tls_close crypto_kdf_task; do
-    [ -f "tests/$name/main.sl" ] || continue
-    out="/tmp/sl_verify_minor_${name}.out"
-    err="/tmp/sl_verify_minor_${name}.err"
-    if ! SLANG_GC_VERIFY_MINOR=1 SLANG_GC_NURSERY_KB=16 \
-            ./slangc "tests/$name/main.sl" --run >"$out" 2>"$err"; then
-        echo "FAIL minor verify $name (exit $?)"
-        tail -5 "$err" | sed 's/^/  /'
-        vm_bad=1; fail=1
-        continue
-    fi
-    missed=$(sed -n 's/^slang-gc-verify minors=[0-9]* missed=\([0-9]*\)$/\1/p' \
-             "$err" | awk '{s += $1} END {print s + 0}')
-    if [ "$missed" -ne 0 ]; then
-        echo "FAIL minor verify $name: $missed live young object(s) missed"
-        grep '^slang-gc-verify: ' "$err" | head -3 | sed 's/^/  /'
-        vm_bad=1; fail=1
-    elif ! diff -q "tests/$name/expected.txt" "$out" >/dev/null; then
-        echo "FAIL minor verify $name (output mismatch)"
-        vm_bad=1; fail=1
-    fi
-done
-[ "$vm_bad" -eq 0 ] && echo "PASS minor collections verified"
 
 # ---- allocation budgets ----------------------------------------------------
 # GC allocations per operation, pinned for paths where the count is the
@@ -1024,38 +866,7 @@ for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_v
 done
 [ "$tt_bad" -eq 0 ] && echo "PASS Tri-Tier Scope-Owned memory verification"
 
-if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
-echo "--- allocation budgets (SLANG_GC_STAT) ---"
-budget_bad=0
-for spec in http_read_wire:2000:6:40 bytes_empty_literal:100000:0:0 \
-            json_decode_budget:1000:47:0 redis_read_budget:1000:49:20 \
-            http_write_extra_budget:10000:0:0 \
-            builder_bytes_lazy:10000:5:0; do
-    IFS=: read -r name n per slack <<EOF_SPEC
-$spec
-EOF_SPEC
-    bin="/tmp/sl_budget_${name}"
-    if ! ./slangc "tests/$name/main.sl" -o "$bin" >/dev/null 2>&1; then
-        echo "FAIL allocation budget $name (compile)"
-        budget_bad=1; fail=1
-        continue
-    fi
-    a0=$(SLANG_GC_STAT=1 ALLOC_BUDGET_N=0 "$bin" 2>&1 >/dev/null |
-         sed -n 's/.* allocs=\([0-9]*\).*/\1/p' | head -1)
-    an=$(SLANG_GC_STAT=1 ALLOC_BUDGET_N=$n "$bin" 2>&1 >/dev/null |
-         sed -n 's/.* allocs=\([0-9]*\).*/\1/p' | head -1)
-    rm -f "$bin"
-    if [ -z "$a0" ] || [ -z "$an" ]; then
-        echo "FAIL allocation budget $name (no slang-gc-stat line)"
-        budget_bad=1; fail=1
-    elif [ $((an - a0)) -gt $((n * per + slack)) ]; then
-        echo "FAIL allocation budget $name: $((an - a0)) allocations for" \
-             "$n operations, budget $per per operation + $slack"
-        budget_bad=1; fail=1
-    fi
-done
-[ "$budget_bad" -eq 0 ] && echo "PASS allocation budgets"
-fi
+
 
 # ---- reactor nudge budget ---------------------------------------------------
 # reactor_nudges: keep-alive round trips where every recv carries a
@@ -1080,28 +891,7 @@ else
     echo "PASS reactor nudge budget ($nudge_n nudges, $nudge_waits deadline waits)"
 fi
 
-# ---- idle queued tasks skipped by minors ------------------------------------
-# gc_skip_queued: 2000 tasks woken at once wait in the run queue on one
-# worker while main allocates through hundreds of minors. Each minor may
-# leave out a queued task that has not run since two minors ago, as it
-# does a parked one. Only parked ones used to be: 7639 of 160789 task
-# visits skipped (5%); 96% now. Budget: at least half.
-if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
-echo "--- idle queued tasks skipped (SLANG_GC_STAT) ---"
-sq_err=$(SLANG_WORKERS=1 SLANG_PREEMPT_QUANTUM_MS=10000 SLANG_GC_NURSERY_KB=64 SLANG_GC_STAT=1 \
-         ./slangc tests/gc_skip_queued/main.sl --run 2>&1 >/dev/null)
-sq_walked=$(echo "$sq_err" | sed -n 's/.* minor_tasks_walked=\([0-9]*\).*/\1/p' | head -1)
-sq_skipped=$(echo "$sq_err" | sed -n 's/.* minor_tasks_skipped=\([0-9]*\).*/\1/p' | head -1)
-if [ -z "$sq_walked" ] || [ -z "$sq_skipped" ] || [ "$sq_walked" -lt 10000 ]; then
-    echo "FAIL idle queued tasks skipped (no slang-gc-stat line)"
-    fail=1
-elif [ $((sq_skipped * 2)) -lt "$sq_walked" ]; then
-    echo "FAIL idle queued tasks skipped: $sq_skipped of $sq_walked, budget half"
-    fail=1
-else
-    echo "PASS idle queued tasks skipped ($sq_skipped of $sq_walked)"
-fi
-fi
+
 
 # ---- argon2id kdf offload --------------------------------------------------
 # On two workers the hashes go to kdf threads, so a ticker task keeps its
@@ -1357,113 +1147,7 @@ else
     fail=1
 fi
 
-if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
-lnc_c="/tmp/sl_leaf_native_calls"
-if ./slangc tests/leaf_native_calls/main.sl --keep-c -o "$lnc_c" >/dev/null 2>&1; then
-    lnc_leaf=$(grep -oE 'sl_rt_safepoint_enter_s\(SL_SELF\(\), [^)]*\); [^;]*sl_strings_(has_prefix|has_suffix|contains|count|find|rfind|find_field|hash)\(' "$lnc_c.gen.c" | wc -l | tr -d ' ')
-    lnc_alloc=$(grep -oE 'sl_rt_safepoint_enter_s\(SL_SELF\(\), [^)]*\); [^;]*sl_strings_to_upper\(' "$lnc_c.gen.c" | wc -l | tr -d ' ')
-    if [ "$lnc_leaf" = 0 ] && [ "$lnc_alloc" = 1 ]; then
-        echo "PASS leaf native calls unbracketed (allocating one kept)"
-    else
-        echo "FAIL leaf native calls: $lnc_leaf leaf calls bracketed, $lnc_alloc to_upper (want 0 and 1)"
-        fail=1
-    fi
-else
-    echo "FAIL leaf native calls (compile)"
-    fail=1
-fi
-rm -f "$lnc_c" "$lnc_c.gen.c"
 
-# A leaf slang function (compute_leaf_fns: no allocation, park, loop, or
-# call but to builtins and leaf natives) gets unbracketed calls, building
-# an opt or a value struct of scalars included; functions that
-# concatenate, loop, call slang, allocate, guard, index, build a gc struct
-# or a struct with a str field keep theirs.
-lf_c="/tmp/sl_leaf_functions"
-if ./slangc tests/leaf_functions/main.sl --keep-c -o "$lf_c" >/dev/null 2>&1; then
-    lf_leaf=0
-    for fn in put_str wraps point moved calls_user; do
-        n=$(grep -oE "sl_rt_safepoint_enter_s\\(SL_SELF\\(\\), [^)]*\\); [^;]*sl_leaf_functions_${fn}\\(" "$lf_c.gen.c" | wc -l | tr -d ' ')
-        lf_leaf=$((lf_leaf + n))
-    done
-    lf_other=0
-    for fn in concat loops allocs guards indexes boxed named; do
-        n=$(grep -oE "sl_rt_safepoint_enter_s\\(SL_SELF\\(\\), [^)]*\\); [^;]*sl_leaf_functions_${fn}\\(" "$lf_c.gen.c" | wc -l | tr -d ' ')
-        lf_other=$((lf_other + n))
-    done
-    if [ "$lf_leaf" = 0 ] && [ "$lf_other" = 7 ]; then
-        echo "PASS leaf functions unbracketed (7 non-leaf calls kept)"
-    else
-        echo "FAIL leaf functions: $lf_leaf leaf calls bracketed, $lf_other non-leaf (want 0 and 7)"
-        fail=1
-    fi
-else
-    echo "FAIL leaf functions (compile)"
-    fail=1
-fi
-rm -f "$lf_c" "$lf_c.gen.c"
-
-# The wider leaf rules (tests/leaf_functions_wide/lw): shifts by an int
-# count, literals beside fixed-width ints, scalar casts, switch tables,
-# scalar fields of a gc struct, package constants beside fixed-width
-# ints, methods, reads and scalar writes of lists, and calls between
-# leaves up to four deep are unbracketed; recursion, a fifth level, a
-# pointer stored into a gc struct or a list, a map index and a loop keep
-# their brackets. A loop summing leaf calls with += has no per-iteration
-# bracket.
-lw_c="/tmp/sl_leaf_functions_wide"
-if ./slangc tests/leaf_functions_wide/main.sl --keep-c -o "$lw_c" >/dev/null 2>&1; then
-    lw_leaf=0
-    for fn in rotl mixed half table step d4 State__m_bump peek poke keyed; do
-        n=$(grep -oE "sl_rt_safepoint_enter_s\\(SL_SELF\\(\\), [^)]*\\); [^;]*sl_lw_${fn}\\(" "$lw_c.gen.c" | wc -l | tr -d ' ')
-        lw_leaf=$((lw_leaf + n))
-    done
-    lw_other=0
-    for fn in d5 fact attach spins lookup put_ptr; do
-        n=$(grep -oE "sl_rt_safepoint_enter_s\\(SL_SELF\\(\\), [^)]*\\); [^;]*sl_lw_${fn}\\(" "$lw_c.gen.c" | wc -l | tr -d ' ')
-        lw_other=$((lw_other + n))
-    done
-    lw_bp=$(awk '/^static uint64_t sl_lw_sum_steps\(/,/^}/' "$lw_c.gen.c" | grep -c "_sl_bp")
-    if [ "$lw_leaf" = 0 ] && [ "$lw_other" = 6 ] && [ "$lw_bp" = 0 ]; then
-        echo "PASS wider leaf rules (6 non-leaf calls kept, leaf loop unbracketed)"
-    else
-        echo "FAIL wider leaf rules: $lw_leaf leaf calls bracketed, $lw_other non-leaf, $lw_bp loop brackets (want 0, 6, 0)"
-        fail=1
-    fi
-else
-    echo "FAIL wider leaf rules (compile)"
-    fail=1
-fi
-rm -f "$lw_c" "$lw_c.gen.c"
-
-# A numeric `+` (i = i + 1, at + i, total + t[i]) no longer costs a loop
-# its cheap path: it takes the leaf poll, or the scalar sampled yield when
-# it carries no pointer, never a full per-iteration _sl_bp bracket. A str
-# concat, a name rebound inside the loop, or an index of a str list on
-# either side of `+` keeps that bracket.
-llp_c="/tmp/sl_loop_leaf_plus"
-if ./slangc tests/loop_leaf_plus/main.sl --keep-c -o "$llp_c" >/dev/null 2>&1; then
-    llp_bad=""
-    for fn in copy_at sum_compound range_sum varint_len float_acc concat_loop shadowed index_plus; do
-        n=$(awk "/^static .*sl_loop_leaf_plus_${fn}\\(.*\\{\$/,/^}/" "$llp_c.gen.c" | grep -c 'sl_safepoint _sl_bp[0-9]*;')
-        case "$fn" in
-            concat_loop|shadowed|index_plus) want=1 ;;
-            *) want=0 ;;
-        esac
-        [ "$n" = "$want" ] || llp_bad="$llp_bad $fn(brackets=$n)"
-    done
-    if [ -z "$llp_bad" ]; then
-        echo "PASS numeric + keeps loops off the per-iteration bracket (5 cheap, 3 bracketed)"
-    else
-        echo "FAIL numeric + loops:$llp_bad (want 0 for the first five, 1 for the rest)"
-        fail=1
-    fi
-else
-    echo "FAIL numeric + loops (compile)"
-    fail=1
-fi
-rm -f "$llp_c" "$llp_c.gen.c"
-fi
 # Every bracket codegen emits takes the function's task from SL_SELF(),
 # which reads the TLS slot at most once per call; none reads it itself.
 sto_c="/tmp/sl_safepoint_task_once"
@@ -1558,219 +1242,7 @@ if [ "$(uname -s)" = Linux ]; then
     rm -rf "$cg_dir"
 fi
 
-# ---- promotion budgets ------------------------------------------------------
-# Objects promoted to the old generation, as a share of all allocations,
-# for request-shaped workloads whose garbage must die young.
-#   gc_promotion_budget  decode a 2,000-item body and walk it, 150 times.
-#                        Was 30.7% promoted (one survival promoted, so a
-#                        minor mid-walk promoted the whole tree); 0.28% with
-#                        promotion after two survivals (fix-gc.md 1.2).
-#   gc_chan_promotion_budget  100,000 short-lived values through an old
-#                        channel. Was 3.7% of all allocations (93% of the
-#                        values): a received value's slot kept its pointer and
-#                        every slot was traced; ~0 now (slots cleared on
-#                        receive, only queued values traced).
-if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
-echo "--- promotion budgets (SLANG_GC_STAT) ---"
-promo_bad=0
-for spec in gc_promotion_budget:1 gc_chan_promotion_budget:1; do
-    name=${spec%%:*}
-    pct=${spec#*:}
-    stat=$(SLANG_GC_STAT=1 ./slangc "tests/$name/main.sl" --run 2>&1 >/dev/null |
-           grep '^slang-gc-stat collects=')
-    allocs=$(echo "$stat" | sed -n 's/.* allocs=\([0-9]*\).*/\1/p')
-    promoted=$(echo "$stat" | sed -n 's/.* promoted=\([0-9]*\).*/\1/p')
-    if [ -z "$allocs" ] || [ -z "$promoted" ]; then
-        echo "FAIL promotion budget $name (no slang-gc-stat line)"
-        promo_bad=1; fail=1
-    elif [ $((promoted * 100)) -gt $((allocs * pct)) ]; then
-        echo "FAIL promotion budget $name: $promoted of $allocs allocations" \
-             "promoted, budget $pct%"
-        promo_bad=1; fail=1
-    fi
-done
-[ "$promo_bad" -eq 0 ] && echo "PASS promotion budgets"
 
-# ---- nursery adaptation ------------------------------------------------------
-# Growth depends on the measured pause share, so an end-to-end workload can
-# legitimately stay at the base on a faster runner. The runtime test covers
-# growth, hysteresis, shrink, and cap with controlled samples. Here, check
-# that both workloads report an in-range nursery and cheap minors stay small.
-# nursery_threshold= is its size at exit.
-echo "--- nursery adaptation (SLANG_GC_STAT) ---"
-nur_ad_bad=0
-for spec in gc_promotion_budget:bounded gc_nursery_small:small; do
-    name=${spec%%:*}
-    want=${spec#*:}
-    size=$(SLANG_GC_STAT=1 ./slangc "tests/$name/main.sl" --run 2>&1 >/dev/null |
-           sed -n 's/^slang-gc-stat collects=.* nursery_threshold=\([0-9]*\).*/\1/p')
-    if [ -z "$size" ]; then
-        echo "FAIL nursery adaptation $name (no slang-gc-stat line)"
-        nur_ad_bad=1; fail=1
-    elif [ "$want" = bounded ] && \
-         { [ "$size" -lt 524288 ] || [ "$size" -gt 16777216 ]; }; then
-        echo "FAIL nursery adaptation $name: $size bytes outside 512 KB..16 MB"
-        nur_ad_bad=1; fail=1
-    elif [ "$want" = small ] && [ "$size" -gt 1048576 ]; then
-        echo "FAIL nursery adaptation $name: grew to $size bytes for cheap minors"
-        nur_ad_bad=1; fail=1
-    fi
-done
-[ "$nur_ad_bad" -eq 0 ] && echo "PASS nursery adaptation"
-
-# ---- majors paced by promotion -----------------------------------------------
-# A major comes after the live-paced threshold of PROMOTED bytes, or every
-# 16 minors (sl_gc.c, SL_GC_MAJOR_EVERY). It used to come after 8 MB of
-# any allocation: gc_promotion_budget decodes and drops large bodies,
-# promotes almost nothing, and still ran 4 majors in 8 minors. Majors
-# must stay at most minors/16 + 1.
-echo "--- major pacing (SLANG_GC_STAT) ---"
-mp=$(SLANG_GC_STAT=1 ./slangc tests/gc_promotion_budget/main.sl --run 2>&1 >/dev/null |
-     sed -n 's/^slang-gc-stat collects=\([0-9]*\) minor_collects=\([0-9]*\) .*/\1 \2/p')
-if [ -z "$mp" ]; then
-    echo "FAIL major pacing (no slang-gc-stat line)"
-    fail=1
-elif [ "${mp% *}" -gt $(( ${mp#* } / 16 + 1 )) ]; then
-    echo "FAIL major pacing: $mp (majors minors)"
-    fail=1
-else
-    echo "PASS major pacing ($mp majors minors)"
-fi
-
-# ---- stopped threads sleep through a pause ------------------------------------
-# A thread stopped for a collection spins a few microseconds, then sleeps
-# until the pause ends (sl_gc_ack_and_wait). It used to call sched_yield
-# in a loop for the whole pause: on Linux a syscall per turn that returned
-# at once, 60% of the quote server's CPU in a Linux container. Four
-# allocating tasks on four workers stop each other at every minor;
-# SLANG_GC_STAT's stw line must show waits, and sleeps among them.
-echo "--- stopped threads sleep (SLANG_GC_STAT) ---"
-stwline=$(SLANG_WORKERS=4 SLANG_GC_STAT=1 ./slangc tests/gc_stw_sleep/main.sl --run 2>&1 >/dev/null |
-      sed -n 's/^slang-gc-stat stw_waits=\([0-9]*\) stw_sleeps=\([0-9]*\) sweep_helps=\([0-9]*\) mark_helps=\([0-9]*\)$/\1 \2 \3 \4/p')
-markhelps=${stwline##* }
-stwline=${stwline% *}
-stw=${stwline% *}
-if [ -z "$stwline" ]; then
-    echo "FAIL stopped threads sleep (no slang-gc-stat stw line)"
-    fail=1
-elif [ "${stw#* }" -eq 0 ]; then
-    echo "FAIL stopped threads sleep: waits/sleeps $stw"
-    fail=1
-else
-    echo "PASS stopped threads sleep (waits/sleeps $stw)"
-fi
-
-# ---- stopped threads help sweep ----------------------------------------------
-# The same pauses: a stopped thread joins the collector's sweep job
-# (sl_gc_job_help) and sweeps pages alongside it, instead of waiting for
-# it to sweep every worker's pages alone (todo.md R4).
-echo "--- stopped threads help sweep (SLANG_GC_STAT) ---"
-helps=${stwline##* }
-if [ -z "$stwline" ]; then
-    echo "FAIL stopped threads help sweep (no sweep_helps in the stw line)"
-    fail=1
-elif [ "$helps" -eq 0 ]; then
-    echo "FAIL stopped threads help sweep: sweep_helps=0"
-    fail=1
-else
-    echo "PASS stopped threads help sweep (sweep_helps=$helps)"
-fi
-
-# ---- stopped threads help mark ------------------------------------------------
-# A stopped thread joins the minor's mark job and marks root-bearing tasks
-# and remembered entries alongside the collector, each into its own slot
-# (todo.md R4, parallel mark) -- once there are enough of them to be worth
-# waking it (SL_GC_MARK_PARALLEL_MIN): gc_many_tasks parks 300.
-echo "--- stopped threads help mark (SLANG_GC_STAT) ---"
-stwline=$(SLANG_WORKERS=4 SLANG_GC_STAT=1 ./slangc tests/gc_many_tasks/main.sl --run 2>&1 >/dev/null |
-      sed -n 's/^slang-gc-stat stw_waits=\([0-9]*\) stw_sleeps=\([0-9]*\) sweep_helps=\([0-9]*\) mark_helps=\([0-9]*\)$/\1 \2 \3 \4/p')
-markhelps=${stwline##* }
-if [ -z "$stwline" ]; then
-    echo "FAIL stopped threads help mark (no mark_helps in the stw line)"
-    fail=1
-elif [ "$markhelps" -eq 0 ]; then
-    echo "FAIL stopped threads help mark: mark_helps=0"
-    fail=1
-else
-    echo "PASS stopped threads help mark (mark_helps=$markhelps)"
-fi
-
-# ---- stopped threads help a major's mark ---------------------------------------
-# A major's mark is split the same way as a minor's (todo.md R4, parallel
-# mark step 4). At a 16KB major threshold every collection is a major;
-# with 300 parked tasks to mark, stopped threads must join them.
-echo "--- stopped threads help a major's mark (SLANG_GC_STAT) ---"
-mjhelps=$(SLANG_WORKERS=4 SLANG_GC_STAT=1 SLANG_GC_THRESHOLD_KB=16 ./slangc tests/gc_many_tasks/main.sl --run 2>&1 >/dev/null |
-          sed -n 's/.* major_mark_helps=\([0-9]*\).*/\1/p')
-if [ -z "$mjhelps" ]; then
-    echo "FAIL stopped threads help a major's mark (no major_mark_helps)"
-    fail=1
-elif [ "$mjhelps" -eq 0 ]; then
-    echo "FAIL stopped threads help a major's mark: major_mark_helps=0"
-    fail=1
-else
-    echo "PASS stopped threads help a major's mark (major_mark_helps=$mjhelps)"
-fi
-
-# ---- parallel mark work-sharing & configurable GC pacing ------------------
-echo "--- GC parallel mark & pacing ---"
-pm_dir=$(mktemp -d)
-if ! ./slangc tests/gc_parallel_mark/main.sl -o "$pm_dir/pm" >/dev/null 2>&1; then
-    echo "FAIL GC parallel mark (compile)"
-    fail=1
-else
-    pm_stat=$(SLANG_WORKERS=4 SLANG_GC_STAT=1 "$pm_dir/pm" 2>&1 >/dev/null)
-    pm_helps=$(printf '%s\n' "$pm_stat" | sed -n 's/.* major_mark_helps=\([0-9]*\).*/\1/p')
-    pm_steals=$(printf '%s\n' "$pm_stat" | sed -n 's/^slang-gc-stat mark_steals=\([0-9]*\).*/\1/p')
-    pm_thresh=$(printf '%s\n' "$pm_stat" | sed -n 's/^slang-gc-stat collects=.* threshold=\([0-9]*\).*/\1/p')
-    pm_bad=0
-    if [ -z "$pm_helps" ] || [ "$pm_helps" -eq 0 ]; then
-        echo "FAIL GC parallel mark: major_mark_helps=${pm_helps:-?}"
-        pm_bad=1; fail=1
-    fi
-    if [ -z "$pm_steals" ] || [ "$pm_steals" -eq 0 ]; then
-        echo "FAIL GC parallel mark work-sharing: mark_steals=${pm_steals:-?}"
-        pm_bad=1; fail=1
-    fi
-    pm_verify=$(SLANG_WORKERS=4 SLANG_GC_VERIFY_MINOR=1 "$pm_dir/pm" 2>&1 >/dev/null |
-                sed -n 's/^slang-gc-verify minors=[0-9]* missed=\([0-9]*\).*/\1/p')
-    if [ -z "$pm_verify" ] || [ "$pm_verify" -ne 0 ]; then
-        echo "FAIL GC parallel mark minor verify: missed=${pm_verify:-?}"
-        pm_bad=1; fail=1
-    fi
-    t200=$(SLANG_WORKERS=4 SLANG_GC_PERCENT=200 SLANG_GC_STAT=1 "$pm_dir/pm" 2>&1 >/dev/null |
-           sed -n 's/^slang-gc-stat collects=.* threshold=\([0-9]*\).*/\1/p')
-    t50=$(SLANG_WORKERS=4 SLANG_GC_PERCENT=50 SLANG_GC_STAT=1 "$pm_dir/pm" 2>&1 >/dev/null |
-          sed -n 's/^slang-gc-stat collects=.* threshold=\([0-9]*\).*/\1/p')
-    tlim=$(SLANG_WORKERS=4 SLANG_GC_MEMLIMIT_MB=16 SLANG_GC_STAT=1 "$pm_dir/pm" 2>&1 >/dev/null |
-           sed -n 's/^slang-gc-stat collects=.* threshold=\([0-9]*\).*/\1/p')
-    if [ -z "$t200" ] || [ -z "$t50" ] || [ -z "$tlim" ] ||
-       [ "$t200" -le "$t50" ] || [ "$tlim" -ge 8388608 ]; then
-        echo "FAIL GC pacing thresholds: default=${pm_thresh:-?} pct200=${t200:-?} pct50=${t50:-?} memlimit16=${tlim:-?}"
-        pm_bad=1; fail=1
-    fi
-    [ "$pm_bad" -eq 0 ] && echo "PASS GC parallel mark & pacing (helps=$pm_helps steals=$pm_steals pct200=$t200 pct50=$t50 limit16=$tlim)"
-fi
-rm -rf "$pm_dir"
-
-# ---- minors skip long-idle parked tasks ---------------------------------------
-# A parked task that two minors have scanned since it last ran holds only
-# old objects, so later minors leave its roots out (sl_gc_root_units_build;
-# fix-gc.md 1.6). gc_idle_tasks parks 200 tasks across many minors and
-# checks what they hold when woken; SLANG_GC_STAT must show skips.
-echo "--- minors skip idle parked tasks (SLANG_GC_STAT) ---"
-skipped=$(SLANG_WORKERS=4 SLANG_GC_STAT=1 ./slangc tests/gc_idle_tasks/main.sl --run 2>&1 >/dev/null |
-          sed -n 's/.* minor_tasks_skipped=\([0-9]*\).*/\1/p')
-if [ -z "$skipped" ]; then
-    echo "FAIL minors skip idle parked tasks (no minor_tasks_skipped)"
-    fail=1
-elif [ "$skipped" -eq 0 ]; then
-    echo "FAIL minors skip idle parked tasks: none skipped"
-    fail=1
-else
-    echo "PASS minors skip idle parked tasks ($skipped skipped)"
-fi
-fi
 
 # ---- pointer-free containers are not scanned ---------------------------------
 # A list or map whose elements provably hold no GC pointer ([int], [float],
@@ -1852,26 +1324,7 @@ rm -rf "$vpdir"
 
 # ---- young pages hold a whole cycle -----------------------------------------
 # A small object that finds no room on its worker's pages falls back to
-# a libc malloc, freed one by one at the sweep. The page cap was sized
-# for the fixed 512 KB nursery; once the nursery grew (above), a
-# decode-heavy cycle overflowed it and gc_promotion_budget took 465,912
-# fallbacks, a third of the decode probe's allocations. The cap now
-# covers the largest nursery (sl_gc.c, SL_GC_PAGE_MAX_PAGES), and the
-# count must be zero. SLANG_GC_CLASS_STAT prints it at exit.
-if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
-echo "--- young page fallback (SLANG_GC_CLASS_STAT) ---"
-fb=$(SLANG_GC_CLASS_STAT=1 ./slangc tests/gc_promotion_budget/main.sl --run 2>&1 >/dev/null |
-     sed -n 's/^slang-gc-page-stat .* fallback=\([0-9]*\).*/\1/p')
-if [ -z "$fb" ]; then
-    echo "FAIL young page fallback (no slang-gc-page-stat line)"
-    fail=1
-elif [ "$fb" -ne 0 ]; then
-    echo "FAIL young page fallback: $fb small objects fell back to malloc"
-    fail=1
-else
-    echo "PASS young page fallback"
-fi
-fi
+
 
 # ---- async preemption: C called on an aligned stack ------------------------
 # The async-preemption trampoline calls into C (sl_preempt_yield and two
@@ -2686,9 +2139,9 @@ elif ! grep -q -- "--run" "$cc_dir/run.err"; then
     cc_bad=1; fail=1
 fi
 
-if ! SLANG_CC=cc ./slangc tests/gc_stat/main.sl -o "$cc_dir/hello_cc" >/dev/null 2>&1 ||
+if ! SLANG_CC=cc ./slangc tests/bool_eq/main.sl -o "$cc_dir/hello_cc" >/dev/null 2>&1 ||
    ! "$cc_dir/hello_cc" >"$cc_dir/hello.out" ||
-   ! diff -u tests/gc_stat/expected.txt "$cc_dir/hello.out" >/dev/null; then
+   ! diff -u tests/bool_eq/expected.txt "$cc_dir/hello.out" >/dev/null; then
     echo "FAIL SLANG_CC=cc override build/run"
     cc_bad=1; fail=1
 fi

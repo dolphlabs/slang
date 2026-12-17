@@ -27,18 +27,32 @@ typedef struct sl_orc_state {
 
 static _Thread_local sl_orc_state sl_orc_tls;
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline)) static sl_orc_state *sl_orc_tls_addr(void) {
+    __asm__ __volatile__("" ::: "memory");
+    sl_orc_state *p = &sl_orc_tls;
+    __asm__ __volatile__("" : "+r"(p) :: "memory");
+    return p;
+}
+#else
+static inline sl_orc_state *sl_orc_tls_addr(void) {
+    return &sl_orc_tls;
+}
+#endif
+
 static void sl_orc_push_root(void *p) {
     sl_hdr *h = sl_hdr_of(p);
     if (h->flags & SL_HDR_IN_ROOTS) return;
     h->flags |= SL_HDR_IN_ROOTS;
-    if (sl_orc_tls.len == sl_orc_tls.cap) {
-        size_t ncap = sl_orc_tls.cap ? sl_orc_tls.cap * 2 : 64;
-        void **nr = (void **)realloc(sl_orc_tls.roots, ncap * sizeof(void *));
+    sl_orc_state *st = sl_orc_tls_addr();
+    if (st->len == st->cap) {
+        size_t ncap = st->cap ? st->cap * 2 : 64;
+        void **nr = (void **)realloc(st->roots, ncap * sizeof(void *));
         if (!nr) abort();
-        sl_orc_tls.roots = nr;
-        sl_orc_tls.cap = ncap;
+        st->roots = nr;
+        st->cap = ncap;
     }
-    sl_orc_tls.roots[sl_orc_tls.len++] = p;
+    st->roots[st->len++] = p;
 }
 
 /* Forward declarations for Bacon-Rajan 3 phases */
@@ -145,21 +159,26 @@ static void sl_orc_collect_white(void *p, void ***garbage, size_t *glen, size_t 
 
 /* Reclaim any unreachable cycles reachable from the current thread's root buffer. */
 SL_API void sl_orc_collect(void) {
-    if (sl_orc_tls.len == 0) return;
+    SL_RC_PREEMPT_DISABLE();
+    sl_orc_state *st = sl_orc_tls_addr();
+    if (st->len == 0) {
+        SL_RC_PREEMPT_ENABLE();
+        return;
+    }
 
     /* Snapshot & clear live roots list so drops during reclaim cannot corrupt iteration. */
-    void **roots = sl_orc_tls.roots;
-    size_t n = sl_orc_tls.len;
-    sl_orc_tls.roots = NULL;
-    sl_orc_tls.len = 0;
-    sl_orc_tls.cap = 0;
+    void **roots = st->roots;
+    size_t n = st->len;
+    st->roots = NULL;
+    st->len = 0;
+    st->cap = 0;
 
     /* Phase 1: mark_roots */
     size_t kept = 0;
     for (size_t i = 0; i < n; i++) {
         void *p = roots[i];
         sl_hdr *h = sl_hdr_of(p);
-        if (h->color == SL_ORC_PURPLE && h->rc > 0) {
+        if (h->color == SL_ORC_PURPLE && h->rc > 0 && !(h->flags & SL_HDR_SHARED)) {
             sl_orc_mark_gray(p);
             roots[kept++] = p;
         } else {
@@ -204,26 +223,33 @@ SL_API void sl_orc_collect(void) {
         sl_rc_free_block(garbage[i]);
     }
     free(garbage);
+    SL_RC_PREEMPT_ENABLE();
 }
 
 /* Called by sl_release() when a SL_HDR_CYCLIC object's rc is decremented
  * and remains > 0. */
 SL_API void sl_orc_register_root(void *p) {
+    SL_RC_PREEMPT_DISABLE();
     sl_hdr *h = sl_hdr_of(p);
     if (h->color != SL_ORC_PURPLE) {
         h->color = SL_ORC_PURPLE;
         sl_orc_push_root(p);
     }
-    size_t thresh = sl_orc_tls.threshold ? sl_orc_tls.threshold : 256;
-    if (sl_orc_tls.len >= thresh) {
+    sl_orc_state *st = sl_orc_tls_addr();
+    size_t thresh = st->threshold ? st->threshold : 256;
+    if (st->len >= thresh) {
         sl_orc_collect();
     }
+    SL_RC_PREEMPT_ENABLE();
 }
 
 SL_API void sl_orc_shutdown_thread(void) {
+    SL_RC_PREEMPT_DISABLE();
     sl_orc_collect();
-    free(sl_orc_tls.roots);
-    sl_orc_tls.roots = NULL;
-    sl_orc_tls.len = 0;
-    sl_orc_tls.cap = 0;
+    sl_orc_state *st = sl_orc_tls_addr();
+    free(st->roots);
+    st->roots = NULL;
+    st->len = 0;
+    st->cap = 0;
+    SL_RC_PREEMPT_ENABLE();
 }

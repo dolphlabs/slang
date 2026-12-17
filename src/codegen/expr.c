@@ -1147,6 +1147,15 @@ char *gen_call(CG *cg, Expr *e) {
             char *a = gen_expr(cg, e->as.call.args[i]);
             cg->expect = saved;
             char *casted = maybe_cast(cg, pt, at, a);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                type_is_rc_managed(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+                casted = xasprintf("({ %s _sl_rcw = %s; %s((void *)_sl_rcw); _sl_rcw; })",
+                                   ctype_of(cg, pt), casted, rc_retain_fn(pt));
+            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                       type_is_rc_value(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+                casted = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
+                                   ctype_of(cg, pt), casted, rc_val_op_str(cg, "_sl_rcw", pt, 3));
+            }
             names[i] = sequence_one(cg, seq_id, i, ctype_of(cg, pt), pt,
                                     casted, e->as.call.args[i], &prelude);
             move_consume(cg, e->as.call.args[i]);

@@ -164,6 +164,19 @@ static pthread_key_t sl_rc_tcache_key;
 static pthread_once_t sl_rc_key_once = PTHREAD_ONCE_INIT;
 static _Thread_local sl_rc_tcache *sl_rc_tls_cache = NULL;
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline)) static sl_rc_tcache **sl_rc_tls_cache_addr(void) {
+    __asm__ __volatile__("" ::: "memory");
+    sl_rc_tcache **p = &sl_rc_tls_cache;
+    __asm__ __volatile__("" : "+r"(p) :: "memory");
+    return p;
+}
+#else
+static inline sl_rc_tcache **sl_rc_tls_cache_addr(void) {
+    return &sl_rc_tls_cache;
+}
+#endif
+
 static void sl_rc_tcache_destroy(void *arg) {
     sl_rc_tcache *tc = (sl_rc_tcache *)arg;
     if (!tc) return;
@@ -179,7 +192,7 @@ static void sl_rc_tcache_destroy(void *arg) {
     }
     free(tc->drop_stack);
     free(tc);
-    sl_rc_tls_cache = NULL;
+    *sl_rc_tls_cache_addr() = NULL;
 }
 
 static void sl_rc_init_key(void) {
@@ -193,13 +206,13 @@ static sl_rc_tcache *sl_rc_get_tcache_slow(void) {
         fprintf(stderr, "slang: out of memory (tcache)\n");
         abort();
     }
-    sl_rc_tls_cache = tc;
+    *sl_rc_tls_cache_addr() = tc;
     pthread_setspecific(sl_rc_tcache_key, tc);
     return tc;
 }
 
 static inline sl_rc_tcache *sl_rc_get_tcache(void) {
-    sl_rc_tcache *tc = sl_rc_tls_cache;
+    sl_rc_tcache *tc = *sl_rc_tls_cache_addr();
     if (__builtin_expect(tc == NULL, 0))
         return sl_rc_get_tcache_slow();
     return tc;
@@ -208,8 +221,12 @@ static inline sl_rc_tcache *sl_rc_get_tcache(void) {
 /* Flush the current thread's local block cache (useful at main() exit for
  * deterministic LSan/mem-verify checks). */
 SL_API void sl_rc_flush_tcache(void) {
-    sl_rc_tcache *tc = sl_rc_tls_cache;
-    if (!tc) return;
+    SL_RC_PREEMPT_DISABLE();
+    sl_rc_tcache *tc = *sl_rc_tls_cache_addr();
+    if (!tc) {
+        SL_RC_PREEMPT_ENABLE();
+        return;
+    }
     for (int i = 0; i < SL_RC_NUM_CLASSES; i++) {
         void *cur = tc->bins[i];
         while (cur) {
@@ -220,6 +237,7 @@ SL_API void sl_rc_flush_tcache(void) {
         tc->bins[i] = NULL;
         tc->counts[i] = 0;
     }
+    SL_RC_PREEMPT_ENABLE();
 }
 
 /* ---- Verification counters (enabled under SL_MEM_VERIFY) ---- */
@@ -378,10 +396,21 @@ SL_API void sl_rc_destroy(void *p) {
     for (;;) {
         sl_hdr *h = sl_hdr_of(cur);
         uint16_t tid = h->type_id;
+        /* Mark non-BLACK/non-PURPLE before drop so a re-entrant sl_orc_collect()
+         * during drop() clears SL_HDR_IN_ROOTS without freeing cur mid-drop. */
+        if (h->flags & SL_HDR_IN_ROOTS)
+            h->color = SL_ORC_WHITE;
         if (tid < sl_rc_type_count && sl_rc_type_table[tid].drop) {
             sl_rc_type_table[tid].drop(cur);
         }
-        sl_rc_free_block(cur);
+        if (h->flags & SL_HDR_IN_ROOTS) {
+            /* Deferred free: sl_orc_collect() still holds a pointer to cur in
+             * its roots[] buffer and will call sl_rc_free_block(cur) when it
+             * sees color == SL_ORC_BLACK && rc == 0. */
+            h->color = SL_ORC_BLACK;
+        } else {
+            sl_rc_free_block(cur);
+        }
         if (tc->drop_len == 0)
             break;
         cur = tc->drop_stack[--tc->drop_len];
