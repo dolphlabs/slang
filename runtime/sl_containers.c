@@ -65,6 +65,7 @@ typedef struct {
  * scanned: an [int] of a million entries used to offer every word to
  * mark, a page-registry lookup each, on every major (fix-gc.md 1.8). */
 #define SL_ELEM_NOPTR 2
+#define SL_ELEM_RC    3
 /* SL_DEV_DECL_END */
 
 /* Mark what one container slot (an element, a key, a value) holds.
@@ -1171,6 +1172,13 @@ SL_API void sl_arr_remember_at(sl_arr *a, long long i) {
 SL_API void sl_drop_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     if (a->data && a->gc_clean != SL_ARR_STACK_BUF) {
+        if (a->elem_is_ptr == SL_ELEM_RC && a->esz == sizeof(void *)) {
+            void **els = (void **)(void *)a->data;
+            for (long long i = 0; i < a->len; i++) {
+                if (els[i])
+                    sl_release_str(els[i]);
+            }
+        }
         sl_rc_free_block(a->data);
         a->data = NULL;
     }
@@ -1278,9 +1286,17 @@ SL_API sl_arr *sl_arr_slice(sl_arr *a, long long s, long long e) {
     if (e < s) e = s;
     sl_arr *r = sl_arr_new(a->esz, a->elem_is_ptr);
     sl_arr_reserve(r, e - s);
-    if (e > s)
+    if (e > s) {
         memcpy(r->data, a->data + (size_t)s * a->esz,
                (size_t)(e - s) * a->esz);
+#ifdef SL_MEM_TRITIER
+        if (r->elem_is_ptr == SL_ELEM_RC && r->esz == sizeof(void *)) {
+            void **els = (void **)(void *)r->data;
+            for (long long i = 0; i < e - s; i++)
+                if (els[i]) sl_retain_str(els[i]);
+        }
+#endif
+    }
     r->len = e - s;
     return r;
 }
@@ -1296,6 +1312,13 @@ SL_API sl_arr *sl_arr_concat(sl_arr *a, sl_arr *b) {
         memcpy(r->data + (size_t)a->len * a->esz, b->data,
                (size_t)b->len * b->esz);
     r->len = a->len + b->len;
+#ifdef SL_MEM_TRITIER
+    if (r->elem_is_ptr == SL_ELEM_RC && r->esz == sizeof(void *)) {
+        void **els = (void **)(void *)r->data;
+        for (long long i = 0; i < r->len; i++)
+            if (els[i]) sl_retain_str(els[i]);
+    }
+#endif
     return r;
 }
 
@@ -1450,6 +1473,23 @@ static unsigned char sl_map_tag(unsigned long long h) {
 #ifdef SL_MEM_TRITIER
 SL_API void sl_drop_map(void *p) {
     sl_map *m = (sl_map *)p;
+    if (m->order && m->count > 0) {
+        int rel_k = (m->key_is_ptr == SL_ELEM_RC && m->ksz == sizeof(void *));
+        int rel_v = (m->val_is_ptr == SL_ELEM_RC && m->vsz == sizeof(void *));
+        if (rel_k || rel_v) {
+            for (long long i = 0; i < m->count; i++) {
+                long long slot = m->order[i];
+                if (rel_k && m->keys) {
+                    void *kp = *(void **)(void *)(m->keys + (size_t)slot * m->ksz);
+                    if (kp) sl_release_str(kp);
+                }
+                if (rel_v && m->vals) {
+                    void *vp = *(void **)(void *)(m->vals + (size_t)slot * m->vsz);
+                    if (vp) sl_release_str(vp);
+                }
+            }
+        }
+    }
     if (m->keys)  { sl_rc_free_block(m->keys);  m->keys = NULL; }
     if (m->vals)  { sl_rc_free_block(m->vals);  m->vals = NULL; }
     if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }

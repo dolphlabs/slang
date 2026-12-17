@@ -1282,6 +1282,9 @@ int type_is_pointer_free(CG *cg, const char *t) {
  * pointers, SL_ELEM_NOPTR (2) when they provably hold none and are never
  * scanned, 0 when neither is known and every word is a candidate. */
 int elem_trace_flag(CG *cg, const char *t) {
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+        type_is_rc_managed(cg, t))
+        return 3; /* SL_ELEM_RC */
     if (type_has_gc_roots(cg, t))
         return 1;
     return type_is_pointer_free(cg, t) ? 2 : 0;
