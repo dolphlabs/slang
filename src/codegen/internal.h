@@ -1010,6 +1010,9 @@ void emit_scope_drops(CG *cg, int from);
 int  expr_is_rc_fresh(Expr *e);
 int  struct_has_rc_fields(CG *cg, StructDef *sd);
 int  type_is_rc_managed(CG *cg, const char *t);
+int  type_is_rc_value(CG *cg, const char *t);
+void emit_rc_val_op(CG *cg, const char *expr, const char *t, int mode);
+char *rc_val_op_str(CG *cg, const char *expr, const char *t, int mode);
 
 static inline const char *rc_retain_fn(const char *t) {
     return (t && !strcmp(t, "str")) ? "sl_retain_str" : "sl_retain";

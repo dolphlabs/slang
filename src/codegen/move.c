@@ -902,6 +902,8 @@ void emit_scope_drops(CG *cg, int from) {
             }
         } else if (v->rc_owned == 3) {
             emit_line(cg, "sl_drop_arr((void *)%s);", sanitize_ident(v->name));
+        } else if (v->rc_owned == 4) {
+            emit_rc_val_op(cg, sanitize_ident(v->name), v->slang, 0);
         }
         if (!v->drop)
             continue;

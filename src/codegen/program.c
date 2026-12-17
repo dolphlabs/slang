@@ -1035,6 +1035,133 @@ static int type_has_rc_fields(CG *cg, const char *t) {
     return 0;
 }
 
+int type_is_rc_value(CG *cg, const char *t) {
+    if (!t || !t[0] || type_is_rc_managed(cg, t))
+        return 0;
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd && !sd->is_gc)
+        return struct_has_rc_fields(cg, sd);
+    if (is_opt(t))
+        return type_has_rc_fields(cg, opt_inner(t));
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        return type_has_rc_fields(cg, tv) || type_has_rc_fields(cg, te);
+    }
+    return 0;
+}
+
+void emit_rc_val_op(CG *cg, const char *expr, const char *t, int mode) {
+    if (!t || !t[0]) return;
+    if (type_is_rc_managed(cg, t)) {
+        if (mode == 0)
+            emit_line(cg, "%s((void *)(%s));", rc_release_fn(t), expr);
+        else if (mode == 1)
+            emit_line(cg, "%s((void *)(%s));", rc_share_fn(t), expr);
+        else if (mode == 3)
+            emit_line(cg, "%s((void *)(%s));", rc_retain_fn(t), expr);
+        return;
+    }
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd && !sd->is_gc && struct_has_rc_fields(cg, sd)) {
+        char *m = mangle_struct(sd->canonical);
+        if (mode == 0)
+            emit_line(cg, "sl_drop_%s((void *)&(%s));", m, expr);
+        else if (mode == 1)
+            emit_line(cg, "sl_share_%s((void *)&(%s));", m, expr);
+        else if (mode == 3)
+            emit_line(cg, "sl_retain_val_%s((void *)&(%s));", m, expr);
+        return;
+    }
+    if (is_opt(t)) {
+        const char *in = opt_inner(t);
+        if (!type_has_rc_fields(cg, in)) return;
+        emit_line(cg, "if ((%s).has) {", expr);
+        cg->indent++;
+        emit_rc_val_op(cg, xasprintf("(%s).v", expr), in, mode);
+        cg->indent--;
+        emit_line(cg, "}");
+        return;
+    }
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        int hv = type_has_rc_fields(cg, tv);
+        int he = type_has_rc_fields(cg, te);
+        if (hv && he) {
+            emit_line(cg, "if ((%s).ok) {", expr);
+            cg->indent++;
+            emit_rc_val_op(cg, xasprintf("(%s).v", expr), tv, mode);
+            cg->indent--;
+            emit_line(cg, "} else {");
+            cg->indent++;
+            emit_rc_val_op(cg, xasprintf("(%s).e", expr), te, mode);
+            cg->indent--;
+            emit_line(cg, "}");
+        } else if (hv) {
+            emit_line(cg, "if ((%s).ok) {", expr);
+            cg->indent++;
+            emit_rc_val_op(cg, xasprintf("(%s).v", expr), tv, mode);
+            cg->indent--;
+            emit_line(cg, "}");
+        } else if (he) {
+            emit_line(cg, "if (!(%s).ok) {", expr);
+            cg->indent++;
+            emit_rc_val_op(cg, xasprintf("(%s).e", expr), te, mode);
+            cg->indent--;
+            emit_line(cg, "}");
+        }
+    }
+}
+
+char *rc_val_op_str(CG *cg, const char *expr, const char *t, int mode) {
+    if (!t || !t[0]) return xstrdup("");
+    if (type_is_rc_managed(cg, t)) {
+        if (mode == 0)
+            return xasprintf("%s((void *)(%s)); ", rc_release_fn(t), expr);
+        if (mode == 1)
+            return xasprintf("%s((void *)(%s)); ", rc_share_fn(t), expr);
+        if (mode == 3)
+            return xasprintf("%s((void *)(%s)); ", rc_retain_fn(t), expr);
+        return xstrdup("");
+    }
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd && !sd->is_gc && struct_has_rc_fields(cg, sd)) {
+        char *m = mangle_struct(sd->canonical);
+        if (mode == 0)
+            return xasprintf("sl_drop_%s((void *)&(%s)); ", m, expr);
+        if (mode == 1)
+            return xasprintf("sl_share_%s((void *)&(%s)); ", m, expr);
+        if (mode == 3)
+            return xasprintf("sl_retain_val_%s((void *)&(%s)); ", m, expr);
+        return xstrdup("");
+    }
+    if (is_opt(t)) {
+        const char *in = opt_inner(t);
+        if (!type_has_rc_fields(cg, in)) return xstrdup("");
+        char *sub = rc_val_op_str(cg, xasprintf("(%s).v", expr), in, mode);
+        return xasprintf("if ((%s).has) { %s} ", expr, sub);
+    }
+    if (is_result(t)) {
+        char *tv, *te;
+        result_te(t, &tv, &te);
+        int hv = type_has_rc_fields(cg, tv);
+        int he = type_has_rc_fields(cg, te);
+        if (hv && he) {
+            char *sv = rc_val_op_str(cg, xasprintf("(%s).v", expr), tv, mode);
+            char *se = rc_val_op_str(cg, xasprintf("(%s).e", expr), te, mode);
+            return xasprintf("if ((%s).ok) { %s} else { %s} ", expr, sv, se);
+        } else if (hv) {
+            char *sv = rc_val_op_str(cg, xasprintf("(%s).v", expr), tv, mode);
+            return xasprintf("if ((%s).ok) { %s} ", expr, sv);
+        } else if (he) {
+            char *se = rc_val_op_str(cg, xasprintf("(%s).e", expr), te, mode);
+            return xasprintf("if (!(%s).ok) { %s} ", expr, se);
+        }
+    }
+    return xstrdup("");
+}
+
 static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) {
     if (type_is_rc_managed(cg, t)) {
         if (mode == 0) {
@@ -1042,6 +1169,8 @@ static void emit_rc_value_op(CG *cg, const char *path, const char *t, int mode) 
                       path, rc_release_fn(t), path, path);
         } else if (mode == 1) {
             emit_line(cg, "%s((void *)o->%s);", rc_share_fn(t), path);
+        } else if (mode == 3) {
+            emit_line(cg, "%s((void *)o->%s);", rc_retain_fn(t), path);
         } else if (strcmp(t, "str") != 0) {
             emit_line(cg, "if (o->%s) cb((void *)o->%s, ctx);", path, path);
         }
@@ -1119,7 +1248,7 @@ static void emit_tritier_type_table(CG *cg) {
 
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
-        if (!sd->is_gc || !struct_has_rc_fields(cg, sd))
+        if (!struct_has_rc_fields(cg, sd))
             continue;
         char *m = mangle_struct(sd->canonical);
         const char *qual = (cg->split_emit_mode == 3) ? "" : "static ";
@@ -1127,7 +1256,9 @@ static void emit_tritier_type_table(CG *cg) {
             StrBuf *prev = cg_use_hdr(cg);
             emit_line(cg, "extern void sl_drop_%s(void *p);", m);
             emit_line(cg, "extern void sl_share_%s(void *p);", m);
-            if (sd->is_cyclic)
+            if (!sd->is_gc)
+                emit_line(cg, "extern void sl_retain_val_%s(void *p);", m);
+            if (sd->is_gc && sd->is_cyclic)
                 emit_line(cg, "extern void sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx);", m);
             cg->out = prev;
             dev_unit_maybe_flush(cg, cg->dev_unit_target);
@@ -1150,7 +1281,18 @@ static void emit_tritier_type_table(CG *cg) {
         }
         cg->indent--;
         emit_line(cg, "}");
-        if (sd->is_cyclic) {
+        if (!sd->is_gc) {
+            emit_line(cg, "%svoid sl_retain_val_%s(void *p) {", qual, m);
+            cg->indent++;
+            emit_line(cg, "%s *o = (%s *)p;", m, m);
+            for (int f = 0; f < sd->nfields; f++) {
+                if (type_has_rc_fields(cg, sd->ftypes[f]))
+                    emit_rc_value_op(cg, sanitize_ident(sd->fields[f]), sd->ftypes[f], 3);
+            }
+            cg->indent--;
+            emit_line(cg, "}");
+        }
+        if (sd->is_gc && sd->is_cyclic) {
             emit_line(cg, "%svoid sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx) {", qual, m);
             cg->indent++;
             emit_line(cg, "%s *o = (%s *)p;", m, m);

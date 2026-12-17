@@ -1014,7 +1014,7 @@ done
 #                        slack covers a reply split across two recvs.
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
-for name in tritier_rc tritier_containers tritier_arena tritier_escape; do
+for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
         echo "FAIL tritier --mem-verify $name"

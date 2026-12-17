@@ -1643,6 +1643,15 @@ void gen_stmt(CG *cg, Stmt *s) {
                               rc_retain_fn(t), sanitize_ident(s->as.let.name));
                 }
             }
+        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                   type_is_rc_value(cg, t)) {
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv) {
+                lv->rc_owned = 4;
+                if (!expr_is_rc_fresh(s->as.let.init)) {
+                    emit_rc_val_op(cg, sanitize_ident(s->as.let.name), t, 3);
+                }
+            }
         }
         break;
     }
@@ -1699,6 +1708,16 @@ void gen_stmt(CG *cg, Stmt *s) {
                                   rc_share_parent_fn(sd->ftypes[fi]), b);
                     emit_line(cg, "  %s((void *)(%s%s%s));", rc_release_fn(sd->ftypes[fi]), b, acc, fn);
                     emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
+                } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                           type_is_rc_value(cg, sd->ftypes[fi])) {
+                    const char *fc = ctype_of(cg, sd->ftypes[fi]);
+                    const char *acc = struct_access(cg, bt);
+                    const char *fn = sanitize_ident(sd->fields[fi]);
+                    emit_line(cg, "{ %s _sl_rcv = %s;", fc, val);
+                    if (!expr_is_rc_fresh(s->as.assign.value))
+                        emit_rc_val_op(cg, "_sl_rcv", sd->ftypes[fi], 3);
+                    emit_rc_val_op(cg, xasprintf("%s%s%s", b, acc, fn), sd->ftypes[fi], 0);
+                    emit_line(cg, "  %s%s%s = _sl_rcv; }", b, acc, fn);
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
@@ -1728,11 +1747,19 @@ void gen_stmt(CG *cg, Stmt *s) {
                 maybe_cast(cg, v->slang, vt,
                            gen_expr(cg, s->as.assign.value));
             cg->expect = se4;
-            if (v->rc_owned) {
+            if (v->rc_owned == 1) {
                 emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
                 if (!expr_is_rc_fresh(s->as.assign.value))
                     emit_line(cg, "  %s((void *)_sl_rcv);", rc_retain_fn(v->slang));
                 emit_line(cg, "  %s((void *)%s);", rc_release_fn(v->slang), sanitize_ident(name));
+                emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
+                break;
+            }
+            if (v->rc_owned == 4) {
+                emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
+                if (!expr_is_rc_fresh(s->as.assign.value))
+                    emit_rc_val_op(cg, "_sl_rcv", v->slang, 3);
+                emit_rc_val_op(cg, sanitize_ident(name), v->slang, 0);
                 emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
                 break;
             }
@@ -2760,6 +2787,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 if (!moved_local && !expr_is_rc_fresh(s->as.ret.value)) {
                     emit_line(cg, "%s((void *)_sl_rv);", rc_retain_fn(cg->cur_ret));
                 }
+            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                       type_is_rc_value(cg, cg->cur_ret)) {
+                if (!expr_is_rc_fresh(s->as.ret.value)) {
+                    emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
+                }
             }
             for (int i = 0; i < cg->open_backedge_brackets; i++)
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
@@ -2933,6 +2965,12 @@ void gen_stmt(CG *cg, Stmt *s) {
                         emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_share_fn(elems[i]), id, i);
                         if (!expr_is_rc_fresh(sc->val))
                             emit_line(cg, "%s((void *)_sl_selv%d_%d);", rc_retain_fn(elems[i]), id, i);
+                    } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                               type_is_rc_value(cg, elems[i])) {
+                        char *sv = xasprintf("_sl_selv%d_%d", id, i);
+                        emit_rc_val_op(cg, sv, elems[i], 1);
+                        if (!expr_is_rc_fresh(sc->val))
+                            emit_rc_val_op(cg, sv, elems[i], 3);
                     }
                 }
                 if (sc->guard) {
@@ -3236,6 +3274,12 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_share_fn(sig->param_slang[i]), id, i);
                 if (!expr_is_rc_fresh(call->as.call.args[i]))
                     emit_line(cg, "%s((void *)_sl_sa%d.a%d);", rc_retain_fn(sig->param_slang[i]), id, i);
+            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                       type_is_rc_value(cg, sig->param_slang[i])) {
+                char *sa = xasprintf("_sl_sa%d.a%d", id, i);
+                emit_rc_val_op(cg, sa, sig->param_slang[i], 1);
+                if (!expr_is_rc_fresh(call->as.call.args[i]))
+                    emit_rc_val_op(cg, sa, sig->param_slang[i], 3);
             }
             ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
                                      sig->param_slang[i]);
@@ -3808,6 +3852,18 @@ static void gen_if_let(CG *cg, Stmt *s) {
     emit_drop_flag(cg, s->as.if_let.name);
     emit_line(cg, "%s %s = _sl_g%d%sv;", ctype_of(cg, inner),
               sanitize_ident(s->as.if_let.name), id, acc);
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        VarSym *ilv = var_find(cg, s->as.if_let.name);
+        if (ilv && type_is_rc_managed(cg, inner)) {
+            ilv->rc_owned = 1;
+            if (!expr_is_rc_fresh(s->as.if_let.expr))
+                emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.if_let.name));
+        } else if (ilv && type_is_rc_value(cg, inner)) {
+            ilv->rc_owned = 4;
+            if (!expr_is_rc_fresh(s->as.if_let.expr))
+                emit_rc_val_op(cg, sanitize_ident(s->as.if_let.name), inner, 3);
+        }
+    }
     gen_stmts(cg, s->as.if_let.then_blk->stmts, s->as.if_let.then_blk->count);
     emit_scope_drops(cg, from);
     var_scope_pop(cg);
@@ -3823,6 +3879,18 @@ static void gen_if_let(CG *cg, Stmt *s) {
             emit_drop_flag(cg, s->as.if_let.err_name);
             emit_line(cg, "%s %s = _sl_g%d%se;", ctype_of(cg, tev),
                       sanitize_ident(s->as.if_let.err_name), id, acc);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+                VarSym *elv = var_find(cg, s->as.if_let.err_name);
+                if (elv && type_is_rc_managed(cg, tev)) {
+                    elv->rc_owned = 1;
+                    if (!expr_is_rc_fresh(s->as.if_let.expr))
+                        emit_line(cg, "%s((void *)%s);", rc_retain_fn(tev), sanitize_ident(s->as.if_let.err_name));
+                } else if (elv && type_is_rc_value(cg, tev)) {
+                    elv->rc_owned = 4;
+                    if (!expr_is_rc_fresh(s->as.if_let.expr))
+                        emit_rc_val_op(cg, sanitize_ident(s->as.if_let.err_name), tev, 3);
+                }
+            }
         }
         gen_stmts(cg, s->as.if_let.else_blk->stmts,
                   s->as.if_let.else_blk->count);
@@ -3917,6 +3985,18 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         emit_drop_flag(cg, s->as.guard_let.name);
         emit_line(cg, "%s %s = _sl_g%d%sv;", ic,
                   sanitize_ident(s->as.guard_let.name), id, acc);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+            VarSym *glv = var_find(cg, s->as.guard_let.name);
+            if (glv && type_is_rc_managed(cg, inner)) {
+                glv->rc_owned = 1;
+                if (!expr_is_rc_fresh(s->as.guard_let.expr))
+                    emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.guard_let.name));
+            } else if (glv && type_is_rc_value(cg, inner)) {
+                glv->rc_owned = 4;
+                if (!expr_is_rc_fresh(s->as.guard_let.expr))
+                    emit_rc_val_op(cg, sanitize_ident(s->as.guard_let.name), inner, 3);
+            }
+        }
         gen_stmts_impl(cg, stmts + i + 1, count - i - 1, is_fn_epilogue);
         emit_scope_drops(cg, from);
         cg->vars.count = from;
