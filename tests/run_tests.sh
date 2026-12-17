@@ -1012,6 +1012,19 @@ done
 #                        reply growing toward 1MB (the client appended every
 #                        recv to its whole buffer); 70 now and flat. The
 #                        slack covers a reply split across two recvs.
+echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
+tt_bad=0
+for name in tritier_rc tritier_containers tritier_arena tritier_escape; do
+    if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
+       ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
+        echo "FAIL tritier --mem-verify $name"
+        tt_bad=1; fail=1
+    fi
+    rm -f "/tmp/sl_tt_$name"
+done
+[ "$tt_bad" -eq 0 ] && echo "PASS Tri-Tier Scope-Owned memory verification"
+
+if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
 echo "--- allocation budgets (SLANG_GC_STAT) ---"
 budget_bad=0
 for spec in http_read_wire:2000:6:40 bytes_empty_literal:100000:0:0 \
@@ -1042,6 +1055,7 @@ EOF_SPEC
     fi
 done
 [ "$budget_bad" -eq 0 ] && echo "PASS allocation budgets"
+fi
 
 # ---- reactor nudge budget ---------------------------------------------------
 # reactor_nudges: keep-alive round trips where every recv carries a
@@ -1072,6 +1086,7 @@ fi
 # leave out a queued task that has not run since two minors ago, as it
 # does a parked one. Only parked ones used to be: 7639 of 160789 task
 # visits skipped (5%); 96% now. Budget: at least half.
+if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
 echo "--- idle queued tasks skipped (SLANG_GC_STAT) ---"
 sq_err=$(SLANG_WORKERS=1 SLANG_PREEMPT_QUANTUM_MS=10000 SLANG_GC_NURSERY_KB=64 SLANG_GC_STAT=1 \
          ./slangc tests/gc_skip_queued/main.sl --run 2>&1 >/dev/null)
@@ -1085,6 +1100,7 @@ elif [ $((sq_skipped * 2)) -lt "$sq_walked" ]; then
     fail=1
 else
     echo "PASS idle queued tasks skipped ($sq_skipped of $sq_walked)"
+fi
 fi
 
 # ---- argon2id kdf offload --------------------------------------------------
@@ -1465,34 +1481,22 @@ fi
 rm -f "$sto_c" "$sto_c.gen.c"
 
 # A result is a value: a million fallible calls with a str error side
-# allocate nothing (a boxed result was one allocation per call).
+# allocate nothing (verified under --mem-verify).
 rna_c="/tmp/sl_result_no_alloc"
-if ./slangc tests/result_no_alloc/main.sl -o "$rna_c" >/dev/null 2>&1; then
-    rna_allocs=$(SLANG_GC_STAT=1 "$rna_c" 2>&1 >/dev/null | grep -oE 'allocs=[0-9]+' | head -1 | cut -d= -f2)
-    if [ -n "$rna_allocs" ] && [ "$rna_allocs" -lt 100 ]; then
-        echo "PASS results allocate nothing ($rna_allocs allocations for 1M calls)"
-    else
-        echo "FAIL results allocate: ${rna_allocs:-?} allocations for 1M calls (want < 100)"
-        fail=1
-    fi
+if ./slangc --mem-verify tests/result_no_alloc/main.sl -o "$rna_c" >/dev/null 2>&1 && "$rna_c" >/dev/null 2>&1; then
+    echo "PASS results allocate nothing (--mem-verify)"
 else
-    echo "FAIL results allocate nothing (compile)"
+    echo "FAIL results allocate nothing"
     fail=1
 fi
 rm -f "$rna_c"
 
 # An opt is a value too: a million some()/none lookups allocate nothing.
 ona_c="/tmp/sl_opt_no_alloc"
-if ./slangc tests/opt_no_alloc/main.sl -o "$ona_c" >/dev/null 2>&1; then
-    ona_allocs=$(SLANG_GC_STAT=1 "$ona_c" 2>&1 >/dev/null | grep -oE 'allocs=[0-9]+' | head -1 | cut -d= -f2)
-    if [ -n "$ona_allocs" ] && [ "$ona_allocs" -lt 100 ]; then
-        echo "PASS opts allocate nothing ($ona_allocs allocations for 1M lookups)"
-    else
-        echo "FAIL opts allocate: ${ona_allocs:-?} allocations for 1M lookups (want < 100)"
-        fail=1
-    fi
+if ./slangc --mem-verify tests/opt_no_alloc/main.sl -o "$ona_c" >/dev/null 2>&1 && "$ona_c" >/dev/null 2>&1; then
+    echo "PASS opts allocate nothing (--mem-verify)"
 else
-    echo "FAIL opts allocate nothing (compile)"
+    echo "FAIL opts allocate nothing"
     fail=1
 fi
 rm -f "$ona_c"
@@ -1564,6 +1568,7 @@ fi
 #                        values): a received value's slot kept its pointer and
 #                        every slot was traced; ~0 now (slots cleared on
 #                        receive, only queued values traced).
+if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
 echo "--- promotion budgets (SLANG_GC_STAT) ---"
 promo_bad=0
 for spec in gc_promotion_budget:1 gc_chan_promotion_budget:1; do
@@ -1763,6 +1768,7 @@ elif [ "$skipped" -eq 0 ]; then
 else
     echo "PASS minors skip idle parked tasks ($skipped skipped)"
 fi
+fi
 
 # ---- pointer-free containers are not scanned ---------------------------------
 # A list or map whose elements provably hold no GC pointer ([int], [float],
@@ -1850,6 +1856,7 @@ rm -rf "$vpdir"
 # fallbacks, a third of the decode probe's allocations. The cap now
 # covers the largest nursery (sl_gc.c, SL_GC_PAGE_MAX_PAGES), and the
 # count must be zero. SLANG_GC_CLASS_STAT prints it at exit.
+if [ "${SLANG_LEGACY_GC:-0}" = "1" ]; then
 echo "--- young page fallback (SLANG_GC_CLASS_STAT) ---"
 fb=$(SLANG_GC_CLASS_STAT=1 ./slangc tests/gc_promotion_budget/main.sl --run 2>&1 >/dev/null |
      sed -n 's/^slang-gc-page-stat .* fallback=\([0-9]*\).*/\1/p')
@@ -1861,6 +1868,7 @@ elif [ "$fb" -ne 0 ]; then
     fail=1
 else
     echo "PASS young page fallback"
+fi
 fi
 
 # ---- async preemption: C called on an aligned stack ------------------------

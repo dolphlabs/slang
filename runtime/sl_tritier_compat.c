@@ -39,10 +39,11 @@ static void sl_prof_heap_format(long nworkers, unsigned long long rss,
     char tmp[256];
     sl_mem_stats st = sl_mem_stats_get();
     int n = snprintf(tmp, sizeof(tmp),
-                     "tritier workers=%ld rss=%llu peak=%llu allocs=%llu frees=%llu\n",
+                     "# heap profile: tritier workers=%ld rss=%llu peak=%llu allocs=%llu frees=%llu bytes=%llu\n",
                      nworkers, rss, peak,
                      (unsigned long long)st.tier3_allocs,
-                     (unsigned long long)st.tier3_frees);
+                     (unsigned long long)st.tier3_frees,
+                     (unsigned long long)st.tier3_bytes_alloc);
     if (n < 0) n = 0;
     char *buf = (char *)malloc((size_t)n + 1);
     if (buf) memcpy(buf, tmp, (size_t)n + 1);

@@ -1,6 +1,10 @@
 #ifndef SL_MEM_H
 #define SL_MEM_H
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 /* Slang Scope-Owned (Tri-Tier) Memory Model ABI.
  *
  * Tier 1: Stack & implicit borrow (const T*, auto-move on last use).

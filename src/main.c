@@ -37,7 +37,7 @@
 #include <unistd.h>
 
 #ifndef SLANG_VERSION
-#define SLANG_VERSION "0.3.3"
+#define SLANG_VERSION "0.4.0"
 #endif
 
 int cmd_doc(int argc, char **argv); /* doc.c */

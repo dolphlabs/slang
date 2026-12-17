@@ -62,6 +62,9 @@ int codegen_get_mem_verify(void) {
 }
 
 void emit_prelude(CG *cg) {
+    emit_line(cg, "#ifndef _GNU_SOURCE");
+    emit_line(cg, "#define _GNU_SOURCE");
+    emit_line(cg, "#endif");
     emit_line(cg, "#define SL_MEM_TRITIER 1");
     emit_line(cg, "#define SL_ORC_ENABLED 1");
     if (g_mem_verify)
