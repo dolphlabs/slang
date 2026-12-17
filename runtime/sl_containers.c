@@ -1218,16 +1218,16 @@ SL_API void sl_arr_reserve(sl_arr *a, long long need) {
 #endif
 }
 
-SL_API void *sl_arr_get(sl_arr *a, long long i, size_t esz, const char *at) {
-    if (esz != a->esz)
+SL_API_INLINE void *sl_arr_get(sl_arr *a, long long i, size_t esz, const char *at) {
+    if (__builtin_expect(esz != a->esz, 0))
         sl_rt_error("internal: element size mismatch", (long long)esz,
                     (long long)a->esz);
-    if (i < 0 || i >= a->len)
+    if (__builtin_expect(i < 0 || i >= a->len, 0))
         sl_rt_error_at("list index out of bounds", i, a->len, at);
     return a->data + (size_t)i * esz;
 }
 
-SL_API void *sl_arr_at(sl_arr *a, long long i, size_t esz) {
+SL_API_INLINE void *sl_arr_at(sl_arr *a, long long i, size_t esz) {
     return a->data + (size_t)i * esz;
 }
 

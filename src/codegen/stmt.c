@@ -2165,7 +2165,7 @@ void gen_stmt(CG *cg, Stmt *s) {
          * task variable are plain declarations before the loop.
          * has_bp tracks the hoisted bracket for break/continue/return
          * unwinding exactly like the per-iteration one did. */
-        int leaf = !scalar && body_leaf;
+        int leaf = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 0 : (!scalar && body_leaf);
         int bid = 0, le_eid = 0;
         if (leaf) {
             le_eid = cg->tmp_id++;
@@ -2288,7 +2288,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         cg->leaf_range_var = NULL;
         /* The bounds run once, before the loop: only the body counts. */
         int quiet = body_leaf && !cg->leaf_allocs;
-        int leaf = !scalar && body_leaf;
+        int leaf = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 0 : (!scalar && body_leaf);
         int eid = 0, bid = 0, le_eid = 0;
         if (scalar) {
             eid = cg->tmp_id++;
