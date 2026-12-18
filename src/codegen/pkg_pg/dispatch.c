@@ -127,7 +127,9 @@ static void emit_cell(CG *cg, PgCellInst *it) {
     emit_line(cg, "sl_jparser p = { cell->data, cell->len, 0, 0, NULL };");
     emit_line(cg, "if (%s(&p, out) && sl_jd_end(&p)) return true;", json_fast_dec_fn(cg, t));
     emit_line(cg, "sl_json_val *v = sl_json_parse(cell->data, cell->len, err);");
-    emit_line(cg, "return v && %s(v, out, err);", json_dec_fn(cg, t, 0));
+    emit_line(cg, "bool ok = v && %s(v, out, err);", json_dec_fn(cg, t, 0));
+    emit_line(cg, "sl_json_tree_free(v);");
+    emit_line(cg, "return ok;");
     cg->indent--; emit_line(cg, "}");
     if (is_opt(t)) {
         const char *inner = opt_inner(t);
@@ -170,7 +172,9 @@ static void emit_cell(CG *cg, PgCellInst *it) {
         }
         emit_line(cg, "sl_json_val scratch = {0}; sl_json_val *value = sl_pgr_value(cell, &scratch, err);");
         emit_line(cg, "if (!value) return false;");
-        emit_line(cg, "return %s(value, out, err);", json_dec_fn(cg, t, 0));
+        emit_line(cg, "bool ok = %s(value, out, err);", json_dec_fn(cg, t, 0));
+        emit_line(cg, "sl_pgr_value_done(value, &scratch);");
+        emit_line(cg, "return ok;");
     }
     cg->indent--; emit_guardable_close(cg);
 }
@@ -236,8 +240,7 @@ static void emit_rows(CG *cg, PgRowsInst *it) {
             cg->indent--; emit_line(cg, "}");
         }
         if (sd->is_gc) {
-            const char *strace = struct_has_gc_fields(cg, sd) ? xasprintf("sl_gc_trace_%s", sname) : "NULL";
-            emit_line(cg, "%s *value = (%s *)sl_gc_alloc(sizeof(%s), %s); *value = fields;", sname, sname, sname, strace);
+            emit_line(cg, "%s *value = %s; *value = fields;", sname, gc_struct_alloc_expr(cg, sd));
         } else emit_line(cg, "%s value = fields;", sname);
     } else {
         char *k, *v;

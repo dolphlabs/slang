@@ -165,6 +165,11 @@ SL_API void *sl_gc_alloc_owned(size_t n, const void *owner) {
     return sl_rc_alloc(n, 0, 0);
 }
 
+/* Every caller grows a buffer it alone holds until it hands the result over
+ * (the json and inspect string builders, the json string parser), so the
+ * old block is freed here. Left for a collector that no longer exists, each
+ * growth leaked the block it outgrew: json.encode of a 200-field struct
+ * lost about 2 KB a call, inspect() about 8 KB. */
 SL_API void *sl_gc_realloc(void *old, size_t newn) {
     if (!old) return sl_rc_alloc(newn, 0, 0);
     sl_rc_prefix *pre = sl_prefix_of(old);
@@ -172,6 +177,7 @@ SL_API void *sl_gc_realloc(void *old, size_t newn) {
     void *nw = sl_rc_alloc(newn, pre->hdr.type_id, pre->hdr.flags);
     size_t copy = old_payload < newn ? old_payload : newn;
     if (copy > 0) memcpy(nw, old, copy);
+    sl_rc_free_block(old);
     return nw;
 }
 

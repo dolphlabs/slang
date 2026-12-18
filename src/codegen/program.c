@@ -1100,11 +1100,23 @@ int type_is_rc_value(CG *cg, const char *t) {
         result_te(t, &tv, &te);
         return type_has_rc_fields(cg, tv) || type_has_rc_fields(cg, te);
     }
+    /* A tagged enum is a tag and a union of payloads, held by value: an
+       RC value when a payload holds a reference. Left out, an enum local,
+       list element or return never took or dropped its payload's
+       references (tests/tagged_enums leaked 2000 blocks). */
+    if (is_tagged_enum(cg, t))
+        return type_has_rc_fields(cg, t);
     return 0;
 }
 
 void emit_rc_val_op(CG *cg, const char *expr, const char *t, int mode) {
     if (!t || !t[0]) return;
+    if (is_tagged_enum(cg, t)) {
+        char *op = rc_val_op_str(cg, expr, t, mode);
+        if (op[0])
+            emit_line(cg, "%s", op);
+        return;
+    }
     if (type_is_rc_managed(cg, t)) {
         if (mode == 0)
             emit_line(cg, "%s((void *)(%s));", rc_release_fn(t), expr);
@@ -1225,6 +1237,34 @@ char *rc_val_op_str(CG *cg, const char *expr, const char *t, int mode) {
             char *se = rc_val_op_str(cg, xasprintf("(%s).e", expr), te, mode);
             return xasprintf("if (!(%s).ok) { %s} ", expr, se);
         }
+    }
+    if (is_tagged_enum(cg, t)) {
+        EnumDef *ed = enum_find_canon(cg, t);
+        if (!ed)
+            return xstrdup("");
+        StrBuf sb;
+        sb_init(&sb);
+        sb_append(&sb, "");
+        int any_case = 0;
+        for (int v = 0; v < ed->nvariants; v++) {
+            StrBuf ops;
+            sb_init(&ops);
+            sb_append(&ops, "");
+            for (int f = 0; f < ed->v_ntypes[v]; f++)
+                sb_append(&ops, rc_val_op_str(
+                                    cg, xasprintf("(%s).u.v%d._%d", expr, v, f),
+                                    ed->v_types[v][f], mode));
+            if (!ops.data[0])
+                continue;
+            if (!any_case)
+                sb_append(&sb, xasprintf("switch ((%s).tag) { ", expr));
+            any_case = 1;
+            sb_append(&sb, xasprintf("case %d: { %sbreak; } ",
+                                     (int)ed->values[v], ops.data));
+        }
+        if (any_case)
+            sb_append(&sb, "default: break; } ");
+        return sb.data;
     }
     return xstrdup("");
 }
