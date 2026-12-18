@@ -98,6 +98,10 @@ exit. This outranks everything below: on a server, every request leaks.
   - Not codegen leaks, left as they are: a panicking task's locals (no
     unwinding: `joined_spawn_protect`, `spawn_join_local`), and values
     held by top-level globals at exit, which `--mem-verify` counts.
+  - [x] `--mem-verify` builds wait up to 2 s at the end of main for
+        spawned tasks to finish (`sl_rt_verify_wait`), so the count no
+        longer depends on scheduling; still-running tasks are reported
+        BUSY, not judged.
   - [x] Every test under `--mem-verify`: `tests/leaks.sh`, CI job
         `leaks (linux-x86_64)`. A leak fails unless the test is on
         `tests/leaks_allow.txt` with its reason; a listed test that comes
@@ -144,12 +148,17 @@ luck.
         (linux-x86_64)` runs it 20 times each.
   - [ ] Run it in `--dev` builds too (needs the split build to accept
         `--asan`).
-  - [ ] ThreadSanitizer leg: not yet. `--race` reports the RC allocator's
-        per-worker cache (tasks on one worker look like concurrent fibers
-        to TSan), a handful in the scheduler and reactor
-        (`sl_runq_ready_to`, `sl_reactor_start`, `sl_net_tls_accept`,
-        `sl_rt_fail`) to review, and `stack_grow_hoisted` hangs under it.
-        Depends on item 7.
+  - [x] ThreadSanitizer leg: `tests/race.sh`, CI job `race (linux-x86_64)`.
+        Race builds skip the allocator's thread cache (`SL_RC_NO_TCACHE`)
+        and its per-thread internals are not instrumented (`SL_NO_TSAN`):
+        TSan models each task as a fiber, so per-worker state looked shared.
+        Fixed on the way: the netpoll hooks are atomics (set after the
+        workers start); the panic path's lazily set statics. Suppressed,
+        with reasons, in `tests/tsan.supp`: a task reading its worker's
+        thread-locals (the same fiber artifact), and two reactor/run-queue
+        reports still to review (`sl_reactor_wait_epoch`,
+        `sl_runq_ready_to`). `stack_grow_hoisted` still hangs under TSan
+        and is left out.
   - [x] **Done check:** with the three RC-value share barriers removed,
         `tests/sanitize.sh` reports a heap-use-after-free in
         `rc_value_share` (run 4 of 20), and the plain build fails 8/20.
