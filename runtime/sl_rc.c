@@ -309,6 +309,158 @@ SL_API void sl_mem_stats_reset(void) {
     memset(&sl_rc_stats, 0, sizeof(sl_rc_stats));
 }
 
+/* SLANG_MEM_TRACE=1 (a --mem-verify build): keep every live block, with
+ * its allocation backtrace, so a failed check lists what is left and where
+ * it was made. Counts alone said 830 blocks leaked in tests/redis and
+ * nothing about which. Off unless asked for: one locked table update per
+ * alloc and free. */
+#ifdef SL_MEM_VERIFY
+#if defined(__APPLE__) || defined(__GLIBC__)
+#include <execinfo.h>
+#define SL_TRACE_HAVE_BT 1
+#endif
+#define SL_TRACE_DEPTH 12
+#define SL_TRACE_TOMB ((void *)1)
+typedef struct {
+    void *p;
+    uint32_t size;
+    uint16_t tid;
+    uint16_t depth;
+    void *bt[SL_TRACE_DEPTH];
+} sl_trace_ent;
+static sl_trace_ent *sl_trace_tab;
+static size_t sl_trace_cap, sl_trace_used;
+static atomic_flag sl_trace_lock = ATOMIC_FLAG_INIT;
+static _Atomic int sl_trace_state; /* 0 unknown, 1 off, 2 on */
+
+static int sl_trace_enabled(void) {
+    int st = atomic_load_explicit(&sl_trace_state, memory_order_acquire);
+    if (st == 0) {
+        const char *e = getenv("SLANG_MEM_TRACE");
+        st = (e && e[0] && strcmp(e, "0")) ? 2 : 1;
+        atomic_store_explicit(&sl_trace_state, st, memory_order_release);
+    }
+    return st == 2;
+}
+
+static size_t sl_trace_slot(void *p, size_t cap) {
+    uintptr_t h = (uintptr_t)p >> 4;
+    h ^= h >> 17;
+    h *= 0x9E3779B97F4A7C15ull;
+    return (size_t)(h & (cap - 1));
+}
+
+/* Called with sl_trace_lock held. */
+static void sl_trace_grow(void) {
+    size_t ncap = sl_trace_cap ? sl_trace_cap * 2 : 4096;
+    sl_trace_ent *nt = (sl_trace_ent *)calloc(ncap, sizeof(sl_trace_ent));
+    if (!nt) {
+        fputs("slang-mem-trace: out of memory, tracing stops\n", stderr);
+        atomic_store_explicit(&sl_trace_state, 1, memory_order_release);
+        return;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < sl_trace_cap; i++) {
+        sl_trace_ent *e = &sl_trace_tab[i];
+        if (!e->p || e->p == SL_TRACE_TOMB)
+            continue;
+        size_t j = sl_trace_slot(e->p, ncap);
+        while (nt[j].p)
+            j = (j + 1) & (ncap - 1);
+        nt[j] = *e;
+        used++;
+    }
+    free(sl_trace_tab);
+    sl_trace_tab = nt;
+    sl_trace_cap = ncap;
+    sl_trace_used = used;
+}
+
+static void sl_trace_alloc(void *p, size_t size, uint16_t tid) {
+    if (!sl_trace_enabled())
+        return;
+    sl_trace_ent ent;
+    memset(&ent, 0, sizeof ent);
+    ent.p = p;
+    ent.size = (uint32_t)size;
+    ent.tid = tid;
+    SL_RC_PREEMPT_DISABLE();
+#ifdef SL_TRACE_HAVE_BT
+    ent.depth = (uint16_t)backtrace(ent.bt, SL_TRACE_DEPTH);
+#endif
+    while (atomic_flag_test_and_set_explicit(&sl_trace_lock, memory_order_acquire))
+        ;
+    if ((sl_trace_used + 1) * 2 > sl_trace_cap)
+        sl_trace_grow();
+    if (sl_trace_tab && sl_trace_enabled()) {
+        size_t j = sl_trace_slot(p, sl_trace_cap);
+        while (sl_trace_tab[j].p && sl_trace_tab[j].p != SL_TRACE_TOMB)
+            j = (j + 1) & (sl_trace_cap - 1);
+        if (!sl_trace_tab[j].p)
+            sl_trace_used++;
+        sl_trace_tab[j] = ent;
+    }
+    atomic_flag_clear_explicit(&sl_trace_lock, memory_order_release);
+    SL_RC_PREEMPT_ENABLE();
+}
+
+static void sl_trace_free(void *p) {
+    if (!sl_trace_enabled())
+        return;
+    SL_RC_PREEMPT_DISABLE();
+    while (atomic_flag_test_and_set_explicit(&sl_trace_lock, memory_order_acquire))
+        ;
+    if (sl_trace_tab) {
+        size_t j = sl_trace_slot(p, sl_trace_cap);
+        while (sl_trace_tab[j].p) {
+            if (sl_trace_tab[j].p == p) {
+                sl_trace_tab[j].p = SL_TRACE_TOMB;
+                break;
+            }
+            j = (j + 1) & (sl_trace_cap - 1);
+        }
+    }
+    atomic_flag_clear_explicit(&sl_trace_lock, memory_order_release);
+    SL_RC_PREEMPT_ENABLE();
+}
+
+/* The blocks still live, at most SLANG_MEM_TRACE_MAX (default 40) of
+ * them: type, size, count and flags, the first bytes as text, and the
+ * allocation backtrace. */
+static void sl_trace_report(void) {
+    if (!sl_trace_enabled() || !sl_trace_tab)
+        return;
+    const char *me = getenv("SLANG_MEM_TRACE_MAX");
+    long max = me ? atol(me) : 40;
+    long shown = 0;
+    for (size_t i = 0; i < sl_trace_cap && shown < max; i++) {
+        sl_trace_ent *e = &sl_trace_tab[i];
+        if (!e->p || e->p == SL_TRACE_TOMB)
+            continue;
+        const sl_hdr *h = ((const sl_hdr *)e->p) - 1;
+        const char *tn = (e->tid < sl_rc_type_count && sl_rc_type_table[e->tid].name)
+                             ? sl_rc_type_table[e->tid].name : "?";
+        char text[49];
+        size_t n = 0;
+        const unsigned char *b = (const unsigned char *)e->p;
+        for (; n < 48 && n < e->size; n++)
+            text[n] = (b[n] >= 32 && b[n] < 127) ? (char)b[n] : '.';
+        text[n] = 0;
+        fprintf(stderr, "slang-mem-trace: live %p type=%s(%u) size=%u rc=%u flags=0x%x \"%s\"\n",
+                e->p, tn, (unsigned)e->tid, (unsigned)e->size, (unsigned)h->rc,
+                (unsigned)h->flags, text);
+#ifdef SL_TRACE_HAVE_BT
+        backtrace_symbols_fd(e->bt, e->depth, 2);
+#endif
+        shown++;
+    }
+}
+#else
+#define sl_trace_alloc(p, size, tid) ((void)0)
+#define sl_trace_free(p) ((void)0)
+#define sl_trace_report() ((void)0)
+#endif
+
 SL_API int sl_mem_verify_check(void) {
     sl_mem_stats s = sl_mem_stats_get();
     if (s.tier3_allocs != s.tier3_frees) {
@@ -318,6 +470,7 @@ SL_API int sl_mem_verify_check(void) {
                 (unsigned long long)s.tier3_allocs,
                 (unsigned long long)s.tier3_frees,
                 (unsigned long long)(s.tier3_bytes_alloc - s.tier3_bytes_freed));
+        sl_trace_report();
         return 1;
     }
     return 0;
@@ -371,6 +524,7 @@ SL_NO_TSAN SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t typ
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.tier3_allocs, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_alloc, alloc_sz, __ATOMIC_RELAXED);
+    sl_trace_alloc(payload, payload_size, type_id);
 #endif
     return payload;
 }
@@ -390,6 +544,7 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.tier3_frees, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_freed, alloc_sz, __ATOMIC_RELAXED);
+    sl_trace_free(p);
 #endif
     int cls = sl_rc_size_class(alloc_sz);
     SL_RC_PREEMPT_DISABLE();
@@ -410,11 +565,15 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
 /* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
 #ifdef SL_ORC_ENABLED
 SL_API void sl_orc_register_root(void *p);
+SL_API void sl_orc_forget_root(void *p);
 static inline void sl_orc_possible_root(void *p) {
     sl_orc_register_root(p);
 }
 #else
 static inline void sl_orc_possible_root(void *p) {
+    (void)p;
+}
+static inline void sl_orc_forget_root(void *p) {
     (void)p;
 }
 #endif
@@ -525,6 +684,12 @@ SL_API void sl_mark_shared_deep(void *p) {
     sl_hdr *h = sl_hdr_of(p);
     if (h->flags & (SL_HDR_SHARED | SL_HDR_ARENA))
         return;
+    /* A shared object is never in a root buffer: trial deletion over it
+       would race the other tasks' atomic counts, and a buffer holds only
+       what its own task alone touches. This task owns p until it is
+       shared, so p can only be in this task's buffer. */
+    if (h->flags & SL_HDR_IN_ROOTS)
+        sl_orc_forget_root(p);
     h->flags |= SL_HDR_SHARED;
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.share_promotions, 1, __ATOMIC_RELAXED);

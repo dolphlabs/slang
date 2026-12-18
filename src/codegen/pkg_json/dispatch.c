@@ -1235,9 +1235,17 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
     long long hint = json_enc_hint(cg, at);
     char *pre = hint > 64 ? xasprintf("sl_json_sb_reserve(&_sl_jsb, %lld); ", hint)
                            : xstrdup("");
+    /* A temporary (json.encode(T { .. })) is bound once and released
+       after encoding: json.encode only reads it. */
+    char *bind = xstrdup("");
+    char *rel = rc_tmp_release(cg, e->as.call.args[0], at, "_sl_jea");
+    if (rel[0]) {
+        bind = xasprintf("%s _sl_jea = %s; ", ctype_of(cg, at), argexpr);
+        arg = json_enc_arg(at, "_sl_jea");
+    }
     char *inner = xasprintf(
-        "({ sl_json_sb _sl_jsb; sl_json_sb_init(&_sl_jsb); %s%s(%s, "
-        "&_sl_jsb); (const char *)(_sl_jsb.data ? _sl_jsb.data : \"\"); })",
-        pre, encfn, arg);
+        "({ %ssl_json_sb _sl_jsb; sl_json_sb_init(&_sl_jsb); %s%s(%s, "
+        "&_sl_jsb); %s(const char *)(_sl_jsb.data ? _sl_jsb.data : \"\"); })",
+        bind, pre, encfn, arg, rel);
     return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
 }

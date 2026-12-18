@@ -191,6 +191,21 @@ typedef struct sl_safepoint {
 
 typedef struct sl_gc_obj sl_gc_obj;
 
+/* A cycle collector root buffer (sl_orc.c). Each task has its own, and so
+ * does each thread for what it releases outside any task. A non-shared
+ * object is only ever touched by the task that owns it, so only that task
+ * may run trial deletion over it. The buffers were per thread once: a
+ * task that moved left its roots behind, and the worker it left ran a
+ * collection over them -- lowering counts in objects the task was still
+ * using on another worker (ThreadSanitizer, httpc_reverse_proxy). */
+typedef struct sl_orc_state {
+    void **roots;
+    size_t len;
+    size_t cap;
+    size_t threshold;
+} sl_orc_state;
+#define SL_ORC_STATE_DEFINED 1
+
 /* Tier 11 first slice: the struct that will eventually be a real
  * scheduled task (src/codegen/runtime_sched.c has the rest of that
  * machinery -- context switch, growable stack, grow-and-relocate).
@@ -402,6 +417,7 @@ typedef struct sl_task {
     const void *asan_nat_bottom;  /* that worker's native stack, as ASan */
     size_t asan_nat_size;         /* reported it when t was switched in */
 #endif
+    sl_orc_state orc;             /* this task's cycle roots (sl_orc.c) */
 } sl_task;
 
 /* A protected call's way back (sl_protect_run). `regs` is what
@@ -976,9 +992,18 @@ static void sl_rt_tls_set_native_fiber(void *p) {
 #define SL_RT_TLS_NATIVE_FIBER() sl_rt_tls_read_native_fiber()
 #define SL_TSAN_ACQUIRE(t) __tsan_acquire((t))
 #define SL_TSAN_RELEASE(t) __tsan_release((t))
+/* Into a task with sync, out of it without. TSan reports each fiber as a
+ * thread of its own, so with no_sync both ways the worker's own writes --
+ * its thread-locals' initialisation, its slot index -- looked unordered
+ * with the task that reads them on the same OS thread (the runnext read
+ * in sl_runq_ready_to, tests/mutex under SLANG_RACE=1 on CI). A sync
+ * switch orders what the worker did before the switch ahead of the task,
+ * which it is. Nothing flows back out of a task into its worker, so two
+ * tasks that happen to run in turn on one worker still get no ordering
+ * between them from the switch and their races are still seen. */
 #define SL_TSAN_SWITCH_TO_TASK(t) do { \
     sl_rt_tls_set_native_fiber(__tsan_get_current_fiber()); \
-    __tsan_switch_to_fiber((t)->tsan_fiber, __tsan_switch_to_fiber_no_sync); \
+    __tsan_switch_to_fiber((t)->tsan_fiber, 0); \
     __tsan_acquire((t)); \
 } while (0)
 #define SL_TSAN_SWITCH_TO_NATIVE(t) do { \

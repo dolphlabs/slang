@@ -743,8 +743,33 @@ static void sl_task_yield_now(void) {
 /* The --mem-verify check at the end of main. Spawned tasks still running
  * (sl_rt_verify_wait gave them time) hold what they use, so the count
  * cannot be judged: reported as BUSY, not failed. */
+static unsigned long long sl_rt_verify_live(void) {
+    sl_mem_stats s = sl_mem_stats_get();
+    return (unsigned long long)(s.tier3_allocs - s.tier3_frees);
+}
+
 SL_API int sl_rt_mem_verify_exit(void) {
     long long running = atomic_load(&sl_rt_active_spawns);
+    /* Dead blocks can wait in an ORC root buffer, which is per task:
+       main's is collected here, and a spawned task collects its own as
+       it finishes (sl_orc_task_done). A task that panicked is collected
+       by its worker after it switches out, which may not have happened
+       yet, so wait -- at most 200 ms -- for the count to stop moving. */
+    sl_orc_collect();
+    if (running == 0 && sl_rt_verify_live() != 0) {
+        unsigned long long prev = sl_rt_verify_live();
+        int stable = 0;
+        for (int i = 0; i < 100 && stable < 3 && prev != 0; i++) {
+            struct timespec ts = {0, 2000000};
+            sl_rt_preempt_disable();
+            nanosleep(&ts, NULL);
+            sl_rt_preempt_enable();
+            sl_orc_collect();
+            unsigned long long cur = sl_rt_verify_live();
+            stable = cur == prev ? stable + 1 : 0;
+            prev = cur;
+        }
+    }
     sl_mem_stats s = sl_mem_stats_get();
     if (running > 0 && s.tier3_allocs != s.tier3_frees) {
         fprintf(stderr,
@@ -829,6 +854,9 @@ static void sl_worker_after_switch(sl_task *t) {
         return;
     }
     sl_gc_flush_task(t);
+    /* Finished: its cycle roots go with it (current task still t, so
+       this is t's buffer; already empty unless t panicked). */
+    sl_orc_task_done();
     SL_RT_TLS_SET_CUR(&sl_rt_task_storage); /* MUST happen before
         the release below, not after -- same reasoning as the parked
         case above. */

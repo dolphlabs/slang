@@ -2,49 +2,12 @@
 # tests/leaks.sh fails on a leak in any test not listed here, and reports
 # a listed test that has come back clean so it can be removed. Spawned
 # tasks get 2 s to finish first; one still running is BUSY, not a leak.
-# Each entry below was checked with --asan --mem-verify and LeakSanitizer
-# on Linux (2026-12-18). Format: name <spaces> reason
+# To see what is left and where it was allocated, run the test's
+# --mem-verify build with SLANG_MEM_TRACE=1. Format: name <spaces> reason
 #
 # A panic does not unwind: the panicking task's locals are never dropped.
 assert_panic             panics on purpose
 flags                    panics on purpose (inline-joined tasks)
 spawn_join_local         panics on purpose
 joined_spawn_protect     panics on purpose
-#
-# Known gaps (mem-roadmap.md, Phase 0).
-escape_roots             gc T boxes are not reference counted
-gc_nested_literal        gc T boxes are not reference counted
-defer_gc_remediation     a local borrowed by a defer is not dropped
-#
-# Leaks with a known allocation site, not yet fixed (1-5 blocks each).
-http_date                leak: strings_join_bytes via builder finish (http.write_static)
-http_write_arena         leak: strings.bytes_zero in http.serialize_sized
-httpc_connect_deadline   leak: net error result from dial on a deadline
-link                     leak: 1 block from link.run
-tls_hardening            leak: net.tls_ctx_use_cert_pem
-pg_rows_as               leak: 1 block from pg bytes cells; 180 more reachable at exit
-json_int_exact           leak: 1 block in main, not yet traced
-pkg_native_resolution    leak: 1 block in main, not yet traced
-#
-# Live RC blocks LeakSanitizer does not report (it scans the main task's
-# stack, so a dead slot still pointing at a block counts as a reference):
-# not shown to be leaks or to be held. To investigate one by one.
-redis                    unexplained: ~830 blocks live at exit
-value_opts               unexplained: 40 blocks live at exit
-httpc_proxy              unexplained: 3 blocks live at exit
-httpc_h2                 unexplained: 4 blocks live at exit
-redis_read_budget        unexplained: a few blocks live at exit (varies)
-spawn_isolation          unexplained: 2 blocks live at exit
-#
-# TLS tests: LeakSanitizer reports the contexts these tests make and never
-# free (test code); the 1-8 live RC blocks are not yet traced.
-http2_unified_tls        unexplained: a few RC blocks (test leaks its SSL_CTX)
-httpc_reverse_proxy      unexplained: a few RC blocks (test leaks its SSL_CTX)
-link_tls                 unexplained: a few RC blocks (test leaks its SSL_CTX)
-net_dns_dial             unexplained: a few RC blocks (test leaks its SSL_CTX)
-tls                      unexplained: a few RC blocks (test leaks its SSL_CTX)
-x509_peer                unexplained: 1 RC block (test leaks its SSL_CTX)
-#
-# Intermittent on CI (seen once, before the 2 s task wait was added);
-# remove if it stays clean.
-json_deep_nesting        intermittent on CI
+spawn_isolation          panics on purpose (the task's chan argument)

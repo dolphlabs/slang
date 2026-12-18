@@ -1,18 +1,10 @@
-# ThreadSanitizer suppressions for tests/race.sh. Each entry is a report
-# that has been looked at but not yet resolved; mem-roadmap.md item 1
-# tracks them. Do not add an entry without a reason.
+# ThreadSanitizer suppressions for tests/race.sh. Each entry must be a
+# report that has been looked at and shown not to be a race, with the
+# reason written above it. Do not add an entry without one.
 #
-# A task reading its worker's thread-local state (written by the worker
-# thread itself before the switch). TSan models each task as a fiber
-# switched in without synchronisation, so the thread and the task look like
-# two threads. Same artifact as the allocator's thread cache (sl_rc.c).
-race:__tsan_tls_initialization
-#
-# Reactor: a task's wait fields (io_deadline_ns and friends) are written
-# under its fd's wait-queue lock and read by the deadline scan under
-# another. To review: whether the scan can see a task that is re-parking.
-race:sl_reactor_wait_epoch
-#
-# Run queue hand-off between sl_runq_ready_to and the polling worker
-# (sl_net_worker_poll). To review with the reactor entry above.
-race:sl_runq_ready_to
+# Empty. The three entries this file held were all one fiber artifact:
+# TSan models each task as a fiber, and tasks were switched in without
+# synchronisation, so a worker's own writes (its thread-locals, its run
+# queue slot) looked unordered with the task reading them on the same OS
+# thread. Switching into a task now synchronises (SL_TSAN_SWITCH_TO_TASK,
+# runtime/sl_core.c); race.sh passed 10 runs of every test without them.

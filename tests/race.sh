@@ -13,7 +13,7 @@ if [ "$(uname -s)" != Linux ]; then
 fi
 tests=${RACE_TESTS:-"
     rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared
-    rc_sync_objects rc_join_dropped rc_orc_cycles rc_leak_paths
+    rc_sync_objects rc_join_dropped rc_orc_cycles rc_orc_shared_root rc_leak_paths
     httpc_reverse_proxy http2_unified_tls tls_ctx_free
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
@@ -21,7 +21,7 @@ tests=${RACE_TESTS:-"
     select select_send_escapes select_stress select_timeout
     sched_runnext sched_wakeup
     gc_stress json_deep_nesting bytes_global
-    stack_grow big_frame
+    stack_grow stack_grow_hoisted big_frame
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT

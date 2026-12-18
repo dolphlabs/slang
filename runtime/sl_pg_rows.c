@@ -110,7 +110,12 @@ SL_API bool sl_pgr_bytes(sl_pgr_cell *cell, sl_bytes **out, char **err) {
     for (long long i = 0; i < n; i++) {
         int hi = sl_enc_hex_digit((unsigned char)cell->data[2 + 2 * i]);
         int lo = sl_enc_hex_digit((unsigned char)cell->data[3 + 2 * i]);
-        if (hi < 0 || lo < 0) { *err = sl_strdup("invalid bytea hex digit"); return false; }
+        if (hi < 0 || lo < 0) {
+#ifdef SL_MEM_TRITIER
+            sl_release(value);
+#endif
+            *err = sl_strdup("invalid bytea hex digit"); return false;
+        }
         value->ptr[i] = (unsigned char)((hi << 4) | lo);
     }
     *out = value; return true;
@@ -170,7 +175,11 @@ SL_API sl_json_val *sl_pgr_value(sl_pgr_cell *cell, sl_json_val *scratch, char *
     case SL_PGR_BYTES: {
         sl_bytes *value = NULL;
         if (!sl_pgr_bytes(cell, &value, err)) return NULL;
-        scratch->kind = SL_JV_STR; scratch->as.str = sl_encoding_base64_encode(value); return scratch;
+        scratch->kind = SL_JV_STR; scratch->as.str = sl_encoding_base64_encode(value);
+#ifdef SL_MEM_TRITIER
+        sl_release(value); /* only its base64 text is decoded */
+#endif
+        return scratch;
     }
     }
     *err = sl_strdup("unknown cell kind"); return NULL;

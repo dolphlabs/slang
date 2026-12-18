@@ -886,6 +886,9 @@ int type_is_rc_managed(CG *cg, const char *t) {
     if (is_arr(t) || is_map(t) || !strcmp(t, "bytes")) return 1;
     /* Born shared (runtime/sl_containers.c, sl_drop_chan and friends). */
     if (is_chan(t) || is_mutex(t) || is_join(t)) return 1;
+    /* A `gc T` box: an RC block of T's type id, whose table entry drops
+       and shares T's fields (emit_tritier_type_table, box_expr). */
+    if (!strncmp(t, "gc ", 3)) return 1;
     return 0;
 }
 
@@ -999,7 +1002,9 @@ void emit_scope_drops(CG *cg, int from) {
         if (v->rc_owned == 1) {
             emit_line(cg, "%s((void *)%s);", rc_release_fn(v->slang), sanitize_ident(v->name));
         } else if (v->rc_owned == 2) {
-            StructDef *sd = struct_find_canon(cg, v->slang);
+            /* a stack struct: a gc struct, or a `gc T` box's payload */
+            StructDef *sd = struct_find_canon(
+                cg, !strncmp(v->slang, "gc ", 3) ? v->slang + 3 : v->slang);
             if (sd) {
                 char *m = mangle_struct(sd->canonical);
                 emit_line(cg, "sl_drop_%s((void *)%s);", m, sanitize_ident(v->name));

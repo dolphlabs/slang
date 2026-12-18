@@ -1070,6 +1070,16 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
     /* The value first, then the box: see gen_ctor for why an
      * allocation must never be held in an unregistered C local while
      * an expression that can reach a safepoint runs. */
+    if (w == TW_GC && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        /* An RC block of T's type id: its type-table row drops and shares
+           the fields, so releasing the last reference frees what the box
+           holds (emit_tritier_type_table). */
+        StructDef *sd = struct_find_canon(cg, inner_slang);
+        return xasprintf(
+            "({ %s _sl_bv = (%s); %s *_sl_b = (%s *)sl_rc_alloc(sizeof(%s), %d, 0u); "
+            "*_sl_b = _sl_bv; _sl_b; })",
+            ic, expr, ic, ic, ic, sd ? sd->type_id : 0);
+    }
     if (w == TW_GC) {
         /* A box with GC-pointer fields must name its tracer, exactly
          * like a struct literal does: with NULL the collector keeps

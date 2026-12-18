@@ -1065,6 +1065,7 @@ static int type_has_rc_fields(CG *cg, const char *t) {
     if (!t || !t[0]) return 0;
     if (is_arr(t) || is_map(t) || !strcmp(t, "bytes") || !strcmp(t, "str")) return 1;
     if (is_chan(t) || is_mutex(t) || is_join(t)) return 1;
+    if (!strncmp(t, "gc ", 3)) return 1; /* a `gc T` box (type_is_rc_managed) */
     StructDef *sd = struct_find_canon(cg, t);
     if (sd) {
         if (sd->is_gc) return 1;
@@ -1491,10 +1492,13 @@ static void emit_tritier_type_table(CG *cg) {
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
         char *m = mangle_struct(sd->canonical);
-        int has_rc = sd->is_gc && struct_has_rc_fields(cg, sd);
+        /* A value struct's row is used by its `gc T` boxes (box_expr):
+           dropping or sharing the box acts on the fields inside it. */
+        int has_rc = struct_has_rc_fields(cg, sd);
         const char *drop_fn  = has_rc ? xasprintf("sl_drop_%s", m) : "NULL";
         const char *share_fn = has_rc ? xasprintf("sl_share_%s", m) : "NULL";
-        const char *visit_fn = (has_rc && sd->is_cyclic) ? xasprintf("sl_visit_%s", m) : "NULL";
+        const char *visit_fn = (has_rc && sd->is_gc && sd->is_cyclic)
+                                   ? xasprintf("sl_visit_%s", m) : "NULL";
         const char *flags    = sd->is_cyclic ? "SL_HDR_CYCLIC" : "0";
         emit_line(cg, "{ %s, %s, %s, (uint32_t)sizeof(%s), %s, \"%s\" },",
                   drop_fn, share_fn, visit_fn, m, flags, sd->canonical);
@@ -2279,6 +2283,10 @@ void emit_spawn_trampolines(CG *cg) {
         /* Also decremented inside sl_rt_error's non-main-thread path,
          * since a task that panics never reaches this line -- both
          * paths must decrement exactly once. */
+        /* the task's cycle roots, collected on the task before it is
+           counted finished (sl_orc_task_done) */
+        if (g_mem_mode == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_orc_task_done();");
         emit_line(cg, "sl_rt_active_spawns_dec();");
         /* Tier 11 eighth slice: bracketed -- see sl_rt_error's own
          * identical bracket and comment (runtime_core.c) for the exact

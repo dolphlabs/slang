@@ -739,6 +739,14 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
         emit_drop_ty(cg, dr_name, d->ret_ty, 0);
         cg->indent--;
         emit_line(cg, "}");
+    } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && d->ret_ty &&
+               (type_is_rc_managed(cg, d->ret_ty) ||
+                type_is_rc_value(cg, d->ret_ty))) {
+        /* The call's result is a reference of its own (`defer
+           f(&b)` with f returning a str): released, as a discarded
+           statement call's is (ST_EXPR). */
+        emit_line(cg, "{ %s _sl_dv = %s; %s}", ctype_of(cg, d->ret_ty), code,
+                  rc_store_release_old(cg, d->ret_ty, "_sl_dv"));
     } else {
         emit_line(cg, "(void)(%s);", code);
     }
@@ -1608,9 +1616,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_redecl_check(cg, s->as.let.name, s->line);
             var_push(cg, s->as.let.name, t);
             cg->vars.items[cg->vars.count - 1].stack = 1;
-            StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t) : NULL;
+            StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t)
+                                : w == TW_GC ? struct_find_canon(cg, inner)
+                                             : NULL;
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sd_hdr &&
-                sd_hdr->is_gc) {
+                (sd_hdr->is_gc || w == TW_GC)) {
                 /* A gc struct on this frame still gets the header every RC
                    block has, flagged SL_HDR_ARENA, so whatever reaches it
                    through the pointer -- a callee's store barrier reading
@@ -1634,9 +1644,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             emit_drop_flag(cg, s->as.let.name);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                StructDef *sd_stk = struct_find_canon(cg, t);
+                StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
                 VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv && sd_stk && sd_stk->is_gc && struct_has_rc_fields(cg, sd_stk))
+                if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
+                    struct_has_rc_fields(cg, sd_stk))
                     lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
             }
             break;
@@ -1841,6 +1852,24 @@ void gen_stmt(CG *cg, Stmt *s) {
                                    gen_expr(cg, s->as.assign.value));
             cg->expect = se2;
             move_consume(cg, s->as.assign.value);
+            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                (w == TW_REFMUT || w == TW_OWN || w == TW_GC) &&
+                (type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
+                /* The slot holds a reference of its own: the new value
+                   takes one (unless fresh) and the old one is released --
+                   after the new value is computed, since `*r = *r + x`
+                   reads it. A raw pointer's pointee may be C memory and
+                   keeps a plain store. */
+                const char *ic = ctype_of(cg, inner);
+                emit_line(cg, "{ %s _sl_rcv = %s; %s *_sl_dp = %s;", ic, val, ic, p);
+                emit_line(cg, "  %s%s%s*_sl_dp = _sl_rcv; }",
+                          rc_store_retain(cg, inner, "_sl_rcv",
+                                          expr_is_rc_fresh(s->as.assign.value)),
+                          w == TW_GC ? rc_store_share(cg, inner, "_sl_dp", "_sl_rcv")
+                                     : "",
+                          rc_store_release_old(cg, inner, "(*_sl_dp)"));
+                break;
+            }
             emit_line(cg, "*(%s) = %s;", p, val);
             break;
         }
