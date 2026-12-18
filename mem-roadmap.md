@@ -15,9 +15,9 @@ Running every test under `--mem-verify` (zero live RC blocks at exit) on
 exit. This outranks everything below: on a server, every request leaks.
 
 - [ ] **0. Temporaries and container ownership.** Progress: 219 → 159 →
-  109 → 82 leaking tests of 318 (5 more need fixtures the sweep does not
-  set up). Many of the 82 are small: values held by top-level globals at
-  exit, locals of tasks that panic, and tests that need a live server.
+  109 → 82 → 46 leaking tests of 320 (5 more need fixtures). What remains
+  is on `tests/leaks_allow.txt` with a reason: tasks or servers still
+  running at exit, deliberate panics, and the gaps listed below.
   - [x] A fresh RC value that is only read is released after the read:
         comparison operands, `print`/`println` arguments, discarded
         results (`f();`), arguments of builtins that only read them
@@ -98,11 +98,31 @@ exit. This outranks everything below: on a server, every request leaks.
   - Not codegen leaks, left as they are: a panicking task's locals (no
     unwinding: `joined_spawn_protect`, `spawn_join_local`), and values
     held by top-level globals at exit, which `--mem-verify` counts.
-  - [ ] Run every test under `--mem-verify` in `run_tests.sh`, with an
-        explicit, reviewed list of the ones that may not reach zero
-        (tasks still running at exit, intentional caches).
-  - **Done when:** every test passes under `--mem-verify` or is on that
-    list with a reason.
+  - [x] Every test under `--mem-verify`: `tests/leaks.sh`, CI job
+        `leaks (linux-x86_64)`. A leak fails unless the test is on
+        `tests/leaks_allow.txt` with its reason; a listed test that comes
+        back clean is reported for removal. Not in `make test`: it builds
+        every test a second time. (Top-level `let`s are released at the end
+        of `main`; package globals hold only literals.)
+  - [x] TLS contexts: `net.tls_ctx_free`; httpc, nats, smtp and websocket
+        free the context they make for a connection. mysql, pg and redis
+        cache one on a shared `Config`, which lives as long as the `Config`
+        -- a destructor hook for `rawptr` fields would free it with it.
+  - [ ] `gc T` boxes (`let g: gc Rec = ..`) are not reference counted: a box
+        is never freed. Needs box ownership (a copy out of a box retains its
+        fields) and a type id for value structs (`escape_roots`,
+        `gc_nested_literal`).
+  - [ ] A local borrowed by a `defer` (`defer f(&y)`) is never dropped:
+        dropping it before the deferred call runs would be a use-after-free,
+        so drops must move after the function's defers
+        (`defer_gc_remediation`).
+  - [ ] Two single-block leaks not yet explained: `json_int_exact`,
+        `pkg_native_resolution`.
+  - [ ] The ~35 network tests on the allowlist were not reviewed one by
+        one: each should either stop its tasks before `main` returns or be
+        shown to hold only what its running tasks use.
+  - **Done when:** the allowlist holds only tests whose live blocks are
+    explained by work still running at exit.
 
 ## Phase 1 — Catch races before users do
 
