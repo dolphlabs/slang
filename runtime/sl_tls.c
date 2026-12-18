@@ -716,9 +716,20 @@ static sl_res_rawptr_str *sl_net_tls_dial_u(const char *host, int port,
                                             void *ctxv, sl_until u) {
     sl_rt_need_fat_stack();
     sl_res_i32_str *dr = sl_net_dial_u(host, port, u);
-    if (!dr->ok)
-        return sl_net_err_rawptr(dr->e);
+    /* The wrapper is this function's (a raw block: releasing it frees just
+       the wrapper; the error text moves into the result). It leaked on
+       every TLS dial. */
+    if (!dr->ok) {
+        sl_res_rawptr_str *er = sl_net_err_rawptr(dr->e);
+#ifdef SL_MEM_TRITIER
+        sl_release(dr);
+#endif
+        return er;
+    }
     int fd = (int)dr->v;
+#ifdef SL_MEM_TRITIER
+    sl_release(dr);
+#endif
     sl_res_rawptr_str *r = sl_tls_client_on_fd(fd, host, ctxv, u);
     if (!r->ok) {
         sl_reactor_forget(fd);

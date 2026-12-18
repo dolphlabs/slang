@@ -845,12 +845,19 @@ void emit_drop_ty(CG *cg, const char *cexpr, const char *ty, int stack) {
         return;
     const char *acc = struct_access(cg, ty);
     for (int i = 0; i < sd->nfields; i++) {
-        if (!type_needs_drop(cg, sd->ftypes[i]))
+        char *fexpr = xasprintf("(%s)%s%s", cexpr, acc,
+                                sanitize_ident(sd->fields[i]));
+        if (type_needs_drop(cg, sd->ftypes[i])) {
+            emit_drop_ty(cg, fexpr, sd->ftypes[i], 0);
             continue;
-        emit_drop_ty(cg,
-                     xasprintf("(%s)%s%s", cexpr, acc,
-                               sanitize_ident(sd->fields[i])),
-                     sd->ftypes[i], 0);
+        }
+        /* An owned value's RC fields are its own: dropping an `own`
+           struct freed its memory but left its str, list and gc-struct
+           fields' references behind. */
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+            (type_is_rc_managed(cg, sd->ftypes[i]) ||
+             type_is_rc_value(cg, sd->ftypes[i])))
+            emit_rc_val_op(cg, fexpr, sd->ftypes[i], 0);
     }
 }
 

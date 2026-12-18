@@ -1576,7 +1576,14 @@ SL_API bool sl_jd_str(sl_jparser *p, const char **out) {
 
 SL_API bool sl_jd_bytes(sl_jparser *p, sl_bytes **out) {
     const char *s;
-    return sl_jd_str(p, &s) && sl_json_b64(s, out);
+    if (!sl_jd_str(p, &s))
+        return false;
+    bool ok = sl_json_b64(s, out);
+    /* the text is only read: the bytes are a decoded copy */
+#ifdef SL_MEM_TRITIER
+    sl_release_str(s);
+#endif
+    return ok;
 }
 
 /* A timestamp has no escapes, so it is read in place, with no string
@@ -1595,7 +1602,11 @@ SL_API bool sl_jd_time(sl_jparser *p, long long *sec, long long *nsec) {
         return false;
     }
     char *s = sl_jparse_string_raw(p);
-    if (s && sl_jt_parse(s, strlen(s), sec, nsec) == 0)
+    int parsed = s && sl_jt_parse(s, strlen(s), sec, nsec) == 0;
+#ifdef SL_MEM_TRITIER
+    sl_release_str(s);
+#endif
+    if (parsed)
         return true;
     p->pos = save;
     return false;
