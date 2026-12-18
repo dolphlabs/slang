@@ -2602,6 +2602,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->indent++;
             emit_line(cg, "sl_bytes *_sl_bt%d = %s;", id, iter);
             char *iter_root = xasprintf("_sl_bt%d", id);
+            /* A fresh bytes (for c in to_bytes(s)) is the loop's, as a
+               fresh list is (see the list case above). */
+            int bt_owned = rc_is_tmp(cg, s->as.for_in.iter, it);
+            int bt_base = cg->vars.count;
+            if (bt_owned) {
+                var_push(cg, iter_root, it);
+                cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+            }
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
                                             iter_root);
             int bp_id = cg->last_backedge_id;
@@ -2652,6 +2660,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (has_bp) {
                 cg->open_backedge_brackets--;
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
+            }
+            if (bt_owned) {
+                emit_scope_drops(cg, bt_base);
+                cg->vars.count = bt_base;
             }
             cg->indent--;
             emit_line(cg, "}");

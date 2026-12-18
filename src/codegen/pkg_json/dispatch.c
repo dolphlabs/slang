@@ -773,9 +773,13 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
         EnumDef *ed = enum_find_canon(cg, t);
         emit_line(cg, "const char *s;");
         emit_line(cg, "int32_t idx;");
-        emit_line(cg, "if (!sl_jd_str(p, &s) || "
-                       "!sl_enum_from_str(s, %s_names, %d, &idx)) return false;",
+        /* the name is only looked up */
+        emit_line(cg, "if (!sl_jd_str(p, &s)) return false;");
+        emit_line(cg, "bool _sl_known = sl_enum_from_str(s, %s_names, %d, &idx);",
                   m, ed->nvariants);
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_release_str((void *)s);");
+        emit_line(cg, "if (!_sl_known) return false;");
         emit_line(cg, "*out = (int32_t)%s_values[idx];", m);
         emit_line(cg, "return true;");
     } else {
@@ -1184,14 +1188,23 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
             "({ const char *_sl_js = %s; long long _sl_jn = %s; %s"
             "sl_jparser _sl_jp = { _sl_js, _sl_jn, 0, 0, NULL }; "
             "%s _sl_jout = %s; char *_sl_jerr = NULL; "
-            "bool _sl_jok = %s(&_sl_jp, &_sl_jout) && sl_jd_end(&_sl_jp); "
+            "bool _sl_jfast = %s(&_sl_jp, &_sl_jout); "
+            "bool _sl_jok = _sl_jfast && sl_jd_end(&_sl_jp); "
+            /* decoded, but trailing input rejected it: the tree decoder
+               decodes again into _sl_jout, so this value is nobody's */
+            "if (_sl_jfast && !_sl_jok) { %smemset(&_sl_jout, 0, sizeof _sl_jout); } "
+            /* the direct decoder's own error is never the one reported:
+               the tree decoder names it again */
+            "sl_jd_done(&_sl_jp); "
             "if (!_sl_jok) { sl_json_val *_sl_jv = sl_json_parse(_sl_js, "
             "_sl_jn, &_sl_jerr); if (_sl_jv) _sl_jok = %s(_sl_jv, &_sl_jout, "
             "&_sl_jerr); sl_json_tree_free(_sl_jv); } "
             "%s _sl_jres = _sl_jok ? (%s){ .ok = true, .v = _sl_jout } "
             ": (%s){ .ok = false, .e = _sl_jerr }; %s_sl_jres; })",
             data, len, reserve, fct, json_zero_init(cg, tv),
-            json_fast_dec_fn(cg, tv), decfn, resname, resname, resname,
+            json_fast_dec_fn(cg, tv),
+            rc_val_op_str(cg, "_sl_jout", tv, 0),
+            decfn, resname, resname, resname,
             /* A temporary input (json.decode(strings.slice(..))) is only
                read: decoded values are copies. It leaked once per call. */
             rc_tmp_release(cg, e->as.call.args[0], at, name));

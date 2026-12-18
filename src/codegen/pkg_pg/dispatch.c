@@ -125,7 +125,9 @@ static void emit_cell(CG *cg, PgCellInst *it) {
     cg->indent++;
     emit_line(cg, "if (cell->kind == SL_PGR_JSON) {"); cg->indent++;
     emit_line(cg, "sl_jparser p = { cell->data, cell->len, 0, 0, NULL };");
-    emit_line(cg, "if (%s(&p, out) && sl_jd_end(&p)) return true;", json_fast_dec_fn(cg, t));
+    emit_line(cg, "bool fast = %s(&p, out) && sl_jd_end(&p);", json_fast_dec_fn(cg, t));
+    emit_line(cg, "sl_jd_done(&p);");
+    emit_line(cg, "if (fast) return true;");
     emit_line(cg, "sl_json_val *v = sl_json_parse(cell->data, cell->len, err);");
     emit_line(cg, "bool ok = v && %s(v, out, err);", json_dec_fn(cg, t, 0));
     emit_line(cg, "sl_json_tree_free(v);");
@@ -167,7 +169,9 @@ static void emit_cell(CG *cg, PgCellInst *it) {
         if (is_int(t) || is_flt(t)) {
             emit_line(cg, "if (cell->kind == SL_PGR_NUM) {"); cg->indent++;
             emit_line(cg, "sl_jparser p = { cell->data, cell->len, 0, 0, NULL };");
-            emit_line(cg, "if (%s(&p, out) && sl_jd_end(&p)) return true;", json_fast_dec_fn(cg, t));
+            emit_line(cg, "bool fast = %s(&p, out) && sl_jd_end(&p);", json_fast_dec_fn(cg, t));
+            emit_line(cg, "sl_jd_done(&p);");
+            emit_line(cg, "if (fast) return true;");
             cg->indent--; emit_line(cg, "}");
         }
         emit_line(cg, "sl_json_val scratch = {0}; sl_json_val *value = sl_pgr_value(cell, &scratch, err);");

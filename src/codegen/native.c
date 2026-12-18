@@ -369,8 +369,15 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
         for (int i = 0; i < nargs; i++) {
             Expr *arg = e->as.call.args[i];
+            const char *at = infer_type(cg, arg);
+            /* A fault passed where a str is taken becomes a new str,
+               released after the call: it must be bound once, or the
+               release would evaluate the argument again. */
+            if (nat_argkind(pkg, fname, i) == NA_STR_FAULT && is_fault(at)) {
+                has_rc_tmp = 1;
+                break;
+            }
             if (arg->kind != EX_STRING && expr_is_rc_fresh(arg)) {
-                const char *at = infer_type(cg, arg);
                 if (type_is_rc_managed(cg, at) || type_is_rc_value(cg, at)) {
                     has_rc_tmp = 1;
                     break;
@@ -385,6 +392,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
             sb_append(&sb, ", ");
         const char *at = infer_type(cg, e->as.call.args[i]);
         NatArgKind ak = nat_argkind(pkg, fname, i);
+        int converted = 0;
         char *a = gen_expr(cg, e->as.call.args[i]);
         const char *cast_t = at;
         if (mt && (ak == NA_NUM || ak == NA_NUM_INT || ak == NA_NUM_FLT)) {
@@ -393,6 +401,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         } else if (ak == NA_STR_FAULT && is_fault(at)) {
             a = conv_to_str(cg, at, a);
             cast_t = "str";
+            converted = 1; /* a new str, whatever the fault expression is */
         } else if (ak == NA_F64) {
             cast_t = "float";
             a = maybe_cast(cg, cast_t, at, a);
@@ -424,7 +433,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                          e->as.call.args[i], &prelude);
         if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
             e->as.call.args[i]->kind != EX_STRING &&
-            expr_is_rc_fresh(e->as.call.args[i])) {
+            (converted || expr_is_rc_fresh(e->as.call.args[i]))) {
             if (type_is_rc_managed(cg, cast_t))
                 sb_append(&rc_epilogue, xasprintf("%s((void *)%s); ",
                                                   rc_release_fn(cast_t), a));

@@ -1,0 +1,57 @@
+# Tests that may end with live RC blocks under --mem-verify, and why.
+# tests/leaks.sh fails on a leak in any test not listed here, and reports
+# a listed test that has come back clean so it can be removed.
+# Format: name <TAB or spaces> reason
+#
+# A panic does not unwind: the panicking task's locals are never dropped.
+joined_spawn_protect     panics on purpose (locals of the panicking tasks)
+spawn_join_local         panics on purpose (locals of the panicking tasks)
+assert_panic             panics on purpose
+#
+# Tasks or servers still running when main returns hold what they use;
+# the count varies from run to run. Not individually reviewed yet.
+rc_join_dropped          fire-and-forget tasks may still run at exit
+audit_roots              background tasks live at exit
+flags                    background tasks live at exit
+value_opts               background tasks live at exit
+spawn_isolation          background tasks live at exit
+crypto_kdf_task          worker tasks may still run at exit (intermittent, Linux)
+sched_runnext            worker tasks may still run at exit (intermittent, Linux)
+pg_rows_as               worker tasks may still run at exit
+redis                    in-process server task live at exit
+postgres                 network test: connections/tasks live at exit
+nats_reconnect           network test: client tasks live at exit
+net_dns_dial             network test: resolver tasks live at exit
+net_dial_until           network test: tasks live at exit
+h2_client_close          network test: tasks live at exit
+http2_flood              network test: tasks live at exit
+http2_flow               network test: tasks live at exit
+http2_conn               network test: tasks live at exit
+http2_tls                network test: tasks live at exit
+http2_unified_tls        network test: tasks live at exit
+http2_priority           network test: tasks live at exit
+http2_deadline           network test: tasks live at exit
+http_chunked             trickle task asleep at exit (holds its arena)
+http_read_frame_deadlines trickle task asleep at exit (holds its arena)
+http_method_token        sender task live at exit
+http_write_arena         network test: tasks live at exit
+http_date                network test: tasks live at exit
+httpc_reverse_proxy      network test: tasks live at exit
+httpc_h2                 network test: tasks live at exit
+httpc_proxy              network test: tasks live at exit
+httpc_stream             network test: tasks live at exit
+httpc_connect_deadline   network test: tasks live at exit
+reactor_persist_reuse    network test: tasks live at exit
+link                     network test: tasks live at exit
+link_split               network test: tasks live at exit
+link_tls                 network test: tasks live at exit
+tls                      network test: tasks live at exit
+tls_hardening            network test: tasks live at exit
+x509_peer                network test: tasks live at exit
+#
+# Known gaps (mem-roadmap.md, Phase 0).
+escape_roots             gc T boxes are not reference counted
+gc_nested_literal        gc T boxes are not reference counted
+defer_gc_remediation     a local borrowed by a defer is not dropped
+json_int_exact           unexplained: 1 block
+pkg_native_resolution    unexplained: 1 block

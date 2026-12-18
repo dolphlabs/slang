@@ -2,6 +2,8 @@
 // loop. Run under --mem-verify by run_tests.sh: zero live blocks at exit.
 // The 2026-12-17 leak sweep found each of these (see mem-roadmap.md).
 import "json";
+import "encoding";
+import "log";
 import "strings";
 import "compress";
 import "pg";
@@ -201,6 +203,42 @@ fn iters() -> int {
     return t;
 }
 
+// rejected or odd input: json strings, keys with escapes, enum names,
+// trailing input, invalid base64; encoding decoders on bad input; a fault
+// printed or passed where a str is taken; a fresh bytes iterated; a fresh
+// bytes given to wire_put_bytes
+enum Mode { On, Off }
+gc struct Tagged { mode: Mode, data: bytes }
+
+fn rejected() -> int {
+    let t = 0;
+    for i in 0..20 {
+        let a: result[Tagged, str] = json.decode("{\"mode\": \"On\", \"data\": \"aGk=\"}");
+        if let v = a { t += len(v.data); }
+        let b: result[Tagged, str] = json.decode("{\"m\\u006fde\": \"Off\", \"data\": \"aGk=\"}");
+        if let v = b { t += len(v.data); }
+        let c: result[Tagged, str] = json.decode("{\"mode\": \"On\", \"data\": \"aGk=\"} x");
+        if let v = c { t += 100; }
+        let d: result[Tagged, str] = json.decode("{\"mode\": \"On\", \"data\": \"!!!!\"}");
+        if let v = d { t += 100; }
+        let e: result[Tagged, str] = json.decode("{\"mode\": \"On\", \"data\": \"ab\\u12");
+        if let v = e { t += 100; }
+        if let x = encoding.hex_decode("zz") { t += 100; }
+        if let x = encoding.base64_decode("@@@@") { t += 100; }
+        if let x = encoding.url_decode("%zz") { t += 100; }
+        if let x = encoding.query_get("/p?u=a%00b&q=1", "u") { t += 100; }
+        t += len(encoding.query_keys("?a%00=1&b=2"));
+        let f = fault_io();
+        log.info(f);
+        t += len(inspect(f));
+        for c in to_bytes("abc" + to_str(i)) { t += 1; }
+        let a2 = arena_new(64);
+        let w = a2.wire(8);
+        t += wire_put_bytes(w, 0, to_bytes("xy"));
+    }
+    return t;
+}
+
 println(methods());
 println(decodes());
 println(encodes());
@@ -210,3 +248,4 @@ println(compresses());
 println(params());
 println(rowsets());
 println(iters());
+println(rejected());
