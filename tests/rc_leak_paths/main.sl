@@ -3,6 +3,8 @@
 // The 2026-12-17 leak sweep found each of these (see mem-roadmap.md).
 import "json";
 import "compress";
+import "pg";
+import "builder";
 
 gc struct Box { name: str, items: [int] }
 
@@ -115,9 +117,63 @@ fn compresses() -> int {
     return t;
 }
 
+// a parameter the body reassigns owns what it holds from then on
+fn grow(buf: bytes, n: int) -> bytes {
+    for i in 0..n {
+        buf = buf + b"-";
+    }
+    return buf;
+}
+
+fn label(s: str, n: int) -> str {
+    if n > 1 {
+        s = s + "!";
+    }
+    return s;
+}
+
+fn params() -> int {
+    let t = 0;
+    for i in 0..30 {
+        t += len(grow(to_bytes("x"), 3)) + len(label("y" + to_str(i), 2));
+    }
+    return t;
+}
+
+// pg.rows_as: its column map, and a failed decode's rows
+fn pgrows(names: [str], types: [int], cells: [opt[bytes]]) -> pg.Rows {
+    let data = builder.new_bytes();
+    let locs: [int] = [];
+    let lens: [int] = [];
+    let offset = 0;
+    for cell in cells {
+        push(locs, offset);
+        if let b = cell { push(lens, len(b)); data.write(b); offset += len(b); }
+        else { push(lens, -1); }
+    }
+    return pg.Rows { columns: names, types: types, binary_results: false,
+        count: len(cells) / len(names), affected: 0, tag: "SELECT", chunks: [data.finish()],
+        locs: locs, lens: lens, chunk_gen: 0, stream: 0, done: true };
+}
+
+struct Person { id: int, name: str }
+
+fn rowsets() -> int {
+    let t = 0;
+    let input = pgrows(["name", "id"], [25, 20], [some(b"Ada"), some(b"42"), some(b"Lin"), some(b"x")]);
+    for i in 0..30 {
+        let r: result[[Person], str] = pg.rows_as(input);
+        guard let ps = r else let e = err_of(r) { t += 1; continue; }
+        t += len(ps);
+    }
+    return t;
+}
+
 println(methods());
 println(decodes());
 println(encodes());
 println(enums());
 println(misc());
 println(compresses());
+println(params());
+println(rowsets());

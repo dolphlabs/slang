@@ -202,13 +202,14 @@ static void emit_rows(CG *cg, PgRowsInst *it) {
                         xasprintf("%s input", ctype_of(cg, it->rows_type)), "input");
     cg->indent++;
     emit_line(cg, "sl_pgr_view view = { input->columns, input->types, input->chunks, input->locs, input->lens, input->count, input->binary_results };");
-    emit_line(cg, "char *err = NULL; long long row = -1; sl_arr *out = NULL;");
+    emit_line(cg, "char *err = NULL; long long row = -1; sl_arr *out = NULL; sl_arr *bound = NULL;");
+    emit_line(cg, "(void)bound;");
     emit_line(cg, "if (!sl_pgr_valid(&view, &err)) goto fail;");
     /* sl_arr_reserve rounds up to a power of two, which must fit both
      * signed element counts and the allocation's size_t byte count. */
     emit_line(cg, "if ((unsigned long long)view.count > (unsigned long long)(SIZE_MAX / (sizeof(%s) ? sizeof(%s) : 1) / 2) || view.count > LLONG_MAX / 2) { err = sl_strdup(\"row output is too large\"); goto fail; }", ct, ct);
     if (sd && sd->nfields) {
-        emit_line(cg, "sl_arr *bound = sl_arr_new(sizeof(long long), 0);");
+        emit_line(cg, "bound = sl_arr_new(sizeof(long long), 0);");
         emit_line(cg, "sl_arr_reserve(bound, %d);", sd->nfields);
         for (int i = 0; i < sd->nfields; i++) {
             emit_line(cg, "{ long long col = -1;"); cg->indent++;
@@ -264,6 +265,12 @@ static void emit_rows(CG *cg, PgRowsInst *it) {
     emit_line(cg, "err = sl_json_wrap_err(context, err);");
     cg->indent--; emit_line(cg, "}");
     cg->indent--; emit_line(cg, "done:;");
+    /* The column map is this call's; a failed decode's rows are nobody's.
+       Both leaked on every rows_as (2 blocks a call, more on an error). */
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        emit_line(cg, "if (bound) sl_release((void *)bound);");
+        emit_line(cg, "if (err && out) { sl_release((void *)out); out = NULL; }");
+    }
     /* The result is a value: nothing is allocated after `out` and `err`
      * are made, so neither needs rooting on the way out. */
     emit_line(cg, "if (err) return (%s){ .ok = false, .e = err };", res);
