@@ -70,6 +70,7 @@ typedef struct {
     long long pos;
     long long depth;
     char *err;
+    char *key;   /* the last escaped key sl_jd_key decoded; see sl_jd_done */
 } sl_jparser;
 /* SL_DEV_DECL_END */
 
@@ -192,7 +193,7 @@ SL_API char *sl_jparse_string_raw(sl_jparser *p) {
     char *buf = NULL;
     long long len = 0, cap = 0;
     for (;;) {
-        if (p->pos >= p->len) { sl_jerr(p, "unterminated string"); return NULL; }
+        if (p->pos >= p->len) { sl_jerr(p, "unterminated string"); goto fail; }
         int c = sl_jnext(p);
         if (c == '"') break;
         if (c == '\\') {
@@ -208,23 +209,23 @@ SL_API char *sl_jparse_string_raw(sl_jparser *p) {
             case 't': sl_utf8_append(&buf, &len, &cap, '\t'); break;
             case 'u': {
                 int cp = sl_jparse_hex4(p);
-                if (cp < 0) return NULL;
+                if (cp < 0) goto fail;
                 if (cp >= 0xD800 && cp <= 0xDBFF) {
                     if (sl_jnext(p) != '\\' || sl_jnext(p) != 'u') {
                         sl_jerr(p, "unpaired UTF-16 surrogate");
-                        return NULL;
+                        goto fail;
                     }
                     int lo = sl_jparse_hex4(p);
-                    if (lo < 0) return NULL;
+                    if (lo < 0) goto fail;
                     if (lo < 0xDC00 || lo > 0xDFFF) {
                         sl_jerr(p, "invalid low surrogate");
-                        return NULL;
+                        goto fail;
                     }
                     long full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                     sl_utf8_append(&buf, &len, &cap, full);
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
                     sl_jerr(p, "unpaired UTF-16 surrogate");
-                    return NULL;
+                    goto fail;
                 } else {
                     /* \u0000 ended the str at its zero byte: "id\u0000zz"
                      * matched the field "id". U+FFFD, as to_str writes a
@@ -235,17 +236,24 @@ SL_API char *sl_jparse_string_raw(sl_jparser *p) {
             }
             default:
                 sl_jerr(p, "invalid escape '\\%c'", e >= 32 && e < 127 ? e : '?');
-                return NULL;
+                goto fail;
             }
         } else if (c < 0x20) {
             sl_jerr(p, "control character in string");
-            return NULL;
+            goto fail;
         } else {
             sl_jbuf_byte(&buf, &len, &cap, c);
         }
     }
     sl_jbuf_byte(&buf, &len, &cap, 0);
     return buf ? buf : sl_strdup("");
+fail:
+    /* the string built so far is nobody's once the input is rejected */
+#ifdef SL_MEM_TRITIER
+    if (buf)
+        sl_rc_free_block(buf);
+#endif
+    return NULL;
 }
 
 static sl_json_val *sl_jparse_string(sl_jparser *p) {
@@ -1013,8 +1021,12 @@ static bool sl_json_b64(const char *s, sl_bytes **out) {
         int d = s[i + 3] == '=' ? 0 : sl_b64_digit((unsigned char)s[i + 3]);
         if (a < 0 || b1 < 0 ||
             (s[i + 2] != '=' && c < 0) || (s[i + 3] != '=' && d < 0) ||
-            (s[i + 2] == '=' && s[i + 3] != '='))
+            (s[i + 2] == '=' && s[i + 3] != '=')) {
+#ifdef SL_MEM_TRITIER
+            sl_release(b); /* not base64: the half-filled bytes are nobody's */
+#endif
             return false;
+        }
         unsigned v24 = ((unsigned)a << 18) | ((unsigned)b1 << 12) |
                        ((unsigned)c << 6) | (unsigned)d;
         if (oi < outn) b->ptr[oi++] = (unsigned char)(v24 >> 16);
@@ -1450,10 +1462,29 @@ SL_API bool sl_jd_key(sl_jparser *p, const char **k, long long *klen) {
     } else {
         char *s = sl_jparse_string_raw(p);
         if (!s) return false;
+        /* A key with escapes is a copy, only compared: the parser keeps
+           the latest and frees it (sl_jd_done). It leaked per key. */
+#ifdef SL_MEM_TRITIER
+        if (p->key)
+            sl_rc_free_block(p->key);
+#endif
+        p->key = s;
         *k = s;
         *klen = (long long)strlen(s);
     }
     return sl_jd_eat(p, ':');
+}
+
+/* What a direct decode leaves on its parser: the last escaped key, and an
+ * error the tree decoder reports again if it is retried. */
+SL_API void sl_jd_done(sl_jparser *p) {
+#ifdef SL_MEM_TRITIER
+    if (p->key)
+        sl_rc_free_block(p->key);
+    sl_release_str(p->err);
+#endif
+    p->key = NULL;
+    p->err = NULL;
 }
 
 /* The next key, if it is exactly the literal q (the key in quotes, qn

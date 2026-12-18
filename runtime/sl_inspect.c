@@ -175,6 +175,9 @@ SL_API void sl_inspect_fault(sl_inspect_sb *out, sl_fault f) {
     sl_inspect_sb_append(out, "fault(");
     sl_inspect_str(out, s);
     sl_inspect_sb_append_n(out, ")", 1);
+#ifdef SL_MEM_TRITIER
+    sl_release_str(s); /* copied into the builder */
+#endif
 }
 
 /* A peer renders the way println already shows it (1.2.3.4:5678),

@@ -1,0 +1,57 @@
+#!/bin/sh
+# The concurrency tests under ThreadSanitizer (slangc --race), N runs each.
+# A report fails the run unless tests/tsan.supp suppresses it (each entry
+# there has a reason). Linux only, where the CI job runs it; the macOS runs
+# were not made reliable.
+#
+#   tests/race.sh [runs]     RACE_TESTS="a b" to run only those
+set -u
+runs=${1:-3}
+if [ "$(uname -s)" != Linux ]; then
+    echo "SKIP race tests (ThreadSanitizer runs on Linux only)"
+    exit 0
+fi
+tests=${RACE_TESTS:-"
+    rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared
+    rc_sync_objects rc_join_dropped rc_orc_cycles rc_leak_paths
+    httpc_reverse_proxy http2_unified_tls tls_ctx_free
+    chan_recv_promoted
+    spawn_call_args spawn_churn spawn_fn_values spawn_isolation
+    spawn_join_local spawn_join_marking
+    select select_send_escapes select_stress select_timeout
+    sched_runnext sched_wakeup
+    gc_stress json_deep_nesting bytes_global
+    stack_grow big_frame
+"}
+work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan.supp:halt_on_error=0:exitcode=0${TSAN_OPTIONS:+:$TSAN_OPTIONS}"
+export TSAN_OPTIONS
+
+fail=0
+for name in $tests; do
+    bin="$work/$name"
+    if ! ./slangc "tests/$name/main.sl" --race -o "$bin" >"$work/$name.build" 2>&1; then
+        echo "FAIL $name (race build)"; tail -5 "$work/$name.build"; fail=1; continue
+    fi
+    bad=0
+    i=1
+    while [ "$i" -le "$runs" ]; do
+        timeout 300 "$bin" </dev/null >"$work/$name.out" 2>"$work/$name.err"
+        if grep -q "WARNING: ThreadSanitizer" "$work/$name.err"; then
+            echo "FAIL $name (run $i/$runs: ThreadSanitizer report)"
+            grep -A30 "WARNING: ThreadSanitizer" "$work/$name.err" | head -40
+            bad=1; break
+        fi
+        if [ -f "tests/$name/expected.txt" ] &&
+                ! diff -q "tests/$name/expected.txt" "$work/$name.out" >/dev/null; then
+            echo "FAIL $name (run $i/$runs: output mismatch)"
+            diff "tests/$name/expected.txt" "$work/$name.out" | head -10
+            bad=1; break
+        fi
+        i=$((i + 1))
+    done
+    if [ "$bad" -eq 0 ]; then echo "PASS $name ($runs runs)"; else fail=1; fi
+done
+if [ "$fail" -ne 0 ]; then echo "race tests failed"; exit 1; fi
+echo "all race tests passed"

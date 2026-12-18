@@ -2210,9 +2210,14 @@ static int build(const char *input, const char *outname, int emit_c,
         sb_append(&ltail, " -static");
 
     const char *release_flags = " -O3 -fwrapv ";
+    /* SL_RC_NO_TCACHE: the RC allocator's per-worker cache is shared by
+       every task that runs on a worker, and TSan sees each task as a
+       fiber of its own, so two tasks reusing a cached block on one thread
+       read as a race. Every block goes straight to malloc/free instead,
+       which TSan understands. */
     const char *race_flags =
         " -O1 -g1 -fno-omit-frame-pointer -fsanitize=thread -fwrapv "
-        "-DSL_RACE_BUILD=1 -DSL_DEV_BUILD=1 ";
+        "-DSL_RACE_BUILD=1 -DSL_RC_NO_TCACHE=1 -DSL_DEV_BUILD=1 ";
     const char *asan_flags =
         " -O1 -g -fno-omit-frame-pointer -fsanitize=address -fwrapv "
         "-DSL_RC_NO_TCACHE=1 -DSL_DEV_BUILD=1 ";

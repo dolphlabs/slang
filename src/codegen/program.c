@@ -2934,10 +2934,11 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     gen_main_body_checked(cg, pkgs[main_index].prog->main_body);
     emit_scope_drops(cg, 0);
     if (g_mem_mode == SL_MEM_MODE_TRITIER && g_mem_verify) {
+        emit_line(cg, "    sl_rt_verify_wait(2000000000LL);");
         emit_line(cg, "    sl_t2_arena_destroy(sl_task_arena());");
         emit_line(cg, "    sl_orc_shutdown_thread();");
         emit_line(cg, "    sl_rc_flush_tcache();");
-        emit_line(cg, "    if (sl_mem_verify_check()) exit(1);");
+        emit_line(cg, "    if (sl_rt_mem_verify_exit()) exit(1);");
     }
     emit_line(cg, "    exit(0); /* main()'s own sl_ctx_switch never returns */");
     emit_line(cg, "}");

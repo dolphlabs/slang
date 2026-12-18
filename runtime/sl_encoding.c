@@ -135,6 +135,14 @@ static char *sl_enc_msg(char *buf, size_t bufn, const char *what,
  * to be filled in place -- passing NULL with a nonzero length memcpys
  * from NULL. The decoders below know the exact output size up front and
  * write every byte of it, so they allocate the same shape directly. */
+/* A decoder's output is released when the input turns out to be invalid:
+ * it leaked on every rejected input. */
+#ifdef SL_MEM_TRITIER
+#define SL_ENC_DROP(b) sl_release((void *)(b))
+#else
+#define SL_ENC_DROP(b) ((void)(b))
+#endif
+
 static sl_bytes *sl_enc_bytes_raw(long long n) {
     return sl_bytes_alloc(n);
 }
@@ -201,9 +209,9 @@ SL_API sl_res_bytes_str *sl_encoding_hex_decode(const char *s) {
         int lo = sl_enc_hex_digit((unsigned char)s[i + 1]);
         if (hi < 0 || lo < 0) {
             char m[128];
-            return sl_enc_err_bytes(
+            { SL_ENC_DROP(out); return sl_enc_err_bytes(
                 sl_enc_msg(m, sizeof(m), "hex_decode: not a hex digit",
-                           (long long)(hi < 0 ? i : i + 1)));
+                           (long long)(hi < 0 ? i : i + 1))); }
         }
         out->ptr[i / 2] = (unsigned char)((hi << 4) | lo);
     }
@@ -288,8 +296,8 @@ static sl_res_bytes_str *sl_enc_b64_decode(const char *s, const char *alpha,
             if (d[k] < 0) {
                 char m[96], full[160];
                 snprintf(m, sizeof(m), "%s: byte not in the alphabet", who);
-                return sl_enc_err_bytes(
-                    sl_enc_msg(full, sizeof(full), m, (long long)(i + k)));
+                { SL_ENC_DROP(out); return sl_enc_err_bytes(
+                    sl_enc_msg(full, sizeof(full), m, (long long)(i + k))); }
             }
         }
         unsigned v = ((unsigned)d[0] << 18) | ((unsigned)d[1] << 12) |
@@ -305,8 +313,8 @@ static sl_res_bytes_str *sl_enc_b64_decode(const char *s, const char *alpha,
             if (d[k] < 0) {
                 char m[96], full[160];
                 snprintf(m, sizeof(m), "%s: byte not in the alphabet", who);
-                return sl_enc_err_bytes(
-                    sl_enc_msg(full, sizeof(full), m, (long long)(i + k)));
+                { SL_ENC_DROP(out); return sl_enc_err_bytes(
+                    sl_enc_msg(full, sizeof(full), m, (long long)(i + k))); }
             }
         }
         unsigned v = ((unsigned)d[0] << 18) | ((unsigned)d[1] << 12) |
@@ -419,7 +427,10 @@ static sl_res_str_str *sl_enc_decode_str(const char *s, int plus_space) {
     char *out = (char *)sl_gc_alloc(n + 1, NULL);
     const char *err = NULL;
     long long m = sl_enc_unpercent(s, n, plus_space, out, &err);
-    if (m < 0) return sl_enc_err_str(err);
+    if (m < 0) {
+        SL_ENC_DROP(out);
+        return sl_enc_err_str(err);
+    }
     out[m] = 0;
     return sl_enc_ok_str(out);
 }
@@ -503,7 +514,10 @@ SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
         size_t rawv = ve - vs;
         char *val = (char *)sl_gc_alloc(rawv + 1, NULL);
         long long vn = sl_enc_unpercent(q + vs, rawv, 1, val, &err);
-        if (vn < 0) return o; /* present but undecodable: report absent */
+        if (vn < 0) {
+            SL_ENC_DROP(val); /* present but undecodable: report absent */
+            return o;
+        }
         val[vn] = 0;
         o->has = true;
         o->v = val;
@@ -531,7 +545,10 @@ SL_API sl_arr *sl_encoding_query_keys(const char *url) {
         char *k = (char *)sl_gc_alloc(rawk + 1, NULL);
         const char *err = NULL;
         long long kn = sl_enc_unpercent(q + ks, rawk, 1, k, &err);
-        if (kn < 0) continue; /* skip a malformed key, keep the rest */
+        if (kn < 0) { /* skip a malformed key, keep the rest */
+            SL_ENC_DROP(k);
+            continue;
+        }
         k[kn] = 0;
         sl_arr_push(out, &k, sizeof(char *));
     }
@@ -957,7 +974,7 @@ static sl_res_bytes_str *sl_enc_b32_decode(const char *s, const char *alpha, int
     if (bad) {
         char m[160];
         snprintf(m, sizeof(m), "%s: %s", who, bad);
-        return sl_enc_err_bytes(m);
+        { SL_ENC_DROP(out); return sl_enc_err_bytes(m); }
     }
     return sl_enc_ok_bytes(out);
 }

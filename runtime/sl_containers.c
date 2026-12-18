@@ -2215,6 +2215,9 @@ SL_API void sl_fault_print(sl_fault f, int newline) {
         puts(s);
     else
         fputs(s, stdout);
+#ifdef SL_MEM_TRITIER
+    sl_release_str(s); /* built to print, nobody else's */
+#endif
 }
 
 /* SL_DEV_DECL_BEGIN */

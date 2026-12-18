@@ -1834,8 +1834,7 @@ SL_API void sl_reactor_start(void) {
     EV_SET(&kev, SL_REACTOR_POLL_BREAK_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
     if (kevent(sl_reactor_fd, &kev, 1, NULL, 0, NULL) == 0 &&
         !getenv("SLANG_NO_WORKER_POLL")) {
-        sl_rt_netpoll_break_hook = sl_net_poll_break;
-        sl_rt_netpoll_hook = sl_net_worker_poll;
+        SL_SET_NETPOLL_HOOKS(sl_net_worker_poll, sl_net_poll_break);
     }
 #else
     sl_reactor_fd = epoll_create1(EPOLL_CLOEXEC);
@@ -1877,8 +1876,7 @@ SL_API void sl_reactor_start(void) {
         ev.data.ptr = &sl_poll_break_token;
         armed &= epoll_ctl(sl_poll_outer_fd, EPOLL_CTL_ADD, sl_poll_break_efd, &ev) == 0;
         if (armed && !getenv("SLANG_NO_WORKER_POLL")) {
-            sl_rt_netpoll_break_hook = sl_net_poll_break;
-            sl_rt_netpoll_hook = sl_net_worker_poll;
+            SL_SET_NETPOLL_HOOKS(sl_net_worker_poll, sl_net_poll_break);
         }
     }
 #endif

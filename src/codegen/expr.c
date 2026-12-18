@@ -1128,7 +1128,8 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
     static const char *const all[] = {
         "len", "to_int", "to_float", "to_bytes", "has", "del", "inspect",
         "to_le", "to_be", "from_le", "from_be", "err_of", "join_wait",
-        "chan_recv", "chan_close", "mutex_lock", "mutex_unlock", NULL,
+        "chan_recv", "chan_close", "mutex_lock", "mutex_unlock",
+        "wire_put", "wire_put_bytes", NULL,
     };
     for (int k = 0; all[k]; k++)
         if (!strcmp(name, all[k]))

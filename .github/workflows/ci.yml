@@ -165,6 +165,52 @@ jobs:
       - name: Concurrency tests under AddressSanitizer
         run: tests/sanitize.sh 20
 
+  # Every test under --mem-verify: none may end with live RC blocks unless
+  # tests/leaks_allow.txt lists it with a reason. Under reference counting
+  # a leak is silent -- no crash, just a server that grows -- so this is
+  # the only thing that notices one.
+  leaks:
+    name: leaks (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libsqlite3-dev \
+            zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
+
+      - name: Build slangc
+        run: make slangc
+
+      - name: Every test under --mem-verify
+        run: tests/leaks.sh 4
+
+  # The concurrency tests under ThreadSanitizer (slangc --race), 3 runs
+  # each. A report fails unless tests/tsan.supp lists it with a reason.
+  race:
+    name: race (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libsqlite3-dev \
+            zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
+
+      - name: Build slangc
+        run: make slangc
+
+      - name: Concurrency tests under ThreadSanitizer
+        run: tests/race.sh 3
+
   # The pg driver against a real Postgres, in cleartext and over TLS with
   # a verified certificate. A separate job because it needs Docker, which
   # the macOS runners lack; `make test` covers the driver everywhere

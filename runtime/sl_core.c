@@ -151,6 +151,20 @@ static void (*sl_rt_io_kick_hook)(void) = NULL;
  * one asleep in it when work is queued. */
 static int (*sl_rt_netpoll_hook)(int block) = NULL;
 static void (*sl_rt_netpoll_break_hook)(void) = NULL;
+/* Set once by the reactor's start, after the workers are already running,
+ * and read by every worker on every idle turn: atomics, release on the
+ * store and acquire on the load, so a worker either sees no hook or a
+ * complete one. Plain accesses were a data race (ThreadSanitizer). */
+typedef int (*sl_rt_netpoll_fn)(int);
+typedef void (*sl_rt_netbreak_fn)(void);
+#define SL_NETPOLL_HOOK() \
+    ((sl_rt_netpoll_fn)__atomic_load_n(&sl_rt_netpoll_hook, __ATOMIC_ACQUIRE))
+#define SL_NETBREAK_HOOK() \
+    ((sl_rt_netbreak_fn)__atomic_load_n(&sl_rt_netpoll_break_hook, __ATOMIC_ACQUIRE))
+#define SL_SET_NETPOLL_HOOKS(poll, brk) do { \
+    __atomic_store_n(&sl_rt_netpoll_break_hook, (brk), __ATOMIC_RELEASE); \
+    __atomic_store_n(&sl_rt_netpoll_hook, (poll), __ATOMIC_RELEASE); \
+} while (0)
 /* CLOCK_MONOTONIC ns when a worker last finished a poll of the reactor's
  * set (sl_net_worker_poll). Busy workers poll when it is SL_NETPOLL_BUSY_NS
  * old (sl_worker_run_loop), and the reactor thread stays out of epoll_wait
@@ -1896,9 +1910,9 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
            same report and the same err a joined task's panic gives,
            then back to where the call began. The frames in between are
            abandoned, exactly as a panicking task's are. */
-        static int quiet_r = -1;
-        if (quiet_r < 0)
-            quiet_r = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
+        /* read each time: a static set lazily by whichever task panics
+           first was written by two at once (ThreadSanitizer) */
+        int quiet_r = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
         if (!(quiet_r && t->join))
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
         if (t->join)
@@ -1910,9 +1924,7 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
            report, and the runner prints it; saying it here too would print
            every failure twice. Only when something is joining: a
            fire-and-forget task's panic has no other place to be seen. */
-        static int quiet = -1;
-        if (quiet < 0)
-            quiet = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
+        int quiet = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
         if (!(quiet && t->join))
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
         if (t->join) {
