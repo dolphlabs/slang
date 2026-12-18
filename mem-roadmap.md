@@ -122,10 +122,12 @@ exit. This outranks everything below: on a server, every request leaks.
         does not see (value structs have no visit function). Tests:
         `rc_gc_box` (`--mem-verify`, ASan), `escape_roots`,
         `gc_nested_literal`.
-  - [ ] A local borrowed by a `defer` (`defer f(&y)`) is never dropped:
-        dropping it before the deferred call runs would be a use-after-free,
-        so drops must move after the function's defers
-        (`defer_gc_remediation`).
+  - [x] `defer_gc_remediation` was thought to leak a local a `defer`
+        borrows; the locals are dropped after the defers run. The leaks
+        were two other things: a deferred call's result was discarded
+        unreleased (`defer f(&b)` with f returning a str), and a store
+        through a `&mut`, `own` or `gc` pointer (`*r = *r + x`) never
+        released the value it overwrote. Test: `rc_defer_deref`.
   - [ ] Two single-block leaks not yet explained: `json_int_exact`,
         `pkg_native_resolution`.
   - [ ] The ~35 network tests on the allowlist were not reviewed one by
