@@ -128,11 +128,25 @@ exit. This outranks everything below: on a server, every request leaks.
         unreleased (`defer f(&b)` with f returning a str), and a store
         through a `&mut`, `own` or `gc` pointer (`*r = *r + x`) never
         released the value it overwrote. Test: `rc_defer_deref`.
-  - [ ] Two single-block leaks not yet explained: `json_int_exact`,
-        `pkg_native_resolution`.
-  - [ ] The ~35 network tests on the allowlist were not reviewed one by
-        one: each should either stop its tasks before `main` returns or be
-        shown to hold only what its running tasks use.
+  - [x] The unexplained allowlist entries (`redis` ~830 blocks, the
+        network and TLS tests, `value_opts`, `json_deep_nesting`), traced
+        with `SLANG_MEM_TRACE=1` (a `--mem-verify` build lists every live
+        block: type, size, first bytes, allocation backtrace):
+        - ORC root buffers were per thread; a block released to 0 while
+          buffered waited for that thread's next collection (256 roots).
+          They are per task now (`sl_task.orc`), collected as the task
+          finishes (`sl_orc_task_done`). Per-thread buffers were also a
+          memory-safety bug: a task that moved left its roots behind, and
+          the worker it left ran trial deletion over objects the task was
+          still using (ThreadSanitizer, `httpc_reverse_proxy`).
+        - A shared object is never in a root buffer: sharing it takes it
+          out (`sl_mark_shared_deep`, `sl_orc_forget_root`), so no
+          collection reads a header another task's atomic counts move.
+          Test: `rc_orc_shared_root`.
+        - `link.send_bytes` and `json.encode` released no temporary
+          argument; pg bytes cells decoded for the JSON path leaked; TLS
+          and dial errors were copied from a message nothing freed.
+        The allowlist now holds only the tests that panic on purpose.
   - **Done when:** the allowlist holds only tests whose live blocks are
     explained by work still running at exit.
 
@@ -168,12 +182,15 @@ luck.
         and its per-thread internals are not instrumented (`SL_NO_TSAN`):
         TSan models each task as a fiber, so per-worker state looked shared.
         Fixed on the way: the netpoll hooks are atomics (set after the
-        workers start); the panic path's lazily set statics. Suppressed,
-        with reasons, in `tests/tsan.supp`: a task reading its worker's
-        thread-locals (the same fiber artifact), and two reactor/run-queue
-        reports still to review (`sl_reactor_wait_epoch`,
-        `sl_runq_ready_to`). `stack_grow_hoisted` still hangs under TSan
-        and is left out.
+        workers start); the panic path's lazily set statics. The three
+        suppressions `tests/tsan.supp` held (a task reading its worker's
+        thread-locals, `sl_reactor_wait_epoch`, `sl_runq_ready_to`) were
+        one fiber artifact: tasks were switched in without
+        synchronisation, so the worker's own writes looked unordered with
+        the task. Switching in now synchronises (switching out still does
+        not, so tasks get no order from sharing a worker); the file is
+        empty and race.sh passed 10 runs of every test.
+        `stack_grow_hoisted` still hangs under TSan and is left out.
   - [x] **Done check:** with the three RC-value share barriers removed,
         `tests/sanitize.sh` reports a heap-use-after-free in
         `rc_value_share` (run 4 of 20), and the plain build fails 8/20.
