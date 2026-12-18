@@ -565,11 +565,15 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
 /* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
 #ifdef SL_ORC_ENABLED
 SL_API void sl_orc_register_root(void *p);
+SL_API void sl_orc_forget_root(void *p);
 static inline void sl_orc_possible_root(void *p) {
     sl_orc_register_root(p);
 }
 #else
 static inline void sl_orc_possible_root(void *p) {
+    (void)p;
+}
+static inline void sl_orc_forget_root(void *p) {
     (void)p;
 }
 #endif
@@ -680,6 +684,12 @@ SL_API void sl_mark_shared_deep(void *p) {
     sl_hdr *h = sl_hdr_of(p);
     if (h->flags & (SL_HDR_SHARED | SL_HDR_ARENA))
         return;
+    /* A shared object is never in a root buffer: trial deletion over it
+       would race the other tasks' atomic counts, and a buffer holds only
+       what its own task alone touches. This task owns p until it is
+       shared, so p can only be in this task's buffer. */
+    if (h->flags & SL_HDR_IN_ROOTS)
+        sl_orc_forget_root(p);
     h->flags |= SL_HDR_SHARED;
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.share_promotions, 1, __ATOMIC_RELAXED);

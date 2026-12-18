@@ -191,6 +191,21 @@ typedef struct sl_safepoint {
 
 typedef struct sl_gc_obj sl_gc_obj;
 
+/* A cycle collector root buffer (sl_orc.c). Each task has its own, and so
+ * does each thread for what it releases outside any task. A non-shared
+ * object is only ever touched by the task that owns it, so only that task
+ * may run trial deletion over it. The buffers were per thread once: a
+ * task that moved left its roots behind, and the worker it left ran a
+ * collection over them -- lowering counts in objects the task was still
+ * using on another worker (ThreadSanitizer, httpc_reverse_proxy). */
+typedef struct sl_orc_state {
+    void **roots;
+    size_t len;
+    size_t cap;
+    size_t threshold;
+} sl_orc_state;
+#define SL_ORC_STATE_DEFINED 1
+
 /* Tier 11 first slice: the struct that will eventually be a real
  * scheduled task (src/codegen/runtime_sched.c has the rest of that
  * machinery -- context switch, growable stack, grow-and-relocate).
@@ -402,6 +417,7 @@ typedef struct sl_task {
     const void *asan_nat_bottom;  /* that worker's native stack, as ASan */
     size_t asan_nat_size;         /* reported it when t was switched in */
 #endif
+    sl_orc_state orc;             /* this task's cycle roots (sl_orc.c) */
 } sl_task;
 
 /* A protected call's way back (sl_protect_run). `regs` is what

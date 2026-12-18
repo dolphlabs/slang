@@ -2283,6 +2283,10 @@ void emit_spawn_trampolines(CG *cg) {
         /* Also decremented inside sl_rt_error's non-main-thread path,
          * since a task that panics never reaches this line -- both
          * paths must decrement exactly once. */
+        /* the task's cycle roots, collected on the task before it is
+           counted finished (sl_orc_task_done) */
+        if (g_mem_mode == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_orc_task_done();");
         emit_line(cg, "sl_rt_active_spawns_dec();");
         /* Tier 11 eighth slice: bracketed -- see sl_rt_error's own
          * identical bracket and comment (runtime_core.c) for the exact
