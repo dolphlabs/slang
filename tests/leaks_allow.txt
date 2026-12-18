@@ -11,9 +11,6 @@ flags                    panics on purpose (inline-joined tasks)
 spawn_join_local         panics on purpose
 joined_spawn_protect     panics on purpose
 #
-# Known gaps (mem-roadmap.md, Phase 0).
-defer_gc_remediation     a local borrowed by a defer is not dropped
-#
 # Leaks with a known allocation site, not yet fixed (1-5 blocks each).
 http_date                leak: strings_join_bytes via builder finish (http.write_static)
 http_write_arena         leak: strings.bytes_zero in http.serialize_sized
