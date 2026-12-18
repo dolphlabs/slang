@@ -12,8 +12,6 @@ spawn_join_local         panics on purpose
 joined_spawn_protect     panics on purpose
 #
 # Known gaps (mem-roadmap.md, Phase 0).
-escape_roots             gc T boxes are not reference counted
-gc_nested_literal        gc T boxes are not reference counted
 defer_gc_remediation     a local borrowed by a defer is not dropped
 #
 # Leaks with a known allocation site, not yet fixed (1-5 blocks each).

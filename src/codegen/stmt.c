@@ -1608,9 +1608,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_redecl_check(cg, s->as.let.name, s->line);
             var_push(cg, s->as.let.name, t);
             cg->vars.items[cg->vars.count - 1].stack = 1;
-            StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t) : NULL;
+            StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t)
+                                : w == TW_GC ? struct_find_canon(cg, inner)
+                                             : NULL;
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sd_hdr &&
-                sd_hdr->is_gc) {
+                (sd_hdr->is_gc || w == TW_GC)) {
                 /* A gc struct on this frame still gets the header every RC
                    block has, flagged SL_HDR_ARENA, so whatever reaches it
                    through the pointer -- a callee's store barrier reading
@@ -1634,9 +1636,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             emit_drop_flag(cg, s->as.let.name);
             if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                StructDef *sd_stk = struct_find_canon(cg, t);
+                StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
                 VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv && sd_stk && sd_stk->is_gc && struct_has_rc_fields(cg, sd_stk))
+                if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
+                    struct_has_rc_fields(cg, sd_stk))
                     lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
             }
             break;
