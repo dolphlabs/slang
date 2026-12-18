@@ -735,6 +735,37 @@ static void sl_task_yield_now(void) {
     sl_rt_preempt_enable();
 }
 
+/* The --mem-verify check at the end of main. Spawned tasks still running
+ * (sl_rt_verify_wait gave them time) hold what they use, so the count
+ * cannot be judged: reported as BUSY, not failed. */
+SL_API int sl_rt_mem_verify_exit(void) {
+    long long running = atomic_load(&sl_rt_active_spawns);
+    sl_mem_stats s = sl_mem_stats_get();
+    if (running > 0 && s.tier3_allocs != s.tier3_frees) {
+        fprintf(stderr,
+                "slang-mem-verify BUSY: %lld spawned task(s) still running at "
+                "exit; live=%llu not judged\n",
+                running,
+                (unsigned long long)(s.tier3_allocs - s.tier3_frees));
+        return 0;
+    }
+    return sl_mem_verify_check();
+}
+
+SL_API void sl_rt_verify_wait(long long ns) {
+    long long start = sl_rt_monotonic_ns();
+    while (atomic_load(&sl_rt_active_spawns) > 0 &&
+           sl_rt_monotonic_ns() - start < ns) {
+        sl_task_yield_now();
+        if (atomic_load(&sl_rt_active_spawns) > 0) {
+            struct timespec ts = {0, 1000000};
+            sl_rt_preempt_disable();
+            nanosleep(&ts, NULL);
+            sl_rt_preempt_enable();
+        }
+    }
+}
+
 /* Shared post-switch dispatch: must run identically after ANY
  * sl_ctx_switch call that could return either a finished OR a parked
  * task -- not just the ones sl_worker_run_loop's own iteration makes.

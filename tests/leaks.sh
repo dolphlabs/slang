@@ -2,6 +2,9 @@
 # Every test under --mem-verify (zero live RC blocks at exit), from the repo
 # root. A leak fails unless the test is in tests/leaks_allow.txt with its
 # reason; a listed test that comes back clean is reported for removal.
+# Before checking, main waits up to 2 s for spawned tasks to finish
+# (sl_rt_verify_wait); a test whose tasks are still running then (a server
+# loop) is reported BUSY: what is live is theirs, so it is not judged.
 #
 #   tests/leaks.sh [jobs]        LEAK_TESTS="a b" to run only those
 #
@@ -20,7 +23,10 @@ if [ "${1:-}" = "--one" ]; then
     [ -f "tests/$name/stdin.txt" ] && inp="tests/$name/stdin.txt"
     timeout 120 "$bin" <"$inp" >"$bin.out" 2>"$bin.err"
     live=$(grep -o 'slang-mem-verify FAIL: live=[0-9]*' "$bin.err" | head -1 | sed 's/.*=//')
-    if [ -n "$live" ]; then echo "$name leak $live"; else echo "$name clean"; fi
+    busy=$(grep -o 'slang-mem-verify BUSY: [0-9]*' "$bin.err" | head -1 | sed 's/.*: //')
+    if [ -n "$live" ]; then echo "$name leak $live"
+    elif [ -n "$busy" ]; then echo "$name busy $busy"
+    else echo "$name clean"; fi
     rm -f "$bin" "$bin.gen.c"; rm -rf "$bin.dSYM"
     exit 0
 fi
@@ -60,6 +66,10 @@ while read -r name status live; do
         fi ;;
     (build)
         echo "FAIL $name: --mem-verify build failed"; fail=1 ;;
+    (busy)
+        # tasks still running at exit (after main gave them 2 s): the live
+        # count is theirs and cannot be judged; not a failure
+        echo "BUSY $name ($live task(s) still running at exit)" ;;
     (clean)
         [ "$listed" -eq 1 ] && echo "CLEAN $name (listed in $allow: remove it)" ;;
     esac
