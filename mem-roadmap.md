@@ -190,7 +190,10 @@ luck.
         the task. Switching in now synchronises (switching out still does
         not, so tasks get no order from sharing a worker); the file is
         empty and race.sh passed 10 runs of every test.
-        `stack_grow_hoisted` still hangs under TSan and is left out.
+        `stack_grow_hoisted`, which hung under TSan on every run (5/5 on
+        main), runs in race.sh again: with only the synchronising switch
+        applied to main it stopped hanging (0/5; 20/20 clean on this
+        branch).
   - [x] **Done check:** with the three RC-value share barriers removed,
         `tests/sanitize.sh` reports a heap-use-after-free in
         `rc_value_share` (run 4 of 20), and the plain build fails 8/20.
