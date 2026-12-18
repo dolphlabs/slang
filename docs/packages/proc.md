@@ -126,6 +126,10 @@ working directory as `result[str, str]`.
 
 ### `proc.arena_reset()`
 
+### `proc.arena_scope_enter()`
+
+### `proc.arena_scope_exit()`
+
 ### `proc.arena_live_bytes() -> int`
 
 ### `proc.arena_peak_bytes() -> int`

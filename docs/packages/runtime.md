@@ -67,7 +67,7 @@ Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at re
 
 ### `fn arena_scope(body: fn())`
 
-Run `body` inside a Tier 2 arena scope and rewind the current task's bump arena when it completes.
+Run `body` inside a nested Tier 2 arena scope and rewind only to the mark saved at entry (safe even when callers hold live arena values).
 
 ### `fn pprof_text(path: str) -> result[str, str]`
 

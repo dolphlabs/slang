@@ -378,7 +378,11 @@ primitives above, built on OpenSSL (linked automatically, and only
 when a program actually calls one of these — a plain-TCP `net`
 program stays dependency-free). A `SSL_CTX`-equivalent config is
 created once (`tls_server_ctx` / `tls_client_ctx`) and reused across
-many connections; each connection is a separate `rawptr` handle.
+many connections; each connection is a separate `rawptr` handle. A
+context you no longer need is freed with `net.tls_ctx_free(ctx)`: each
+connection keeps its own reference, so freeing the context while
+connections made from it are still open is safe. A context made for a
+single connection can be freed right after `tls_dial` / `tls_upgrade`.
 
 ```slang
 import "net";
@@ -5280,14 +5284,14 @@ actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
 - [multipart](packages/multipart.md) -- source package, 19 public items
 - [mysql](packages/mysql.md) -- source package, 49 public items
 - [nats](packages/nats.md) -- source package, 31 public items
-- [net](packages/net.md) -- compiler-provided, 99 public items
+- [net](packages/net.md) -- compiler-provided, 100 public items
 - [oidc](packages/oidc.md) -- source package, 15 public items
 - [os](packages/os.md) -- compiler-provided, 18 public items
 - [otp](packages/otp.md) -- source package, 10 public items
 - [outbox](packages/outbox.md) -- source package, 5 public items
 - [pg](packages/pg.md) -- source package, 58 public items
 - [pool](packages/pool.md) -- source package, 11 public items
-- [proc](packages/proc.md) -- compiler-provided, 18 public items
+- [proc](packages/proc.md) -- compiler-provided, 20 public items
 - [protobuf](packages/protobuf.md) -- source package, 40 public items
 - [proxyproto](packages/proxyproto.md) -- source package, 6 public items
 - [rand](packages/rand.md) -- source package, 15 public items
