@@ -380,6 +380,8 @@ static void sl_jplace(sl_jframe *f, sl_json_val *val) {
     sl_jstore_barrier(v);
 }
 
+SL_API void sl_json_tree_free(sl_json_val *root);
+
 static sl_json_val *sl_jparse_value(sl_jparser *p) {
     sl_jframe *st = NULL;     /* open containers, innermost last */
     long long n = 0, cap = 0; /* its depth and capacity */
@@ -479,6 +481,9 @@ static sl_json_val *sl_jparse_value(sl_jparser *p) {
         sl_jskip_ws(p);
         if (sl_jnext(p) != ':') {
             sl_jerr(p, "expected ':' after object key");
+#ifdef SL_MEM_TRITIER
+            sl_release_str(k);
+#endif
             goto fail;
         }
         sl_jreserve(f);
@@ -501,8 +506,82 @@ done:
 fail:
     /* the recursive parser undid each open level's depth on its way out */
     p->depth -= n;
+    /* What was built so far is nobody's: a depth-limit or syntax error
+       used to leak the whole partial tree. */
+    sl_json_tree_free(root);
     root = NULL;
     goto done;
+}
+
+/* Frees a tree sl_json_parse built: every node, its item and key arrays,
+ * and its strings (each decoder that keeps one takes its own reference).
+ * Iterative, with a heap stack: a tree can be as deep as the parser's own
+ * limit allows, and this may run on an 8 KB task stack. The tree is private
+ * to the decode that parsed it; nothing else points into it. Under the
+ * tracing collector it was garbage once the decode returned; under RC it
+ * leaked whole, on every json.decode the direct decoder declined. */
+SL_API void sl_json_tree_free(sl_json_val *root) {
+#ifdef SL_MEM_TRITIER
+    if (!root)
+        return;
+    size_t cap = 64, n = 0;
+    sl_rt_preempt_disable();
+    sl_json_val **stack = (sl_json_val **)malloc(cap * sizeof(*stack));
+    sl_rt_preempt_enable();
+    if (!stack)
+        abort();
+    stack[n++] = root;
+    while (n > 0) {
+        sl_json_val *v = stack[--n];
+        if (!v)
+            continue;
+        long long kids = 0;
+        sl_json_val **items = NULL;
+        switch (v->kind) {
+        case SL_JV_NUM:
+            sl_release_str(v->as.num.text);
+            break;
+        case SL_JV_STR:
+            sl_release_str(v->as.str);
+            break;
+        case SL_JV_ARR:
+            items = v->as.arr.items;
+            kids = items ? v->as.arr.len : 0;
+            break;
+        case SL_JV_OBJ:
+            items = v->as.obj.vals;
+            kids = items ? v->as.obj.len : 0;
+            if (v->as.obj.keys) {
+                for (long long i = 0; i < v->as.obj.len; i++)
+                    sl_release_str(v->as.obj.keys[i]);
+                sl_rc_free_block(v->as.obj.keys);
+            }
+            break;
+        default:
+            break;
+        }
+        if (n + (size_t)kids > cap) {
+            while (n + (size_t)kids > cap)
+                cap *= 2;
+            sl_rt_preempt_disable();
+            sl_json_val **ns = (sl_json_val **)realloc(stack, cap * sizeof(*stack));
+            sl_rt_preempt_enable();
+            if (!ns)
+                abort();
+            stack = ns;
+        }
+        for (long long i = 0; i < kids; i++)
+            stack[n++] = items[i];
+        if (items)
+            sl_rc_free_block(items);
+        sl_rc_free_block(v);
+    }
+    sl_rt_preempt_disable();
+    free(stack);
+    sl_rt_preempt_enable();
+#else
+    (void)root;
+#endif
 }
 
 SL_API sl_json_val *sl_json_parse(const char *s, long long len, char **errmsg) {
@@ -513,6 +592,7 @@ SL_API sl_json_val *sl_json_parse(const char *s, long long len, char **errmsg) {
     if (p.pos != p.len) {
         sl_jerr(&p, "trailing garbage after JSON value");
         *errmsg = p.err;
+        sl_json_tree_free(v);
         return NULL;
     }
     *errmsg = NULL;
@@ -561,6 +641,12 @@ SL_API char *sl_json_wrap_err(const char *ctx, char *inner) {
     sl_rt_preempt_disable();
     snprintf(m, n, "%s: %s", ctx, inner);
     sl_rt_preempt_enable();
+    /* Every caller replaces `inner` with the result (*err = wrap(.., *err)):
+       a deep path's message was rebuilt once per level and each copy
+       leaked, 2 MB for one 511-deep error. */
+#ifdef SL_MEM_TRITIER
+    sl_release_str(inner);
+#endif
     return m;
 }
 
@@ -590,6 +676,10 @@ SL_API bool sl_json_dec_str(sl_json_val *v, const char **out, char **err) {
         return false;
     }
     *out = v->as.str;
+#ifdef SL_MEM_TRITIER
+    /* The tree keeps its own reference (sl_json_tree_free releases it). */
+    sl_retain_str(v->as.str);
+#endif
     return true;
 }
 

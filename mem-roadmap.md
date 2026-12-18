@@ -15,10 +15,9 @@ Running every test under `--mem-verify` (zero live RC blocks at exit) on
 exit. This outranks everything below: on a server, every request leaks.
 
 - [ ] **0. Temporaries and container ownership.** Progress: 219 → 159 →
-  109 leaking tests (2026-12-17 sweep; 5 more need fixtures the sweep does
-  not set up). Largest left, about 6-7 MB each: `method_recv_gc`,
-  `json_deep_nesting`, `audit_roots`, `json_wide`, `math_big`; then
-  `escape_roots`, `compress_modern`, `spawn_join_local`.
+  109 → 82 leaking tests of 318 (5 more need fixtures the sweep does not
+  set up). Many of the 82 are small: values held by top-level globals at
+  exit, locals of tasks that panic, and tests that need a live server.
   - [x] A fresh RC value that is only read is released after the read:
         comparison operands, `print`/`println` arguments, discarded
         results (`f();`), arguments of builtins that only read them
@@ -75,6 +74,30 @@ exit. This outranks everything below: on a server, every request leaks.
         copy nothing dropped.
   - [x] `break` / `continue` dropped only the innermost block's locals,
         not the loop body's: `let p = m[k]; if c { continue; }` leaked `p`.
+  - [x] Third batch (sweep follow-up):
+        - method calls release a temporary receiver and temporary arguments
+          (`mk(1).total(mk(2))`; `method_recv_gc` leaked 84,000 blocks);
+        - decoders allocate gc structs with their type id
+          (`gc_struct_alloc_expr`): a raw block's drop never ran, so every
+          `json.decode`d or pg-row struct leaked its fields;
+        - `sl_gc_realloc` frees the block it outgrew (json/inspect
+          builders);
+        - the json fallback tree is freed (`sl_json_tree_free`), also on a
+          parse error, and decoders release what they built when the
+          input is rejected part-way; `sl_json_wrap_err` releases the
+          message it wraps (2 MB for one 511-deep error);
+        - `push` is as fresh as its list (a discarded `push([..], v)`);
+        - `join_wait`, `chan_recv`, `chan_close`, `mutex_lock/unlock`
+          borrow their argument (`join_wait(spawn f())`);
+        - `select`: an arm that did not fire releases its send value; a
+          receive arm's binding owns the value;
+        - tagged enums with RC payloads are RC values (switch on the tag);
+          `switch` owns a fresh scrutinee, and a switch expression is fresh
+          (its arms take references);
+        - zstd/brotli/lz4 free their scratch buffers (`SL_Z_DROP`).
+  - Not codegen leaks, left as they are: a panicking task's locals (no
+    unwinding: `joined_spawn_protect`, `spawn_join_local`), and values
+    held by top-level globals at exit, which `--mem-verify` counts.
   - [ ] Run every test under `--mem-verify` in `run_tests.sh`, with an
         explicit, reviewed list of the ones that may not reach zero
         (tasks still running at exit, intentional caches).

@@ -55,6 +55,16 @@ static sl_res_bytes_str *sl_z_err(const char *msg) {
 
 /* zlib reports a code and sometimes a message; prefer the message,
    because "data error" locates the problem and "-3" does not. */
+/* Scratch output buffers are this file's alone: freed once copied into the
+ * result, when outgrown, and on every error return. Left to a collector
+ * that no longer exists, zstd/brotli/lz4 leaked their buffers on every
+ * call (compress_modern: about 70 KB a round trip). */
+#ifdef SL_MEM_TRITIER
+#define SL_Z_DROP(p) sl_release((void *)(p))
+#else
+#define SL_Z_DROP(p) ((void)(p))
+#endif
+
 static const char *sl_z_why(z_streamp zs, int rc) {
     if (zs && zs->msg) return zs->msg;
     switch (rc) {
@@ -408,9 +418,10 @@ SL_API sl_res_bytes_str *sl_compress_zstd_level(sl_bytes *in, long long level) {
     int is_err = ZSTD_isError(rc);
     const char *why = is_err ? ZSTD_getErrorName(rc) : NULL;
     sl_rt_preempt_enable();
-    if (is_err) return sl_z_err(why ? why : "zstd compress failed");
+    if (is_err) { SL_Z_DROP(buf); return sl_z_err(why ? why : "zstd compress failed"); }
     sl_bytes *b = sl_bytes_alloc((long long)rc);
     if (rc) memcpy(b->ptr, buf, rc);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -450,12 +461,13 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
                 snprintf(m, sizeof(m),
                          "unzstd: output exceeds the %lld byte limit "
                          "(decompression bomb?)", max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -472,7 +484,7 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
             sl_rt_preempt_enable();
             char m[192];
             snprintf(m, sizeof(m), "unzstd: %s", why ? why : "corrupt input");
-            return sl_z_err(m);
+            { SL_Z_DROP(out); return sl_z_err(m); }
         }
         have += zout.pos;
         if (zin.pos == pos_before && zout.pos == 0) {
@@ -480,7 +492,7 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
                 sl_rt_preempt_disable();
                 ZSTD_freeDCtx(dctx);
                 sl_rt_preempt_enable();
-                return sl_z_err("unzstd: truncated input");
+                { SL_Z_DROP(out); return sl_z_err("unzstd: truncated input"); }
             }
             break;
         }
@@ -495,10 +507,11 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
         snprintf(m, sizeof(m),
                  "unzstd: output exceeds the %lld byte limit "
                  "(decompression bomb?)", max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -538,6 +551,7 @@ static sl_res_bytes_str *sl_zstd_stream_step(sl_zstd_writer *w,
             size_t next = cap * 2;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -547,13 +561,14 @@ static sl_res_bytes_str *sl_zstd_stream_step(sl_zstd_writer *w,
         int is_err = ZSTD_isError(rem);
         const char *why = is_err ? ZSTD_getErrorName(rem) : NULL;
         sl_rt_preempt_enable();
-        if (is_err) return sl_z_err(why ? why : "zstd stream failed");
+        if (is_err) { SL_Z_DROP(out); return sl_z_err(why ? why : "zstd stream failed"); }
         have += zout.pos;
         int done = (mode == ZSTD_e_continue) ? (zin.pos == zin.size) : (rem == 0);
         if (done) break;
     }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -627,12 +642,13 @@ SL_API sl_res_bytes_str *sl_compress_zstd_read(void *rv, sl_bytes *chunk) {
                 snprintf(m, sizeof(m),
                          "unzstd: output exceeds the %lld byte limit "
                          "(decompression bomb?)", r->max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -643,7 +659,7 @@ SL_API sl_res_bytes_str *sl_compress_zstd_read(void *rv, sl_bytes *chunk) {
         int is_err = ZSTD_isError(rc);
         const char *why = is_err ? ZSTD_getErrorName(rc) : NULL;
         sl_rt_preempt_enable();
-        if (is_err) return sl_z_err(why ? why : "unzstd: corrupt input");
+        if (is_err) { SL_Z_DROP(out); return sl_z_err(why ? why : "unzstd: corrupt input"); }
         have += zout.pos;
         if (zin.pos == pos_before && zout.pos == 0) break;
     }
@@ -652,11 +668,12 @@ SL_API sl_res_bytes_str *sl_compress_zstd_read(void *rv, sl_bytes *chunk) {
         snprintf(m, sizeof(m),
                  "unzstd: output exceeds the %lld byte limit "
                  "(decompression bomb?)", r->max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     r->produced += (long long)have;
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -703,9 +720,10 @@ SL_API sl_res_bytes_str *sl_compress_brotli_level(sl_bytes *in, long long level)
                                            BROTLI_MODE_GENERIC, inlen, inptr,
                                            &out_len, buf);
     sl_rt_preempt_enable();
-    if (!ok) return sl_z_err("brotli: compress failed");
+    if (!ok) { SL_Z_DROP(buf); return sl_z_err("brotli: compress failed"); }
     sl_bytes *b = sl_bytes_alloc((long long)out_len);
     if (out_len) memcpy(b->ptr, buf, out_len);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -745,12 +763,13 @@ SL_API sl_res_bytes_str *sl_compress_unbrotli(sl_bytes *in, long long max_out) {
                 snprintf(m, sizeof(m),
                          "unbrotli: output exceeds the %lld byte limit "
                          "(decompression bomb?)", max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -770,10 +789,10 @@ SL_API sl_res_bytes_str *sl_compress_unbrotli(sl_bytes *in, long long max_out) {
         BrotliDecoderDestroyInstance(dec);
         sl_rt_preempt_enable();
         if (rc == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT)
-            return sl_z_err("unbrotli: truncated input");
+            { SL_Z_DROP(out); return sl_z_err("unbrotli: truncated input"); }
         char m[192];
         snprintf(m, sizeof(m), "unbrotli: %s", why ? why : "corrupt input");
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
 
     sl_rt_preempt_disable();
@@ -785,10 +804,11 @@ SL_API sl_res_bytes_str *sl_compress_unbrotli(sl_bytes *in, long long max_out) {
         snprintf(m, sizeof(m),
                  "unbrotli: output exceeds the %lld byte limit "
                  "(decompression bomb?)", max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -827,6 +847,7 @@ static sl_res_bytes_str *sl_br_stream_step(sl_br_writer *w,
             size_t next = cap * 2;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -839,12 +860,13 @@ static sl_res_bytes_str *sl_br_stream_step(sl_br_writer *w,
         BROTLI_BOOL is_fin = (op == BROTLI_OPERATION_FINISH && ok)
             ? BrotliEncoderIsFinished(w->enc) : BROTLI_TRUE;
         sl_rt_preempt_enable();
-        if (!ok) return sl_z_err("brotli: stream compress failed");
+        if (!ok) { SL_Z_DROP(out); return sl_z_err("brotli: stream compress failed"); }
         have = cap - avail_out;
         if (avail_in == 0 && !has_more && is_fin) break;
     }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -919,12 +941,13 @@ SL_API sl_res_bytes_str *sl_compress_brotli_read(void *rv, sl_bytes *chunk) {
                 snprintf(m, sizeof(m),
                          "unbrotli: output exceeds the %lld byte limit "
                          "(decompression bomb?)", r->max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -939,7 +962,7 @@ SL_API sl_res_bytes_str *sl_compress_brotli_read(void *rv, sl_bytes *chunk) {
         sl_rt_preempt_enable();
         have = cap - avail_out;
         if (rc == BROTLI_DECODER_RESULT_ERROR)
-            return sl_z_err(why ? why : "unbrotli: corrupt input");
+            { SL_Z_DROP(out); return sl_z_err(why ? why : "unbrotli: corrupt input"); }
         if (rc == BROTLI_DECODER_RESULT_SUCCESS ||
             rc == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT)
             break;
@@ -949,11 +972,12 @@ SL_API sl_res_bytes_str *sl_compress_brotli_read(void *rv, sl_bytes *chunk) {
         snprintf(m, sizeof(m),
                  "unbrotli: output exceeds the %lld byte limit "
                  "(decompression bomb?)", r->max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     r->produced += (long long)have;
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -1004,9 +1028,10 @@ SL_API sl_res_bytes_str *sl_compress_lz4_level(sl_bytes *in, long long level) {
     int is_err = LZ4F_isError(rc);
     const char *why = is_err ? LZ4F_getErrorName(rc) : NULL;
     sl_rt_preempt_enable();
-    if (is_err) return sl_z_err(why ? why : "lz4 compress failed");
+    if (is_err) { SL_Z_DROP(buf); return sl_z_err(why ? why : "lz4 compress failed"); }
     sl_bytes *b = sl_bytes_alloc((long long)rc);
     if (rc) memcpy(b->ptr, buf, rc);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -1050,12 +1075,13 @@ SL_API sl_res_bytes_str *sl_compress_unlz4(sl_bytes *in, long long max_out) {
                 snprintf(m, sizeof(m),
                          "unlz4: output exceeds the %lld byte limit "
                          "(decompression bomb?)", max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -1073,7 +1099,7 @@ SL_API sl_res_bytes_str *sl_compress_unlz4(sl_bytes *in, long long max_out) {
             sl_rt_preempt_enable();
             char m[192];
             snprintf(m, sizeof(m), "unlz4: %s", why ? why : "corrupt input");
-            return sl_z_err(m);
+            { SL_Z_DROP(out); return sl_z_err(m); }
         }
         src_pos += src_sz;
         have += dst_sz;
@@ -1085,16 +1111,17 @@ SL_API sl_res_bytes_str *sl_compress_unlz4(sl_bytes *in, long long max_out) {
     sl_rt_preempt_enable();
 
     if (hint != 0)
-        return sl_z_err("unlz4: truncated input");
+        { SL_Z_DROP(out); return sl_z_err("unlz4: truncated input"); }
     if ((long long)have > max_out) {
         char m[160];
         snprintf(m, sizeof(m),
                  "unlz4: output exceeds the %lld byte limit "
                  "(decompression bomb?)", max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 
@@ -1146,9 +1173,10 @@ SL_API sl_res_bytes_str *sl_compress_lz4_write(void *wv, sl_bytes *data) {
         else have += urc;
     }
     sl_rt_preempt_enable();
-    if (why) return sl_z_err(why);
+    if (why) { SL_Z_DROP(buf); return sl_z_err(why); }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, buf, have);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -1172,9 +1200,10 @@ SL_API sl_res_bytes_str *sl_compress_lz4_flush(void *wv) {
         else have += frc;
     }
     sl_rt_preempt_enable();
-    if (why) return sl_z_err(why);
+    if (why) { SL_Z_DROP(buf); return sl_z_err(why); }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, buf, have);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -1201,9 +1230,10 @@ SL_API sl_res_bytes_str *sl_compress_lz4_finish(void *wv) {
     w->cctx = NULL;
     free(w);
     sl_rt_preempt_enable();
-    if (why) return sl_z_err(why);
+    if (why) { SL_Z_DROP(buf); return sl_z_err(why); }
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, buf, have);
+    SL_Z_DROP(buf);
     return sl_z_ok(b);
 }
 
@@ -1253,12 +1283,13 @@ SL_API sl_res_bytes_str *sl_compress_lz4_read(void *rv, sl_bytes *chunk) {
                 snprintf(m, sizeof(m),
                          "unlz4: output exceeds the %lld byte limit "
                          "(decompression bomb?)", r->max_out);
-                return sl_z_err(m);
+                { SL_Z_DROP(out); return sl_z_err(m); }
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
             unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
             memcpy(bigger, out, have);
+            SL_Z_DROP(out);
             out = bigger;
             cap = next;
         }
@@ -1270,7 +1301,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_read(void *rv, sl_bytes *chunk) {
         int is_err = LZ4F_isError(hint);
         const char *why = is_err ? LZ4F_getErrorName(hint) : NULL;
         sl_rt_preempt_enable();
-        if (is_err) return sl_z_err(why ? why : "unlz4: corrupt input");
+        if (is_err) { SL_Z_DROP(out); return sl_z_err(why ? why : "unlz4: corrupt input"); }
         src_pos += src_sz;
         have += dst_sz;
         if (src_sz == 0 && dst_sz == 0) break;
@@ -1280,11 +1311,12 @@ SL_API sl_res_bytes_str *sl_compress_lz4_read(void *rv, sl_bytes *chunk) {
         snprintf(m, sizeof(m),
                  "unlz4: output exceeds the %lld byte limit "
                  "(decompression bomb?)", r->max_out);
-        return sl_z_err(m);
+        { SL_Z_DROP(out); return sl_z_err(m); }
     }
     r->produced += (long long)have;
     sl_bytes *b = sl_bytes_alloc((long long)have);
     if (have) memcpy(b->ptr, out, have);
+    SL_Z_DROP(out);
     return sl_z_ok(b);
 }
 

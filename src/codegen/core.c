@@ -1304,6 +1304,22 @@ static int elem_val_kind(CG *cg, const char *t) {
     return CG_SL_ELEM_VAL + cg->n_elem_val++;
 }
 
+/* The C expression that allocates one gc struct for code generated outside
+ * a struct literal (decoders). Under tritier it carries the struct's type id,
+ * as gen_structlit's does: a raw block (sl_gc_alloc, type 0) has no drop, so
+ * freeing it never released its fields -- every json.decode'd struct leaked
+ * its strings. */
+char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
+    const char *sname = mangle_struct(sd->canonical);
+    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+        return xasprintf("(%s *)sl_rc_alloc(sizeof(%s), %d, %u)", sname, sname,
+                         sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
+    const char *trace = struct_has_gc_fields(cg, sd)
+                            ? xasprintf("sl_gc_trace_%s", sname)
+                            : "NULL";
+    return xasprintf("(%s *)sl_gc_alloc(sizeof(%s), %s)", sname, sname, trace);
+}
+
 int elem_trace_flag(CG *cg, const char *t) {
     if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
         type_is_rc_managed(cg, t))

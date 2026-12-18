@@ -501,6 +501,9 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         emit_line(cg, "char ctx[32];");
         emit_line(cg, "snprintf(ctx, sizeof(ctx), \"index %%lld\", i);");
         emit_line(cg, "*err = sl_json_wrap_err(ctx, *err);");
+        /* the list built so far, and what it holds, is nobody's */
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_release((void *)a);");
         emit_line(cg, "return false;");
         cg->indent--;
         emit_line(cg, "}");
@@ -533,13 +536,16 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         emit_line(cg, "if (!%s(v->as.obj.vals[i], &tmp, err)) {", valfn);
         cg->indent++;
         emit_line(cg, "*err = sl_json_wrap_err(v->as.obj.keys[i], *err);");
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_release((void *)m);");
         emit_line(cg, "return false;");
         cg->indent--;
         emit_line(cg, "}");
         emit_line(cg, "const char *k = v->as.obj.keys[i];");
-        /* The map takes the tree's own reference, as sl_json_dec_str
-           does for a value: the tree is private to this decode, used
-           once, and its nodes never release their strings. */
+        /* The map takes a reference of its own: the tree is freed after
+           the decode (sl_json_tree_free), and releases its keys. */
+        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+            emit_line(cg, "sl_retain_str((const void *)k);");
         emit_line(cg, "sl_map_put(m, &k, &tmp);");
         cg->indent--;
         emit_line(cg, "}");
@@ -571,9 +577,6 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
     } else {
         StructDef *sd = struct_find_canon(cg, t);
         const char *sname = mangle_struct(t);
-        const char *strace = struct_has_gc_fields(cg, sd)
-                                  ? xasprintf("sl_gc_trace_%s", sname)
-                                  : "NULL";
         emit_line(cg, "if (v->kind != SL_JV_OBJ) {");
         cg->indent++;
         emit_line(
@@ -584,8 +587,7 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         cg->indent--;
         emit_line(cg, "}");
         if (sd->is_gc)
-            emit_line(cg, "%s *tmp = (%s *)sl_gc_alloc(sizeof(%s), %s);",
-                      sname, sname, sname, strace);
+            emit_line(cg, "%s *tmp = %s;", sname, gc_struct_alloc_expr(cg, sd));
         else
             emit_line(cg, "%s *tmp = out; /* a value struct: the caller's "
                            "storage */", sname);
@@ -597,6 +599,16 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
             }
         if (has_active)
             emit_line(cg, "sl_json_val *fv;");
+        /* On a field's failure, what was decoded before it is released: a
+           gc struct whole (zero-filled, so its unset fields are no-ops), a
+           value struct -- the caller's storage, unset fields undefined --
+           field by field. A rejected 511-deep chain leaked every level. */
+        int rc_mode = codegen_get_mem_mode() == SL_MEM_MODE_TRITIER;
+        StrBuf undo;
+        sb_init(&undo);
+        sb_append(&undo, "");
+        if (rc_mode && sd->is_gc)
+            sb_append(&undo, "sl_release((void *)tmp); ");
         for (int i = 0; i < sd->nfields; i++) {
             const char *ft = sd->ftypes[i];
             const char *fname = sanitize_ident(sd->fields[i]);
@@ -622,7 +634,7 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
                           "*err = sl_json_errf(\"missing required field "
                           "'%%s'\", \"%s\");",
                           wire);
-                emit_line(cg, "return false;");
+                emit_line(cg, "%sreturn false;", undo.data);
             }
             cg->indent--;
             emit_line(cg, "} else {");
@@ -634,12 +646,15 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
             cg->indent++;
             emit_line(cg, "*err = sl_json_wrap_err(\"field '%s'\", *err);",
                       wire);
-            emit_line(cg, "return false;");
+            emit_line(cg, "%sreturn false;", undo.data);
             cg->indent--;
             emit_line(cg, "}");
             emit_line(cg, "tmp->%s = ftmp;", fname);
             cg->indent--;
             emit_line(cg, "}");
+            if (rc_mode && !sd->is_gc)
+                sb_append(&undo, rc_val_op_str(cg, xasprintf("tmp->%s", fname),
+                                               ft, 0));
         }
         if (sd->is_gc)
             emit_line(cg, "*out = tmp;");
@@ -722,21 +737,30 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
         cg->indent++;
         emit_line(cg, "for (;;) {");
         cg->indent++;
+        /* A rejected input drops what was built of it (the container
+           releases the elements it holds): it used to leak, on every
+           json.decode the direct decoder declined part-way. */
+        int rc_mode = codegen_get_mem_mode() == SL_MEM_MODE_TRITIER;
+        const char *bail = rc_mode ? "{ sl_release((void *)c); return false; }"
+                                   : "return false;";
         if (!arr) {
             /* a map keeps its keys, so each is its own string */
-            emit_line(cg, "if (!sl_jd_eat(p, '\"')) return false;");
+            emit_line(cg, "if (!sl_jd_eat(p, '\"')) %s", bail);
             emit_line(cg, "const char *k = sl_jparse_string_raw(p);");
-            emit_line(cg, "if (!k || !sl_jd_eat(p, ':')) return false;");
+            emit_line(cg, "if (!k) %s", bail);
+            emit_line(cg, "if (!sl_jd_eat(p, ':')) { %s%s }",
+                      rc_mode ? "sl_release_str((void *)k); " : "", bail);
         }
         emit_line(cg, "%s tmp;", ect);
-        emit_line(cg, "if (!%s(p, &tmp)) return false;", json_fast_dec_fn(cg, et));
+        emit_line(cg, "if (!%s(p, &tmp)) { %s%s }", json_fast_dec_fn(cg, et),
+                  (!arr && rc_mode) ? "sl_release_str((void *)k); " : "", bail);
         if (arr)
             emit_line(cg, "sl_arr_push(c, &tmp, sizeof(%s));", ect);
         else
             emit_line(cg, "sl_map_put(c, &k, &tmp);");
         emit_line(cg, "bool done;");
         emit_line(cg, "if (sl_jd_more(p, %s, &done)) continue;", close);
-        emit_line(cg, "if (!done) return false;");
+        emit_line(cg, "if (!done) %s", bail);
         emit_line(cg, "break;");
         cg->indent--;
         emit_line(cg, "}");
@@ -757,9 +781,6 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
     } else {
         StructDef *sd = struct_find_canon(cg, t);
         const char *sname = mangle_struct(t);
-        const char *strace = struct_has_gc_fields(cg, sd)
-                                  ? xasprintf("sl_gc_trace_%s", sname)
-                                  : "NULL";
         emit_line(cg, "if (!sl_jd_open(p, '{')) return false;");
         int *active = (int *)xmalloc(
             sizeof(int) * (size_t)(sd->nfields ? sd->nfields : 1));
@@ -792,7 +813,7 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
             }
             emit_line(cg, "default: break;");
             emit_line(cg, "}");
-            emit_line(cg, "if (r < 0) return false;");
+            emit_line(cg, "if (r < 0) goto _sl_fail;");
             emit_line(cg, "if (r > 0) {");
             cg->indent++;
             emit_line(cg, "hit = nx;");
@@ -801,7 +822,7 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
             cg->indent++;
             emit_line(cg, "const char *k;");
             emit_line(cg, "long long kn;");
-            emit_line(cg, "if (!sl_jd_key(p, &k, &kn)) return false;");
+            emit_line(cg, "if (!sl_jd_key(p, &k, &kn)) goto _sl_fail;");
             for (int k = 0; k < nactive; k++) {
                 const char *fn = json_wire_name(sd, active[k]);
                 emit_line(cg, "%sif (kn == %d && sl_jbytes_eq(k, \"%s\", %d)) hit = %d;",
@@ -817,11 +838,11 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
                 cg->indent++;
                 emit_line(cg, "if (seen%d) {", fi);
                 cg->indent++;
-                emit_line(cg, "if (!sl_jd_skip(p)) return false;");
+                emit_line(cg, "if (!sl_jd_skip(p)) goto _sl_fail;");
                 cg->indent--;
                 emit_line(cg, "} else {");
                 cg->indent++;
-                emit_line(cg, "if (!%s(p, &f%d)) return false;",
+                emit_line(cg, "if (!%s(p, &f%d)) goto _sl_fail;",
                           json_fast_dec_fn(cg, sd->ftypes[fi]), fi);
                 emit_line(cg, "seen%d = true;", fi);
                 cg->indent--;
@@ -832,7 +853,7 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
             }
             emit_line(cg, "default:");
             cg->indent++;
-            emit_line(cg, "if (!sl_jd_skip(p)) return false;");
+            emit_line(cg, "if (!sl_jd_skip(p)) goto _sl_fail;");
             emit_line(cg, "break;");
             cg->indent--;
             emit_line(cg, "}");
@@ -841,14 +862,14 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
             cg->indent++;
             emit_line(cg, "const char *k;");
             emit_line(cg, "long long kn;");
-            emit_line(cg, "if (!sl_jd_key(p, &k, &kn)) return false;");
+            emit_line(cg, "if (!sl_jd_key(p, &k, &kn)) goto _sl_fail;");
             emit_line(cg, "(void)k;");
             emit_line(cg, "(void)kn;");
-            emit_line(cg, "if (!sl_jd_skip(p)) return false;");
+            emit_line(cg, "if (!sl_jd_skip(p)) goto _sl_fail;");
         }
         emit_line(cg, "bool done;");
         emit_line(cg, "if (sl_jd_more(p, '}', &done)) continue;");
-        emit_line(cg, "if (!done) return false;");
+        emit_line(cg, "if (!done) goto _sl_fail;");
         emit_line(cg, "break;");
         cg->indent--;
         emit_line(cg, "}");
@@ -867,13 +888,11 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
                 (void)otrace;
                 emit_line(cg, "if (!seen%d) f%d = (%s){ .has = false };", i, i, oname);
             } else {
-                emit_line(cg, "if (!seen%d) return false;", i);
+                emit_line(cg, "if (!seen%d) goto _sl_fail;", i);
             }
         }
-        free(active);
         if (sd->is_gc) {
-            emit_line(cg, "%s *s = (%s *)sl_gc_alloc(sizeof(%s), %s);",
-                      sname, sname, sname, strace);
+            emit_line(cg, "%s *s = %s;", sname, gc_struct_alloc_expr(cg, sd));
             for (int i = 0; i < sd->nfields; i++)
                 emit_line(cg, "s->%s = f%d;", sanitize_ident(sd->fields[i]),
                           i);
@@ -885,6 +904,17 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
                           i);
         }
         emit_line(cg, "return true;");
+        /* A field already decoded is released when a later part of the
+           object fails: the input was rejected, and nothing holds it. */
+        emit_line(cg, "_sl_fail:");
+        for (int k = 0; k < nactive; k++) {
+            int i = active[k];
+            char *rel = rc_val_op_str(cg, xasprintf("f%d", i), sd->ftypes[i], 0);
+            if (rel[0])
+                emit_line(cg, "if (seen%d) { %s}", i, rel);
+        }
+        free(active);
+        emit_line(cg, "return false;");
     }
 
     cg->indent--;
@@ -1157,7 +1187,7 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
             "bool _sl_jok = %s(&_sl_jp, &_sl_jout) && sl_jd_end(&_sl_jp); "
             "if (!_sl_jok) { sl_json_val *_sl_jv = sl_json_parse(_sl_js, "
             "_sl_jn, &_sl_jerr); if (_sl_jv) _sl_jok = %s(_sl_jv, &_sl_jout, "
-            "&_sl_jerr); } "
+            "&_sl_jerr); sl_json_tree_free(_sl_jv); } "
             "_sl_jok ? (%s){ .ok = true, .v = _sl_jout } "
             ": (%s){ .ok = false, .e = _sl_jerr }; })",
             data, len, reserve, fct, json_zero_init(cg, tv),

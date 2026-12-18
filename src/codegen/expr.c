@@ -1127,7 +1127,8 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
     (void)i;
     static const char *const all[] = {
         "len", "to_int", "to_float", "to_bytes", "has", "del", "inspect",
-        "to_le", "to_be", "from_le", "from_be", "err_of", NULL,
+        "to_le", "to_be", "from_le", "from_be", "err_of", "join_wait",
+        "chan_recv", "chan_close", "mutex_lock", "mutex_unlock", NULL,
     };
     for (int k = 0; all[k]; k++)
         if (!strcmp(name, all[k]))
@@ -1683,6 +1684,19 @@ have_sig:;
  * a temp that sequence_one also registers with liveness and pushes onto
  * cg->ambient_roots -- which is what keeps it alive across the arguments'
  * own safepoints. Slot 0 is the receiver; argument i is slot i + 1. */
+/* A switch expression's value is fresh (expr_is_rc_fresh): an arm that is
+ * not -- a payload binding, a local -- takes a reference here. Before, a
+ * fresh arm (case 1 { mk() }) leaked, and the scrutinee could not be
+ * released under an arm returning a piece of it. */
+static char *switch_arm_owned(CG *cg, const char *t, char *v, Expr *arm) {
+    if (expr_is_rc_fresh(arm))
+        return v;
+    char *ret = rc_store_retain(cg, t, "_sl_ra", 0);
+    if (!ret[0] || (!type_is_rc_managed(cg, t) && !type_is_rc_value(cg, t)))
+        return v;
+    return xasprintf("({ %s _sl_ra = %s; %s_sl_ra; })", ctype_of(cg, t), v, ret);
+}
+
 char *gen_method(CG *cg, Expr *e) {
     const char *name = e->as.method.name;
     Expr *recv = e->as.method.recv;
@@ -1700,11 +1714,17 @@ char *gen_method(CG *cg, Expr *e) {
 
     char *selfexpr = NULL;
     char *callee = NULL;
+    /* A temporary receiver or argument (mk(1).total(mk(2))) is only
+       borrowed by the method, like a plain call's (gen_call): released
+       once it returns. Leaked before: 84000 blocks in method_recv_gc. */
+    StrBuf rc_epilogue;
+    sb_init(&rc_epilogue);
     if (fld >= 0) {
         char *rtmp = sequence_one(cg, seq_id, 0, ctype_of(cg, recv_t), recv_t,
                                   gen_expr(cg, recv), recv, &prelude);
         callee = xasprintf("((%s)%s%s)", rtmp, struct_access(cg, recv_t),
                            sanitize_ident(name));
+        sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
     } else {
         char *si = NULL, *ri = NULL;
         TypeWrap sw = type_wrap(sig->param_slang[0], &si);
@@ -1754,6 +1774,7 @@ char *gen_method(CG *cg, Expr *e) {
                 char *rtmp = sequence_one(cg, seq_id, 0, ctype_of(cg, recv_t),
                                           recv_t, gen_expr(cg, recv), recv,
                                           &prelude);
+                sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
                 if (rw == TW_NONE)
                     selfexpr = xasprintf("(&(%s))", rtmp);
                 else
@@ -1765,6 +1786,7 @@ char *gen_method(CG *cg, Expr *e) {
                                       recv_t, gen_expr(cg, recv), recv,
                                       &prelude);
             selfexpr = maybe_cast(cg, sig->param_slang[0], recv_t, rtmp);
+            sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
         }
         free(si);
         free(ri);
@@ -1781,6 +1803,12 @@ char *gen_method(CG *cg, Expr *e) {
         names[i] = sequence_one(cg, seq_id, i + 1, ctype_of(cg, pt), pt,
                                 maybe_cast(cg, pt, at, a),
                                 e->as.method.args[i], &prelude);
+        char *tw_in = NULL;
+        TypeWrap tw = type_wrap(pt, &tw_in);
+        free(tw_in);
+        if (!sig->is_extern && tw != TW_OWN)
+            sb_append(&rc_epilogue,
+                      rc_tmp_release(cg, e->as.method.args[i], pt, names[i]));
     }
 
     StrBuf sb;
@@ -1798,6 +1826,17 @@ char *gen_method(CG *cg, Expr *e) {
     }
     sb_putc(&sb, ')');
     move_consume(cg, e);
+    if (rc_epilogue.len > 0) {
+        int rid = cg->tmp_id++;
+        char *wrapped =
+            sig->ret_slang
+                ? xasprintf("({ %s _sl_cr%d = %s; %s_sl_cr%d; })",
+                            ctype_of(cg, sig->ret_slang), rid, sb.data,
+                            rc_epilogue.data, rid)
+                : xasprintf("({ %s; %s})", sb.data, rc_epilogue.data);
+        sb_init(&sb);
+        sb_append(&sb, wrapped);
+    }
 
     char *result = wrap_safepoint(
         cg, e, sig->ret_slang ? ctype_of(cg, sig->ret_slang) : NULL,
@@ -2799,6 +2838,7 @@ char *gen_expr(CG *cg, Expr *e) {
             char *v = gen_expr(cg, sc->value);
             cg->expect = saved;
             v = maybe_cast(cg, t, vt, v);
+            v = switch_arm_owned(cg, t, v, sc->value);
             move_consume(cg, sc->value);
             if (push_scope)
                 var_scope_pop(cg);
@@ -2811,11 +2851,15 @@ char *gen_expr(CG *cg, Expr *e) {
             char *d = gen_expr(cg, e->as.switch_expr.def);
             cg->expect = saved;
             d = maybe_cast(cg, t, dt, d);
+            d = switch_arm_owned(cg, t, d, e->as.switch_expr.def);
             move_consume(cg, e->as.switch_expr.def);
             if (e->as.switch_expr.ncases > 0)
                 sb_append(&b, "else ");
             sb_append(&b, xasprintf("{ %s = %s; } ", tname, d));
         }
+        /* A fresh scrutinee is released once an arm has taken its own
+           reference to anything it returns (switch_arm_owned). */
+        sb_append(&b, rc_tmp_release(cg, e->as.switch_expr.scrut, st, svname));
         sb_append(&b, xasprintf("%s; })", tname));
         return b.data;
     }

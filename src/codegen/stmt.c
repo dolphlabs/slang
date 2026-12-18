@@ -3188,6 +3188,20 @@ void gen_stmt(CG *cg, Stmt *s) {
         /* The bound opt is a value, built in the arm from the received
          * slot: nothing to allocate inside this bracket. */
         emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
+        /* A send arm that did not fire still holds the reference taken for
+           its value (published and retained above): nothing else will drop
+           it. Its temp is zeroed when its guard was off. A value rebuilt on
+           every pass of a select loop used to leak each time another arm
+           won. */
+        for (i = 0; i < n; i++) {
+            SelectCase *sc = &s->as.select_stmt.cases[i];
+            if (sc->kind != 1)
+                continue;
+            char *rel = rc_store_release_old(cg, elems[i],
+                                             xasprintf("_sl_selv%d_%d", id, i));
+            if (rel[0])
+                emit_line(cg, "if (_sl_seli%d != %d) { %s}", id, i, rel);
+        }
 
         for (i = 0; i < n; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
@@ -3207,6 +3221,17 @@ void gen_stmt(CG *cg, Stmt *s) {
                               ": (%s){ .has = true, .v = _sl_selv%d_%d };",
                               ctype_of(cg, ot), sanitize_ident(sc->bind), id, i,
                               ctype_of(cg, ot), ctype_of(cg, ot), id, i);
+                    /* The received value is the binding's: the sender's
+                       reference came with it. */
+                    VarSym *bv = var_find(cg, sc->bind);
+                    if (bv && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
+                        type_is_rc_value(cg, ot))
+                        bv->rc_owned = 4;
+                } else if (sc->kind == 0) {
+                    char *rel = rc_store_release_old(
+                        cg, elems[i], xasprintf("_sl_selv%d_%d", id, i));
+                    if (rel[0])
+                        emit_line(cg, "if (!_sl_selc%d[%d].closed) { %s}", id, i, rel);
                 }
                 gen_block(cg, sc->body);
                 emit_scope_drops(cg, from);
@@ -3276,6 +3301,17 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "{");
         cg->indent++;
         emit_line(cg, "%s %s = %s;", ctype_of(cg, st), svname, sv);
+        /* A fresh scrutinee (switch mk(i) { .. }) is owned by the switch:
+           a hidden local, so a return, break or continue out of an arm
+           drops it like any other, and the arms' payload bindings borrow
+           from it until then. It used to leak. */
+        int sv_owned = rc_is_tmp(cg, s->as.switch_stmt.scrut, st);
+        int sv_base = cg->vars.count;
+        if (sv_owned) {
+            var_push(cg, svname, st);
+            VarSym *hv = &cg->vars.items[cg->vars.count - 1];
+            hv->rc_owned = type_is_rc_managed(cg, st) ? 1 : 4;
+        }
         break_push(cg, 1, endname, -1);
         cg->switch_depth++;
         for (int i = 0; i < ncases; i++) {
@@ -3331,6 +3367,10 @@ void gen_stmt(CG *cg, Stmt *s) {
         cg->switch_depth--;
         if (used)
             emit_line(cg, "%s: (void)0;", endname);
+        if (sv_owned) {
+            emit_scope_drops(cg, sv_base);
+            cg->vars.count = sv_base;
+        }
         cg->indent--;
         emit_line(cg, "}");
         break;

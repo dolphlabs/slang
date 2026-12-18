@@ -875,6 +875,7 @@ int type_is_gc_ptr(CG *cg, const char *t);
 int type_has_gc_roots(CG *cg, const char *t);
 int type_is_pointer_free(CG *cg, const char *t);
 int elem_trace_flag(CG *cg, const char *t);
+char *gc_struct_alloc_expr(CG *cg, StructDef *sd);
 void emit_elem_ops_decl(CG *cg);
 void emit_elem_ops_table(CG *cg);
 void emit_elem_ops_register(CG *cg);

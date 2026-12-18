@@ -972,15 +972,16 @@ int expr_is_rc_fresh(Expr *e) {
     if (e->kind == EX_INDEX)
         return e->as.index.base->kind != EX_STRING &&
                expr_is_rc_fresh(e->as.index.base);
-    /* push(xs, v) returns xs itself */
+    /* push(xs, v) returns xs itself: as fresh as xs is (a discarded
+       push([..], v) used to leak its list) */
     if (e->kind == EX_CALL && e->as.call.name &&
         !strcmp(e->as.call.name, "push"))
-        return 0;
+        return e->as.call.nargs > 0 && expr_is_rc_fresh(e->as.call.args[0]);
     return e->kind == EX_STRUCTLIT || e->kind == EX_CALL ||
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||
            e->kind == EX_SLICE || e->kind == EX_STRING ||
-           e->kind == EX_SPAWN ||
+           e->kind == EX_SPAWN || e->kind == EX_SWITCH ||
            (e->kind == EX_BINARY &&
             (!strcmp(e->as.binary.op, "+") || !strcmp(e->as.binary.op, "??")));
 }

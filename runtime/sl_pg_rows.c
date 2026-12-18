@@ -139,6 +139,19 @@ SL_API char *sl_pgr_timestamp(sl_pgr_cell *cell) {
     cell->owned = value; return value;
 }
 
+/* After a decode from sl_pgr_value: a parsed tree is freed whole; a scratch
+ * view only owns the string it was given. */
+SL_API void sl_pgr_value_done(sl_json_val *v, sl_json_val *scratch) {
+    if (v != scratch) {
+        sl_json_tree_free(v);
+        return;
+    }
+#ifdef SL_MEM_TRITIER
+    if (scratch->kind == SL_JV_STR)
+        sl_release_str(scratch->as.str);
+#endif
+}
+
 /* A view for the existing typed JSON codecs, never an encoded row. */
 SL_API sl_json_val *sl_pgr_value(sl_pgr_cell *cell, sl_json_val *scratch, char **err) {
     switch (cell->kind) {
