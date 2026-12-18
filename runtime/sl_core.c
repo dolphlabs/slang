@@ -992,9 +992,18 @@ static void sl_rt_tls_set_native_fiber(void *p) {
 #define SL_RT_TLS_NATIVE_FIBER() sl_rt_tls_read_native_fiber()
 #define SL_TSAN_ACQUIRE(t) __tsan_acquire((t))
 #define SL_TSAN_RELEASE(t) __tsan_release((t))
+/* Into a task with sync, out of it without. TSan reports each fiber as a
+ * thread of its own, so with no_sync both ways the worker's own writes --
+ * its thread-locals' initialisation, its slot index -- looked unordered
+ * with the task that reads them on the same OS thread (the runnext read
+ * in sl_runq_ready_to, tests/mutex under SLANG_RACE=1 on CI). A sync
+ * switch orders what the worker did before the switch ahead of the task,
+ * which it is. Nothing flows back out of a task into its worker, so two
+ * tasks that happen to run in turn on one worker still get no ordering
+ * between them from the switch and their races are still seen. */
 #define SL_TSAN_SWITCH_TO_TASK(t) do { \
     sl_rt_tls_set_native_fiber(__tsan_get_current_fiber()); \
-    __tsan_switch_to_fiber((t)->tsan_fiber, __tsan_switch_to_fiber_no_sync); \
+    __tsan_switch_to_fiber((t)->tsan_fiber, 0); \
     __tsan_acquire((t)); \
 } while (0)
 #define SL_TSAN_SWITCH_TO_NATIVE(t) do { \
