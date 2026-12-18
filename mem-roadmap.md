@@ -146,8 +146,15 @@ luck.
   - [x] `tests/sanitize.sh [runs]`: 23 concurrency, stack-growth and FFI
         tests under `--asan`, each run N times; CI job `sanitize
         (linux-x86_64)` runs it 20 times each.
-  - [ ] Run it in `--dev` builds too (needs the split build to accept
-        `--asan`).
+  - [x] Run it in `--dev` builds too. `--dev --asan` keeps the split,
+        cached build: the runtime object and the units are compiled at
+        `-O0` with ASan and `SL_RC_NO_TCACHE` (`DEV_ASAN_CFLAGS` in
+        `src/main.c`), keyed apart from plain `--dev` objects. The units now
+        see the sanitizer switches (`SL_TSAN`/`SL_ASAN`) and the real
+        `SL_ASAN_*` stack-switch hooks through the common header; before,
+        they saw `sl_task` without its ASan fields (the layout check in
+        `main()` caught it) and no-op switch hooks. `tests/sanitize.sh`
+        runs every test in both builds (`SANITIZE_DEV_RUNS`, default 3).
   - [x] ThreadSanitizer leg: `tests/race.sh`, CI job `race (linux-x86_64)`.
         Race builds skip the allocator's thread cache (`SL_RC_NO_TCACHE`)
         and its per-thread internals are not instrumented (`SL_NO_TSAN`):
