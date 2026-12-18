@@ -25,6 +25,18 @@ static sl_res_rawptr_str *sl_net_err_rawptr(const char *msg) {
     return r;
 }
 
+/* sl_net_err_rawptr for a message this file made (sl_tls_last_error,
+ * sl_tls_check_client, sl_strdup): the result keeps its own copy, so the
+ * message is released. Passing one to sl_net_err_rawptr leaked it on every
+ * failed handshake. */
+static sl_res_rawptr_str *sl_net_err_rawptr_take(char *msg) {
+    sl_res_rawptr_str *r = sl_net_err_rawptr(msg);
+#ifdef SL_MEM_TRITIER
+    sl_release_str(msg);
+#endif
+    return r;
+}
+
 /* Tier 11 eighth slice: the snprintf branch bracketed for the same
  * reason as sl_gc_alloc's own comment (runtime_gc.c) -- locale-
  * internal locking. ERR_error_string_n itself not separately
@@ -424,7 +436,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_server_ctx(const char *cert_path,
     sl_rt_preempt_disable();
     SSL_CTX *ctx = sl_tls_server_ctx_raw(cert_path, key_path, why, sizeof(why));
     sl_rt_preempt_enable();
-    if (!ctx) return sl_net_err_rawptr(sl_strdup(why));
+    if (!ctx) return sl_net_err_rawptr(why);
     return sl_net_ok_rawptr(ctx);
 }
 
@@ -434,7 +446,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_client_ctx(const char *ca_path) {
     sl_rt_preempt_disable();
     SSL_CTX *ctx = sl_tls_client_ctx_raw(ca_path, why, sizeof(why));
     sl_rt_preempt_enable();
-    if (!ctx) return sl_net_err_rawptr(sl_strdup(why));
+    if (!ctx) return sl_net_err_rawptr(why);
     return sl_net_ok_rawptr(ctx);
 }
 
@@ -585,7 +597,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept(int lfd, void *ctxv) {
     sl_rt_preempt_enable();
     if (!ssl) {
         close(cfd);
-        return sl_net_err_rawptr(sl_tls_last_error());
+        return sl_net_err_rawptr_take(sl_tls_last_error());
     }
     sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, cfd);
@@ -596,14 +608,14 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept(int lfd, void *ctxv) {
         if (why) {
             SSL_free(ssl);
             close(cfd);
-            return sl_net_err_rawptr(why);
+            return sl_net_err_rawptr_take(why);
         }
     }
     if (hs != 0) {
         char *m = hs == -1 ? sl_strdup("interrupted") : sl_tls_last_error();
         SSL_free(ssl);
         close(cfd);
-        return sl_net_err_rawptr(m);
+        return sl_net_err_rawptr_take(m);
     }
     return sl_net_ok_rawptr(ssl);
 }
@@ -625,7 +637,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept_fd(int cfd, void *ctxv,
     SSL *ssl = sl_tls_ssl_new_locked((SSL_CTX *)ctxv);
     sl_rt_preempt_enable();
     if (!ssl)
-        return sl_net_err_rawptr(sl_tls_last_error());
+        return sl_net_err_rawptr_take(sl_tls_last_error());
     sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, cfd);
     SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
@@ -634,7 +646,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept_fd(int cfd, void *ctxv,
         char *why = sl_tls_check_client(ssl);
         if (why) {
             SSL_free(ssl);
-            return sl_net_err_rawptr(why);
+            return sl_net_err_rawptr_take(why);
         }
         return sl_net_ok_rawptr(ssl);
     }
@@ -642,7 +654,7 @@ SL_API sl_res_rawptr_str *sl_net_tls_accept_fd(int cfd, void *ctxv,
               : hs == -3 ? sl_strdup("timeout")
                          : sl_tls_last_error();
     SSL_free(ssl);
-    return sl_net_err_rawptr(m);
+    return sl_net_err_rawptr_take(m);
 }
 
 /* Remote peer IP address ("127.0.0.1", "::1", ...) for an SSL handle,
@@ -705,7 +717,7 @@ static sl_res_rawptr_str *sl_tls_client_on_fd(int fd, const char *host,
         }
     }
     sl_rt_preempt_enable();
-    if (!ssl) return sl_net_err_rawptr(sl_tls_last_error());
+    if (!ssl) return sl_net_err_rawptr_take(sl_tls_last_error());
     sl_tls_attach_mu(ssl);
     SSL_set_fd(ssl, fd);
     SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
@@ -717,7 +729,7 @@ static sl_res_rawptr_str *sl_tls_client_on_fd(int fd, const char *host,
                   : hs == -3 ? sl_strdup("timeout")
                              : sl_tls_last_error();
         SSL_free(ssl);
-        return sl_net_err_rawptr(m);
+        return sl_net_err_rawptr_take(m);
     }
     return sl_net_ok_rawptr(ssl);
 }
@@ -731,11 +743,13 @@ static sl_res_rawptr_str *sl_net_tls_dial_u(const char *host, int port,
     sl_rt_need_fat_stack();
     sl_res_i32_str *dr = sl_net_dial_u(host, port, u);
     /* The wrapper is this function's (a raw block: releasing it frees just
-       the wrapper; the error text moves into the result). It leaked on
-       every TLS dial. */
+       the wrapper). It leaked on every TLS dial. The error text is copied
+       into the new result (sl_net_err_rawptr), so the wrapper's own copy
+       is released with it. */
     if (!dr->ok) {
         sl_res_rawptr_str *er = sl_net_err_rawptr(dr->e);
 #ifdef SL_MEM_TRITIER
+        sl_release_str((void *)dr->e);
         sl_release(dr);
 #endif
         return er;
@@ -1044,7 +1058,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_require_client(void *ctxv,
     }
     if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1068,7 +1082,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_use_cert(void *ctxv, const char *cert,
     }
     if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1099,7 +1113,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_reload_cert(void *ctxv,
         if (st) pthread_mutex_unlock(&st->mu);
     }
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1130,7 +1144,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_use_cert_pem(void *ctxv,
         }
     }
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1218,7 +1232,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_add_sni(void *ctxv, const char *host,
         ok = sl_tls_install_sni_leaf(base, host, leaf, why, sizeof(why));
     }
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1247,7 +1261,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_set_sni_pem(void *ctxv, const char *host,
         }
     }
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1825,7 +1839,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_session_cache(void *ctxv, int enabled) {
         pthread_mutex_unlock(&st->mu);
     }
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1882,7 +1896,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_min_version(void *ctxv,
     }
     if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1912,7 +1926,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_max_version(void *ctxv,
     }
     if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 
@@ -1963,7 +1977,7 @@ SL_API sl_res_bool_str *sl_net_tls_ctx_ciphers(void *ctxv,
     }
     if (st) pthread_mutex_unlock(&st->mu);
     sl_rt_preempt_enable();
-    if (!ok) return sl_net_err_bool(sl_strdup(why));
+    if (!ok) return sl_net_err_bool(why);
     return sl_net_ok_bool(true);
 }
 

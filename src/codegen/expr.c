@@ -1363,9 +1363,18 @@ char *gen_call(CG *cg, Expr *e) {
                         u = sequence_one(cg, seq_id, 1,
                                          ctype_of(cg, "until"), "until", u,
                                          e->as.call.args[1], &prelude);
-                        char *inner = xasprintf(
-                            "sl_link_send_bytes(%s, %s->ptr, %s->len, %s)",
-                            self, b, b, u);
+                        /* a temporary (send_bytes(serialize(r), ..)) is
+                           released once sent; b is bound already, being
+                           read twice */
+                        char *rel = rc_tmp_release(cg, e->as.call.args[0],
+                                                   "bytes", b);
+                        char *inner =
+                            rel[0]
+                                ? xasprintf("({ %s _sl_sbr = sl_link_send_bytes(%s, %s->ptr, %s->len, %s); %s_sl_sbr; })",
+                                            ctype_of(cg, "result[int,fault]"),
+                                            self, b, b, u, rel)
+                                : xasprintf("sl_link_send_bytes(%s, %s->ptr, %s->len, %s)",
+                                            self, b, b, u);
                         char *result = wrap_safepoint(
                             cg, e, ctype_of(cg, "result[int,fault]"),
                             prelude.data, inner);
