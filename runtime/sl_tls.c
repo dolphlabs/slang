@@ -438,6 +438,20 @@ SL_API sl_res_rawptr_str *sl_net_tls_client_ctx(const char *ca_path) {
     return sl_net_ok_rawptr(ctx);
 }
 
+/* Drops a context from tls_server_ctx or tls_client_ctx. OpenSSL counts
+ * references to it: every connection made from it holds one, so freeing it
+ * while connections are open is safe; it goes once the last is closed. A
+ * client that makes a context per connection (and the stdlib clients did)
+ * must free it, or each connection leaks one -- about 1.6 KB, more with a
+ * CA bundle loaded. nullptr is ignored. */
+SL_API void sl_net_tls_ctx_free(void *ctxv) {
+    if (!ctxv)
+        return;
+    sl_rt_preempt_disable();
+    SSL_CTX_free((SSL_CTX *)ctxv);
+    sl_rt_preempt_enable();
+}
+
 /* Returns 0 to retry, -1 shutdown, -2 a real SSL error, and -3 the
  * deadline passed. -3 rather than reusing -2 because the two need
  * different error text and callers already branch on -2 meaning "ask

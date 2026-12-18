@@ -6304,7 +6304,7 @@
           "sig": "fn header(r: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 836
+          "line": 842
         },
         {
           "name": "Client",
@@ -6312,7 +6312,7 @@
           "sig": "gc struct Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1275
+          "line": 1281
         },
         {
           "name": "new_client",
@@ -6320,7 +6320,7 @@
           "sig": "fn new_client() -> Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1301
+          "line": 1307
         },
         {
           "name": "enable_http2",
@@ -6328,7 +6328,7 @@
           "sig": "fn enable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1313
+          "line": 1319
         },
         {
           "name": "disable_http2",
@@ -6336,7 +6336,7 @@
           "sig": "fn disable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1319
+          "line": 1325
         },
         {
           "name": "set_proxy",
@@ -6344,7 +6344,7 @@
           "sig": "fn set_proxy(c: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1325
+          "line": 1331
         },
         {
           "name": "set_no_proxy",
@@ -6352,7 +6352,7 @@
           "sig": "fn set_no_proxy(c: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1338
+          "line": 1344
         },
         {
           "name": "disable_proxy",
@@ -6360,7 +6360,7 @@
           "sig": "fn disable_proxy(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1344
+          "line": 1350
         },
         {
           "name": "h2_count",
@@ -6368,7 +6368,7 @@
           "sig": "fn h2_count(c: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1351
+          "line": 1357
         },
         {
           "name": "StreamResponse",
@@ -6376,7 +6376,7 @@
           "sig": "gc struct StreamResponse",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1620
+          "line": 1626
         },
         {
           "name": "stream_header",
@@ -6384,7 +6384,7 @@
           "sig": "fn stream_header(sr: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1665
+          "line": 1671
         },
         {
           "name": "stream_close",
@@ -6392,7 +6392,7 @@
           "sig": "fn stream_close(sr: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1673
+          "line": 1679
         },
         {
           "name": "stream_read",
@@ -6400,7 +6400,7 @@
           "sig": "fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1692
+          "line": 1698
         },
         {
           "name": "stream_read_all",
@@ -6408,7 +6408,7 @@
           "sig": "fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1872
+          "line": 1878
         },
         {
           "name": "Cookie",
@@ -6416,7 +6416,7 @@
           "sig": "gc struct Cookie",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2275
+          "line": 2281
         },
         {
           "name": "enable_cookies",
@@ -6424,7 +6424,7 @@
           "sig": "fn enable_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2294
+          "line": 2300
         },
         {
           "name": "clear_cookies",
@@ -6432,7 +6432,7 @@
           "sig": "fn clear_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2300
+          "line": 2306
         },
         {
           "name": "parse_cookie_date",
@@ -6440,7 +6440,7 @@
           "sig": "fn parse_cookie_date(s: str) -> int",
           "doc": "Unix nanoseconds, or -1 when the string is not a cookie date.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2506
+          "line": 2512
         },
         {
           "name": "set_cookie",
@@ -6448,7 +6448,7 @@
           "sig": "fn set_cookie(c: Client, url: str, line: str)",
           "doc": "Record a Set-Cookie line as if `url` had sent it, under exactly the rules a real response gets -- the same function does both. For a program restoring a session it saved, or seeding a jar for a test. Has no effect unless enable_cookies was called, the same as a response would not.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2794
+          "line": 2800
         },
         {
           "name": "cookies",
@@ -6456,7 +6456,7 @@
           "sig": "fn cookies(c: Client, url: str) -> [Cookie]",
           "doc": "What the jar would send to `url` right now. For inspection and tests; a request does this itself.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2869
+          "line": 2875
         },
         {
           "name": "new_request",
@@ -6464,7 +6464,7 @@
           "sig": "fn new_request(method: str, url: str) -> Request",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2894
+          "line": 2900
         },
         {
           "name": "set_body_stream",
@@ -6472,7 +6472,7 @@
           "sig": "fn set_body_stream(req: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2901
+          "line": 2907
         },
         {
           "name": "client_send",
@@ -6480,7 +6480,7 @@
           "sig": "fn client_send(c: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3099
+          "line": 3105
         },
         {
           "name": "client_get",
@@ -6488,7 +6488,7 @@
           "sig": "fn client_get(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3104
+          "line": 3110
         },
         {
           "name": "client_head",
@@ -6496,7 +6496,7 @@
           "sig": "fn client_head(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3109
+          "line": 3115
         },
         {
           "name": "client_open",
@@ -6504,7 +6504,7 @@
           "sig": "fn client_open(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3114
+          "line": 3120
         },
         {
           "name": "client_post",
@@ -6512,7 +6512,7 @@
           "sig": "fn client_post(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3119
+          "line": 3125
         },
         {
           "name": "idle_count",
@@ -6520,7 +6520,7 @@
           "sig": "fn idle_count(c: Client) -> int",
           "doc": "How many connections are idle in the pool right now. With dials and reuses, the third number that makes the pool's behaviour checkable rather than asserted -- and the only one that shows a reuse DECISION before the server's own close can mask it.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3131
+          "line": 3137
         },
         {
           "name": "close_idle",
@@ -6528,7 +6528,7 @@
           "sig": "fn close_idle(c: Client)",
           "doc": "Close every idle connection now. A long-lived service does not need this -- idle_timeout reaps them -- but a program about to exit, or a test counting connections, does.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3141
+          "line": 3147
         },
         {
           "name": "open",
@@ -6536,7 +6536,7 @@
           "sig": "fn open(req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3169
+          "line": 3175
         },
         {
           "name": "send",
@@ -6544,7 +6544,7 @@
           "sig": "fn send(req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3173
+          "line": 3179
         },
         {
           "name": "get",
@@ -6552,7 +6552,7 @@
           "sig": "fn get(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3177
+          "line": 3183
         },
         {
           "name": "head",
@@ -6560,7 +6560,7 @@
           "sig": "fn head(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3181
+          "line": 3187
         },
         {
           "name": "post",
@@ -6568,7 +6568,7 @@
           "sig": "fn post(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3185
+          "line": 3191
         },
         {
           "name": "Request.set_body_stream",
@@ -6576,7 +6576,7 @@
           "sig": "fn set_body_stream(self: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3202
+          "line": 3208
         },
         {
           "name": "Client.send",
@@ -6584,7 +6584,7 @@
           "sig": "fn send(self: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3208
+          "line": 3214
         },
         {
           "name": "Client.open",
@@ -6592,7 +6592,7 @@
           "sig": "fn open(self: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3213
+          "line": 3219
         },
         {
           "name": "Client.get",
@@ -6600,7 +6600,7 @@
           "sig": "fn get(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3218
+          "line": 3224
         },
         {
           "name": "Client.head",
@@ -6608,7 +6608,7 @@
           "sig": "fn head(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3223
+          "line": 3229
         },
         {
           "name": "Client.post",
@@ -6616,7 +6616,7 @@
           "sig": "fn post(self: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3228
+          "line": 3234
         },
         {
           "name": "Client.idle_count",
@@ -6624,7 +6624,7 @@
           "sig": "fn idle_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3233
+          "line": 3239
         },
         {
           "name": "Client.h2_count",
@@ -6632,7 +6632,7 @@
           "sig": "fn h2_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3237
+          "line": 3243
         },
         {
           "name": "Client.enable_http2",
@@ -6640,7 +6640,7 @@
           "sig": "fn enable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3241
+          "line": 3247
         },
         {
           "name": "Client.disable_http2",
@@ -6648,7 +6648,7 @@
           "sig": "fn disable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3245
+          "line": 3251
         },
         {
           "name": "Client.set_proxy",
@@ -6656,7 +6656,7 @@
           "sig": "fn set_proxy(self: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3249
+          "line": 3255
         },
         {
           "name": "Client.set_no_proxy",
@@ -6664,7 +6664,7 @@
           "sig": "fn set_no_proxy(self: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3253
+          "line": 3259
         },
         {
           "name": "Client.disable_proxy",
@@ -6672,7 +6672,7 @@
           "sig": "fn disable_proxy(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3257
+          "line": 3263
         },
         {
           "name": "Client.close_idle",
@@ -6680,7 +6680,7 @@
           "sig": "fn close_idle(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3261
+          "line": 3267
         },
         {
           "name": "Client.enable_cookies",
@@ -6688,7 +6688,7 @@
           "sig": "fn enable_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3265
+          "line": 3271
         },
         {
           "name": "Client.clear_cookies",
@@ -6696,7 +6696,7 @@
           "sig": "fn clear_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3269
+          "line": 3275
         },
         {
           "name": "Client.set_cookie",
@@ -6704,7 +6704,7 @@
           "sig": "fn set_cookie(self: Client, url: str, line: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3273
+          "line": 3279
         },
         {
           "name": "Client.cookies",
@@ -6712,7 +6712,7 @@
           "sig": "fn cookies(self: Client, url: str) -> [Cookie]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3277
+          "line": 3283
         },
         {
           "name": "Response.header",
@@ -6720,7 +6720,7 @@
           "sig": "fn header(self: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3283
+          "line": 3289
         },
         {
           "name": "StreamResponse.read",
@@ -6728,7 +6728,7 @@
           "sig": "fn read(self: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3289
+          "line": 3295
         },
         {
           "name": "StreamResponse.read_all",
@@ -6736,7 +6736,7 @@
           "sig": "fn read_all(self: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3294
+          "line": 3300
         },
         {
           "name": "StreamResponse.close",
@@ -6744,7 +6744,7 @@
           "sig": "fn close(self: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3299
+          "line": 3305
         },
         {
           "name": "StreamResponse.header",
@@ -6752,7 +6752,7 @@
           "sig": "fn header(self: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3303
+          "line": 3309
         },
         {
           "name": "ReverseProxy",
@@ -13510,7 +13510,7 @@
           "sig": "fn publish(nc: Conn, subject: str, data: bytes) -> result[bool, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1093
+          "line": 1101
         },
         {
           "name": "publish_reply",
@@ -13518,7 +13518,7 @@
           "sig": "fn publish_reply(nc: Conn, subject: str, reply: str, data: bytes) -> result[bool, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1097
+          "line": 1105
         },
         {
           "name": "publish_headers",
@@ -13526,7 +13526,7 @@
           "sig": "fn publish_headers(nc: Conn, subject: str, headers: map[str][str], data: bytes) -> result[bool, str]",
           "doc": "Publish with headers (each key may carry several values).",
           "file": "stdlib/nats/nats.sl",
-          "line": 1102
+          "line": 1110
         },
         {
           "name": "publish_full",
@@ -13534,7 +13534,7 @@
           "sig": "fn publish_full(nc: Conn, subject: str, reply: str, headers: map[str][str], data: bytes) -> result[bool, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1107
+          "line": 1115
         },
         {
           "name": "subscribe",
@@ -13542,7 +13542,7 @@
           "sig": "fn subscribe(nc: Conn, subject: str) -> result[Sub, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1219
+          "line": 1227
         },
         {
           "name": "queue_subscribe",
@@ -13550,7 +13550,7 @@
           "sig": "fn queue_subscribe(nc: Conn, subject: str, queue: str) -> result[Sub, str]",
           "doc": "Members of one queue group share the messages: each goes to one of them.",
           "file": "stdlib/nats/nats.sl",
-          "line": 1224
+          "line": 1232
         },
         {
           "name": "next_msg",
@@ -13558,7 +13558,7 @@
           "sig": "fn next_msg(sub: Sub, deadline: until) -> result[opt[Msg], str]",
           "doc": "The next message, waiting until deadline: none when the deadline passes or the subscription has ended (unsubscribed, max reached, connection closed).",
           "file": "stdlib/nats/nats.sl",
-          "line": 1255
+          "line": 1263
         },
         {
           "name": "unsubscribe",
@@ -13566,7 +13566,7 @@
           "sig": "fn unsubscribe(sub: Sub) -> result[bool, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1278
+          "line": 1286
         },
         {
           "name": "auto_unsubscribe",
@@ -13574,7 +13574,7 @@
           "sig": "fn auto_unsubscribe(sub: Sub, max: int) -> result[bool, str]",
           "doc": "End the subscription by itself after max more messages.",
           "file": "stdlib/nats/nats.sl",
-          "line": 1289
+          "line": 1297
         },
         {
           "name": "request",
@@ -13582,7 +13582,7 @@
           "sig": "fn request(nc: Conn, subject: str, data: bytes, deadline: until) -> result[Msg, str]",
           "doc": "Publish data to subject with a fresh reply subject and wait for the first reply. \"no responders\" (status 503, when nothing listens) is an error at once instead of a timeout.",
           "file": "stdlib/nats/nats.sl",
-          "line": 1302
+          "line": 1310
         },
         {
           "name": "request_headers",
@@ -13590,7 +13590,7 @@
           "sig": "fn request_headers(nc: Conn, subject: str, headers: map[str][str], data: bytes, deadline: until) -> result[Msg, str]",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1306
+          "line": 1314
         },
         {
           "name": "respond",
@@ -13598,7 +13598,7 @@
           "sig": "fn respond(nc: Conn, req: Msg, data: bytes) -> result[bool, str]",
           "doc": "Reply to a request message.",
           "file": "stdlib/nats/nats.sl",
-          "line": 1352
+          "line": 1360
         },
         {
           "name": "flush",
@@ -13606,7 +13606,7 @@
           "sig": "fn flush(nc: Conn, deadline: until) -> result[bool, str]",
           "doc": "Wait until the server has processed everything sent so far (a PING round trip).",
           "file": "stdlib/nats/nats.sl",
-          "line": 1363
+          "line": 1371
         },
         {
           "name": "drain",
@@ -13614,7 +13614,7 @@
           "sig": "fn drain(nc: Conn, deadline: until) -> result[bool, str]",
           "doc": "Unsubscribe everything, let what is in flight arrive, then close.",
           "file": "stdlib/nats/nats.sl",
-          "line": 1386
+          "line": 1394
         },
         {
           "name": "close",
@@ -13622,7 +13622,7 @@
           "sig": "fn close(nc: Conn)",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1409
+          "line": 1417
         },
         {
           "name": "last_error",
@@ -13630,7 +13630,7 @@
           "sig": "fn last_error(nc: Conn) -> str",
           "doc": "Why the connection is closed or last broke (\"\" while healthy).",
           "file": "stdlib/nats/nats.sl",
-          "line": 1456
+          "line": 1464
         },
         {
           "name": "is_connected",
@@ -13638,7 +13638,7 @@
           "sig": "fn is_connected(nc: Conn) -> bool",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1460
+          "line": 1468
         },
         {
           "name": "reconnects",
@@ -13646,7 +13646,7 @@
           "sig": "fn reconnects(nc: Conn) -> int",
           "doc": "",
           "file": "stdlib/nats/nats.sl",
-          "line": 1464
+          "line": 1472
         },
         {
           "name": "nkey_seed_raw",
@@ -14293,6 +14293,15 @@
           "ret": null,
           "tls": true,
           "sig": "net.tls_close(rawptr)"
+        },
+        {
+          "name": "tls_ctx_free",
+          "params": [
+            "rawptr"
+          ],
+          "ret": null,
+          "tls": true,
+          "sig": "net.tls_ctx_free(rawptr)"
         },
         {
           "name": "tls_send_file",
@@ -15804,6 +15813,20 @@
           "ret": null,
           "tls": false,
           "sig": "proc.arena_reset()"
+        },
+        {
+          "name": "arena_scope_enter",
+          "params": [],
+          "ret": null,
+          "tls": false,
+          "sig": "proc.arena_scope_enter()"
+        },
+        {
+          "name": "arena_scope_exit",
+          "params": [],
+          "ret": null,
+          "tls": false,
+          "sig": "proc.arena_scope_exit()"
         },
         {
           "name": "arena_live_bytes",
@@ -18070,7 +18093,7 @@
           "name": "arena_scope",
           "decl": "fn",
           "sig": "fn arena_scope(body: fn())",
-          "doc": "Run `body` inside a Tier 2 arena scope and rewind the current task's bump arena when it completes.",
+          "doc": "Run `body` inside a nested Tier 2 arena scope and rewind only to the mark saved at entry (safe even when callers hold live arena values).",
           "file": "stdlib/runtime/runtime.sl",
           "line": 75
         },
@@ -18080,7 +18103,7 @@
           "sig": "fn pprof_text(path: str) -> result[str, str]",
           "doc": "Text handler for HTTP /debug/pprof endpoints: /debug/pprof, /debug/pprof/ /debug/pprof/tasks /debug/pprof/heap /debug/pprof/cpu[?ms=500] /debug/pprof/stats",
           "file": "stdlib/runtime/runtime.sl",
-          "line": 86
+          "line": 87
         }
       ]
     },
@@ -18528,7 +18551,7 @@
           "sig": "fn address_of(a: str) -> str",
           "doc": "The bare address of \"Name <addr>\" or \"addr\".",
           "file": "stdlib/smtp/smtp.sl",
-          "line": 416
+          "line": 418
         }
       ]
     },
@@ -21213,7 +21236,7 @@
           "sig": "fn send_text(c: Conn, text: str, deadline: until) -> result[bool, str]",
           "doc": "Send a text message.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 647
+          "line": 648
         },
         {
           "name": "send_text_bytes",
@@ -21221,7 +21244,7 @@
           "sig": "fn send_text_bytes(c: Conn, data: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a text message given as bytes, checked to be UTF-8 first: for text holding U+0000, which a str cannot (to_str writes it as U+FFFD), and for text already in a byte buffer.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 654
+          "line": 655
         },
         {
           "name": "send_binary",
@@ -21229,7 +21252,7 @@
           "sig": "fn send_binary(c: Conn, data: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a binary message.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 662
+          "line": 663
         },
         {
           "name": "ping",
@@ -21237,7 +21260,7 @@
           "sig": "fn ping(c: Conn, payload: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a ping (payload up to 125 bytes); the server's pong is consumed by recv. options().ping_every sends them on a schedule instead.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 668
+          "line": 669
         },
         {
           "name": "recv",
@@ -21245,7 +21268,7 @@
           "sig": "fn recv(c: Conn, deadline: until) -> result[opt[Message], str]",
           "doc": "The next message, or none when the deadline passes first (nothing is lost: a later call carries on). Pings are answered and pongs consumed on the way. A Close message means the server ended the connection; the handshake is answered and the next call is an error.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 690
+          "line": 691
         },
         {
           "name": "text",
@@ -21253,7 +21276,7 @@
           "sig": "fn text(m: Message) -> str",
           "doc": "The text of a text message. A str cannot hold a zero byte, so each U+0000 comes back as U+FFFD: m.data has every byte.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 712
+          "line": 713
         },
         {
           "name": "close",
@@ -21261,7 +21284,7 @@
           "sig": "fn close(c: Conn, code: int, reason: str, deadline: until) -> result[bool, str]",
           "doc": "The close handshake: send a close frame with code (1000 normal, or 3000-4999 for applications) and a reason of at most 123 bytes, then wait for the server's close (until deadline) and close the socket. If another task is in recv, that task sees the server's answer as a Close message and this call returns once the frame is sent.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1101
+          "line": 1102
         },
         {
           "name": "close_now",
@@ -21269,7 +21292,7 @@
           "sig": "fn close_now(c: Conn)",
           "doc": "Close the socket now, with no close handshake: for a connection that is already broken or must stop at once.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1166
+          "line": 1167
         },
         {
           "name": "is_open",
@@ -21277,7 +21300,7 @@
           "sig": "fn is_open(c: Conn) -> bool",
           "doc": "Whether the connection is open (not closing or closed).",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1171
+          "line": 1172
         },
         {
           "name": "reason",
@@ -21285,7 +21308,7 @@
           "sig": "fn reason(c: Conn) -> str",
           "doc": "Why the connection ended, or \"\" while it is open.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1179
+          "line": 1180
         }
       ]
     },

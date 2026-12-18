@@ -114,6 +114,8 @@ const NatSig NET_SIGS[] = {
     {"net", "tls_send_until", 3, {NA_RAWPTR, NA_BYTES, NA_UNTIL},
      "result[i32,str]", 1},
     {"net", "tls_close", 1, {NA_RAWPTR}, NULL, 1},
+    /* frees a tls_server_ctx / tls_client_ctx context */
+    {"net", "tls_ctx_free", 1, {NA_RAWPTR}, NULL, 1},
     /* idle_alive for a TLS connection: also false when OpenSSL already
        holds decrypted-but-unread bytes (a close_notify, or anything). */
     /* send_file over TLS: through one pooled 64 KB chunk */

@@ -244,7 +244,11 @@ primitives above, built on OpenSSL (linked automatically, and only
 when a program actually calls one of these — a plain-TCP `net`
 program stays dependency-free). A `SSL_CTX`-equivalent config is
 created once (`tls_server_ctx` / `tls_client_ctx`) and reused across
-many connections; each connection is a separate `rawptr` handle.
+many connections; each connection is a separate `rawptr` handle. A
+context you no longer need is freed with `net.tls_ctx_free(ctx)`: each
+connection keeps its own reference, so freeing the context while
+connections made from it are still open is safe. A context made for a
+single connection can be freed right after `tls_dial` / `tls_upgrade`.
 
 ```slang
 import "net";
@@ -511,6 +515,8 @@ the session, one OpenSSL call at a time. A link splits once.
 ### `net.tls_send_until(rawptr, bytes, until) -> result[i32,str]`
 
 ### `net.tls_close(rawptr)`
+
+### `net.tls_ctx_free(rawptr)`
 
 ### `net.tls_send_file(rawptr, int, int, int) -> result[int,str]`
 

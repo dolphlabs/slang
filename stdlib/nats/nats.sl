@@ -224,6 +224,8 @@ pub fn connect_with(o: Options, deadline: until) -> result[Conn, str] {
         }
         last = err_of(hr);
     }
+    net.tls_ctx_free(nc.tls_ctx);
+    nc.tls_ctx = nullptr;
     return err(last);
 }
 
@@ -511,6 +513,12 @@ fn close_transport(nc: Conn) {
     if nc.fd >= 0 {
         net.close(nc.fd);
         nc.fd = -1;
+    }
+    // The TLS context is the connection's (upgrade makes it once and
+    // reconnects reuse it): freed with the last transport, once closed.
+    if nc.state == STATE_CLOSED && nc.tls_ctx != nullptr {
+        net.tls_ctx_free(nc.tls_ctx);
+        nc.tls_ctx = nullptr;
     }
     mutex_unlock(nc.iolock);
 }

@@ -1071,7 +1071,7 @@
       "name": "net",
       "kind": "native",
       "url": "packages/net",
-      "items": 99,
+      "items": 100,
       "symbols": [
         "listen",
         "port",
@@ -1226,7 +1226,7 @@
       "name": "proc",
       "kind": "native",
       "url": "packages/proc",
-      "items": 18,
+      "items": 20,
       "symbols": [
         "shutdown_requested",
         "active_tasks",
@@ -1242,6 +1242,8 @@
         "cpu_profile",
         "heap_profile",
         "arena_reset",
+        "arena_scope_enter",
+        "arena_scope_exit",
         "arena_live_bytes",
         "arena_peak_bytes",
         "kill",

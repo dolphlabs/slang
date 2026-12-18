@@ -142,6 +142,7 @@ fn connect(cfg: Config, deadline: until) -> result[Conn, str] {
         let ctx = net.tls_client_ctx(cfg.ca_path);
         guard let cx = ctx else let ce = err_of(ctx) { return err("smtp: " + ce); }
         let dr = net.tls_dial_until(cfg.host, cfg.port, cx, deadline);
+        net.tls_ctx_free(cx); // the connection holds its own reference
         guard let ssl = dr else let de = err_of(dr) { return err("smtp: " + de); }
         return ok(Conn { fd: -1 as i32, ssl: ssl, tls: true, buf: "" });
     }
@@ -175,6 +176,7 @@ fn dialogue(cfg: Config, c: Conn, from: str, rcpts: [str], data: bytes, deadline
         let ctx = net.tls_client_ctx(cfg.ca_path);
         guard let cx = ctx else let ce = err_of(ctx) { return err("smtp: " + ce); }
         let ur = net.tls_upgrade_until(c.fd, cfg.host, cx, deadline);
+        net.tls_ctx_free(cx); // the connection holds its own reference
         guard let ssl = ur else let ue = err_of(ur) { return err("smtp: " + ue); }
         c.ssl = ssl;
         c.tls = true;

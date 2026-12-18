@@ -93,6 +93,32 @@ for name in $tests; do
     fi
 done
 
+# LeakSanitizer (Linux only: it is not available on macOS arm64). These
+# tests free everything, C heap included -- a TLS client's SSL_CTX, a
+# compressor's scratch buffer -- which --mem-verify cannot see, since it
+# counts RC blocks only. One run each, any leak report fails.
+leak_tests=${SANITIZE_LEAK_TESTS:-"
+    rc_leak_paths rc_value_elems rc_sync_objects rc_orc_cycles
+    nats_tls_close tls_ctx_free
+"}
+if [ "$(uname -s)" = Linux ]; then
+    for name in $leak_tests; do
+        bin="$work/$name"
+        [ -x "$bin" ] || ./slangc "tests/$name/main.sl" --asan -o "$bin" \
+            >"$work/$name.build" 2>&1 || {
+            echo "FAIL $name (asan build for leak check)"; fail=1; continue; }
+        ASAN_OPTIONS="$ASAN_OPTIONS:detect_leaks=1" "$bin" </dev/null \
+            >"$work/$name.out" 2>"$work/$name.err"
+        if grep -q "ERROR: LeakSanitizer" "$work/$name.err"; then
+            echo "FAIL $name (LeakSanitizer report)"
+            grep -A20 "Direct leak" "$work/$name.err" | head -40
+            fail=1
+        else
+            echo "PASS $name (no leaks)"
+        fi
+    done
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "sanitizer tests failed"
     exit 1
