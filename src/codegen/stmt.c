@@ -2520,6 +2520,16 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->indent++;
             emit_line(cg, "sl_arr *_sl_it%d = %s;", id, iter);
             char *iter_root = xasprintf("_sl_it%d", id);
+            /* A fresh list (for x in strings.split(s, ",")) is the loop's:
+               a hidden owned local, dropped after the loop and by a
+               return from its body (break/continue leave it to the end
+               of the loop). It used to leak every time. */
+            int it_owned = rc_is_tmp(cg, s->as.for_in.iter, it);
+            int it_base = cg->vars.count;
+            if (it_owned) {
+                var_push(cg, iter_root, it);
+                cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+            }
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
                                             iter_root);
             int bp_id = cg->last_backedge_id;
@@ -2571,6 +2581,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (has_bp) {
                 cg->open_backedge_brackets--;
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
+            }
+            if (it_owned) {
+                emit_scope_drops(cg, it_base);
+                cg->vars.count = it_base;
             }
             cg->indent--;
             emit_line(cg, "}");
@@ -2731,6 +2745,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "sl_map *_sl_m%d = %s;", id, iter);
+            /* A fresh map is the loop's, as a fresh list is (see the list
+               case above). */
+            int mit_owned = rc_is_tmp(cg, s->as.for_in.iter, it);
+            int mit_base = cg->vars.count;
+            if (mit_owned) {
+                var_push(cg, xasprintf("_sl_m%d", id), it);
+                cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+            }
             char *iter_root = xasprintf("_sl_m%d", id);
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
                                             iter_root);
@@ -2790,6 +2812,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (has_bp) {
                 cg->open_backedge_brackets--;
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
+            }
+            if (mit_owned) {
+                emit_scope_drops(cg, mit_base);
+                cg->vars.count = mit_base;
             }
             cg->indent--;
             emit_line(cg, "}");

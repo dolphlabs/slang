@@ -2,6 +2,7 @@
 // loop. Run under --mem-verify by run_tests.sh: zero live blocks at exit.
 // The 2026-12-17 leak sweep found each of these (see mem-roadmap.md).
 import "json";
+import "strings";
 import "compress";
 import "pg";
 import "builder";
@@ -169,6 +170,37 @@ fn rowsets() -> int {
     return t;
 }
 
+// a fresh list or map iterated directly; json.decode of a temporary;
+// bytes and timestamp fields decoded from json; an `own` struct's fields
+gc struct Blob { data: bytes }
+struct OwnText { id: int, text: str }
+
+fn fresh_map(i: int) -> map[str]str {
+    let m: map[str]str = {};
+    m["k" + to_str(i)] = "v" + to_str(i);
+    return m;
+}
+
+fn take_own(p: own OwnText) -> int { return len(p.text); }
+
+fn iters() -> int {
+    let t = 0;
+    for i in 0..30 {
+        for p in strings.split("a,bb,stop,c", ",") {
+            if p == "stop" { break; }
+            t += len(p);
+        }
+        for k, v in fresh_map(i) { t += len(k) + len(v); }
+        let line = "INFO {\"data\":\"aGVsbG8=\"}";
+        let r: result[Blob, str] = json.decode(strings.slice(line, 5, len(line)));
+        guard let b = r else { return -1; }
+        t += len(b.data);
+        let op: own OwnText = OwnText { id: i, text: "own-" + to_str(i) };
+        t += take_own(op);
+    }
+    return t;
+}
+
 println(methods());
 println(decodes());
 println(encodes());
@@ -177,3 +209,4 @@ println(misc());
 println(compresses());
 println(params());
 println(rowsets());
+println(iters());

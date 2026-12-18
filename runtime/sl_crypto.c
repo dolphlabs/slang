@@ -1267,6 +1267,17 @@ SL_API sl_bytes *sl_crypto_hmac_sha512(sl_bytes *key, sl_bytes *message) {
 }
 
 /* RFC 5869. length is at most 255 hash lengths (the RFC's limit). */
+/* A scratch output buffer (key material, plaintext) is wiped and freed
+ * once copied into the result, and on every error return. It was neither:
+ * hkdf, seal and open each leaked their output buffer per call, with its
+ * secret still in it. */
+#ifdef SL_MEM_TRITIER
+#define SL_CRYPTO_SCRATCH_DROP(p, n) \
+    do { OPENSSL_cleanse((p), (size_t)(n)); sl_release((void *)(p)); } while (0)
+#else
+#define SL_CRYPTO_SCRATCH_DROP(p, n) OPENSSL_cleanse((p), (size_t)(n))
+#endif
+
 static sl_res_bytes_str *sl_crypto_hkdf(int which, const char *mdname,
                                         sl_bytes *ikm, sl_bytes *salt,
                                         sl_bytes *info, long long length) {
@@ -1299,8 +1310,9 @@ static sl_res_bytes_str *sl_crypto_hkdf(int which, const char *mdname,
     ERR_clear_error();
     sl_rt_preempt_enable();
     if (!ok)
-        return sl_crypto_err_bytes("hkdf: derivation failed");
+        { SL_CRYPTO_SCRATCH_DROP(out, length); return sl_crypto_err_bytes("hkdf: derivation failed"); }
     sl_bytes *b = sl_bytes_new(out, length);
+    SL_CRYPTO_SCRATCH_DROP(out, length);
     return sl_crypto_ok_bytes(b);
 }
 
@@ -1433,8 +1445,10 @@ static sl_res_bytes_str *sl_crypto_aead_seal(int which, const char *name,
                                      out);
     sl_rt_preempt_enable();
     if (rc)
-        return sl_crypto_err_bytes("encryption failed");
-    return sl_crypto_ok_bytes(sl_bytes_new(out, n));
+        { SL_CRYPTO_SCRATCH_DROP(out, n); return sl_crypto_err_bytes("encryption failed"); }
+    sl_bytes *res_ = sl_bytes_new(out, n);
+    SL_CRYPTO_SCRATCH_DROP(out, n);
+    return sl_crypto_ok_bytes(res_);
 }
 
 static const char sl_crypto_open_failed[] =
@@ -1461,10 +1475,12 @@ static sl_res_bytes_str *sl_crypto_aead_open(int which, const char *name,
                                      (size_t)aad->len, out);
     sl_rt_preempt_enable();
     if (rc == 1)
-        return sl_crypto_err_bytes(sl_crypto_open_failed);
+        { SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1)); return sl_crypto_err_bytes(sl_crypto_open_failed); }
     if (rc)
-        return sl_crypto_err_bytes("decryption failed");
-    return sl_crypto_ok_bytes(sl_bytes_new(out, n));
+        { SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1)); return sl_crypto_err_bytes("decryption failed"); }
+    sl_bytes *res_ = sl_bytes_new(out, n);
+    SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1));
+    return sl_crypto_ok_bytes(res_);
 }
 
 SL_API sl_res_bytes_str *sl_crypto_aes256gcm_seal(sl_bytes *key, sl_bytes *nonce,
@@ -1505,15 +1521,17 @@ SL_API sl_res_bytes_str *sl_crypto_seal(sl_bytes *key, sl_bytes *pt, sl_bytes *a
     long long n = SL_AEAD_NONCE + pt->len + SL_AEAD_TAG;
     unsigned char *out = (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)n, NULL);
     if (sl_crypto_os_random(out, SL_AEAD_NONCE) != 0)
-        return sl_crypto_err_bytes("seal: no randomness from the OS");
+        { SL_CRYPTO_SCRATCH_DROP(out, n); return sl_crypto_err_bytes("seal: no randomness from the OS"); }
     sl_rt_preempt_disable();
     int rc = sl_crypto_aead_seal_raw(SL_CIPHER_AES256GCM, key->ptr, out, pt->ptr,
                                      (size_t)pt->len, aad->ptr, (size_t)aad->len,
                                      out + SL_AEAD_NONCE);
     sl_rt_preempt_enable();
     if (rc)
-        return sl_crypto_err_bytes("seal: encryption failed");
-    return sl_crypto_ok_bytes(sl_bytes_new(out, n));
+        { SL_CRYPTO_SCRATCH_DROP(out, n); return sl_crypto_err_bytes("seal: encryption failed"); }
+    sl_bytes *res_ = sl_bytes_new(out, n);
+    SL_CRYPTO_SCRATCH_DROP(out, n);
+    return sl_crypto_ok_bytes(res_);
 }
 
 SL_API sl_res_bytes_str *sl_crypto_open(sl_bytes *key, sl_bytes *box, sl_bytes *aad) {
@@ -1535,10 +1553,12 @@ SL_API sl_res_bytes_str *sl_crypto_open(sl_bytes *key, sl_bytes *box, sl_bytes *
                                      (size_t)aad->len, out);
     sl_rt_preempt_enable();
     if (rc == 1)
-        return sl_crypto_err_bytes(sl_crypto_open_failed);
+        { SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1)); return sl_crypto_err_bytes(sl_crypto_open_failed); }
     if (rc)
-        return sl_crypto_err_bytes("open: decryption failed");
-    return sl_crypto_ok_bytes(sl_bytes_new(out, n));
+        { SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1)); return sl_crypto_err_bytes("open: decryption failed"); }
+    sl_bytes *res_ = sl_bytes_new(out, n);
+    SL_CRYPTO_SCRATCH_DROP(out, (n ? n : 1));
+    return sl_crypto_ok_bytes(res_);
 }
 
 /* ---- PEM ---- */

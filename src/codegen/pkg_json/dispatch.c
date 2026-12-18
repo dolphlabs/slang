@@ -1188,10 +1188,13 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
             "if (!_sl_jok) { sl_json_val *_sl_jv = sl_json_parse(_sl_js, "
             "_sl_jn, &_sl_jerr); if (_sl_jv) _sl_jok = %s(_sl_jv, &_sl_jout, "
             "&_sl_jerr); sl_json_tree_free(_sl_jv); } "
-            "_sl_jok ? (%s){ .ok = true, .v = _sl_jout } "
-            ": (%s){ .ok = false, .e = _sl_jerr }; })",
+            "%s _sl_jres = _sl_jok ? (%s){ .ok = true, .v = _sl_jout } "
+            ": (%s){ .ok = false, .e = _sl_jerr }; %s_sl_jres; })",
             data, len, reserve, fct, json_zero_init(cg, tv),
-            json_fast_dec_fn(cg, tv), decfn, resname, resname);
+            json_fast_dec_fn(cg, tv), decfn, resname, resname, resname,
+            /* A temporary input (json.decode(strings.slice(..))) is only
+               read: decoded values are copies. It leaked once per call. */
+            rc_tmp_release(cg, e->as.call.args[0], at, name));
         (void)restrace;
         /* Tier 10: json.decode allocates (the result[T,E] wrapper,
          * plus whatever the monomorphized decoder itself
