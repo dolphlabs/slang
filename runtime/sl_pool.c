@@ -37,8 +37,7 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
     atomic_fetch_add_explicit(&sl_global_runq_count, 1, memory_order_relaxed);
     pthread_cond_signal(&q->not_empty);
     pthread_mutex_unlock(&q->mu);
-    if (sl_rt_netpoll_break_hook)
-        sl_rt_netpoll_break_hook();
+    { sl_rt_netbreak_fn brk = SL_NETBREAK_HOOK(); if (brk) brk(); }
 }
 
 /* Bracketed push, for the two callers that are genuinely running a
@@ -108,8 +107,7 @@ static void sl_runq_stripe_push_to(sl_task *t, int wake) {
     pthread_mutex_unlock(&q->mu);
     if (wake) {
         sl_runq_wake_one();
-        if (sl_rt_netpoll_break_hook)
-            sl_rt_netpoll_break_hook();
+        { sl_rt_netbreak_fn brk = SL_NETBREAK_HOOK(); if (brk) brk(); }
     }
 }
 
@@ -266,8 +264,7 @@ static void sl_runq_ready_to(sl_task *t, int wake) {
         pthread_cond_signal(&sl_global_runq.not_empty);
         pthread_mutex_unlock(&sl_global_runq.mu);
     }
-    if (wake && sl_rt_netpoll_break_hook)
-        sl_rt_netpoll_break_hook();
+    if (wake) { sl_rt_netbreak_fn brk = SL_NETBREAK_HOOK(); if (brk) brk(); }
 }
 
 static void sl_runq_ready(sl_task *t) { sl_runq_ready_to(t, 1); }
@@ -357,8 +354,9 @@ static sl_task *sl_runq_spin(void) {
            in a poll already sees everything, so this one finds the
            poller busy and goes on spinning. Spaced out so a spell is
            not one syscall after another. */
-        if (sl_rt_netpoll_hook && now >= next_poll) {
-            sl_rt_netpoll_hook(0);
+        sl_rt_netpoll_fn poll = SL_NETPOLL_HOOK();
+        if (poll && now >= next_poll) {
+            poll(0);
             next_poll = sl_rt_monotonic_ns() + SL_RUNQ_SPIN_POLL_NS;
             continue;
         }
@@ -415,7 +413,8 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
            before sleeping (sl_net_worker_poll), unless another worker
            already is. What it finds ready is queued, and the loop pops
            it -- this worker runs it, with no wakeup in between. */
-        if (sl_rt_netpoll_hook) {
+        sl_rt_netpoll_fn poll = SL_NETPOLL_HOOK();
+        if (poll) {
             /* A task waiting in some worker's runnext slot first, as the
                sleep below does: it counts as queued, so the poll would
                not wait for it, and nothing else may ever take it -- this
@@ -426,7 +425,7 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
                 sl_rt_preempt_enable();
                 return t;
             }
-            if (sl_rt_netpoll_hook(1))
+            if (poll(1))
                 continue;
         }
         pthread_mutex_lock(&q->mu);
@@ -735,6 +734,12 @@ static void sl_task_yield_now(void) {
     sl_rt_preempt_enable();
 }
 
+/* --mem-verify, at the end of main: give spawned tasks up to `ns` to finish
+ * before the live count is read. A task finishing just after main is done
+ * with what it was given (its arguments, its join) only once it returns;
+ * reading the count first made the result depend on scheduling (a test
+ * leaking 0 blocks one run and 3,212 the next). Main yields its worker,
+ * then sleeps briefly while any task is still alive. */
 /* The --mem-verify check at the end of main. Spawned tasks still running
  * (sl_rt_verify_wait gave them time) hold what they use, so the count
  * cannot be judged: reported as BUSY, not failed. */
@@ -977,13 +982,14 @@ SL_API void sl_worker_run_loop(long slot_idx) {
          * race this closes (Tier 11 plan). */
         sl_rt_gc_checkin();
         long long now = sl_rt_monotonic_ns();
-        if (sl_rt_netpoll_hook &&
+        sl_rt_netpoll_fn poll = SL_NETPOLL_HOOK();
+        if (poll &&
             now - atomic_load_explicit(&sl_rt_netpoll_last_ns,
                                        memory_order_relaxed) >= SL_NETPOLL_BUSY_NS) {
             /* What it finds goes onto the run queues, behind what is
                there; it checks in again before it returns. */
             sl_rt_preempt_disable();
-            sl_rt_netpoll_hook(0);
+            poll(0);
             sl_rt_preempt_enable();
             now = sl_rt_monotonic_ns();
         }
