@@ -452,10 +452,14 @@ fn connect_tls_direct(host: str, port: int, ca_path: str, offer_h2: bool,
     if offer_h2 {
         let ar = net.tls_ctx_alpn(ctx, "h2,http/1.1");
         guard let _a = ar else let e = err_of(ar) {
+            net.tls_ctx_free(ctx);
             return err("tls alpn: " + e);
         }
     }
     let tr = net.tls_dial_until(host, port, ctx, deadline);
+    // The connection holds its own reference to the context; this one
+    // was made for it alone.
+    net.tls_ctx_free(ctx);
     guard let ssl = tr else let e = err_of(tr) {
         return err("tls dial " + host + ": " + e);
     }
@@ -508,11 +512,13 @@ fn connect_tunnel(proxy: ProxySpec, u: Url, ca_path: str, offer_h2: bool,
     if offer_h2 {
         let ar = net.tls_ctx_alpn(ctx, "h2,http/1.1");
         guard let _a = ar else let e = err_of(ar) {
+            net.tls_ctx_free(ctx);
             net.close(fd);
             return err("tls alpn: " + e);
         }
     }
     let ur = net.tls_upgrade_until(fd, u.host, ctx, deadline);
+    net.tls_ctx_free(ctx);
     guard let ssl = ur else let e = err_of(ur) {
         net.close(fd);
         return err("tls upgrade via proxy: " + e);

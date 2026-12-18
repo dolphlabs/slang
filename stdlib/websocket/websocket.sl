@@ -178,6 +178,7 @@ pub fn dial_with(url: str, o: Options, deadline: until) -> result[Conn, str] {
         let cr = net.tls_client_ctx(o.ca_path);
         guard let ctx = cr else let e = err_of(cr) { return err("websocket: tls context: " + e); }
         let tr = net.tls_dial_until(u.host, u.port, ctx, deadline);
+        net.tls_ctx_free(ctx); // the connection holds its own reference
         guard let ssl = tr else let e = err_of(tr) { return err("websocket: tls dial " + u.host + ": " + e); }
         c.ssl = ssl;
     }
