@@ -112,10 +112,16 @@ exit. This outranks everything below: on a server, every request leaks.
         free the context they make for a connection. mysql, pg and redis
         cache one on a shared `Config`, which lives as long as the `Config`
         -- a destructor hook for `rawptr` fields would free it with it.
-  - [ ] `gc T` boxes (`let g: gc Rec = ..`) are not reference counted: a box
-        is never freed. Needs box ownership (a copy out of a box retains its
-        fields) and a type id for value structs (`escape_roots`,
-        `gc_nested_literal`).
+  - [x] `gc T` boxes (`let g: gc Rec = ..`) are reference counted
+        (`type_is_rc_managed`). A heap box is an RC block of T's type id,
+        whose type-table row now drops and shares T's fields (value structs
+        got NULL there before); a box that does not escape stays on the
+        stack, with an `SL_HDR_ARENA` header and its fields dropped at scope
+        exit; a struct field of type `gc T` is released with the struct.
+        A box holding a box of its own type can make a cycle, which ORC
+        does not see (value structs have no visit function). Tests:
+        `rc_gc_box` (`--mem-verify`, ASan), `escape_roots`,
+        `gc_nested_literal`.
   - [ ] A local borrowed by a `defer` (`defer f(&y)`) is never dropped:
         dropping it before the deferred call runs would be a use-after-free,
         so drops must move after the function's defers
