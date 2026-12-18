@@ -23,6 +23,9 @@
 #include <mach/mach_time.h>
 #endif
 
+/* The sanitizer switches change sl_task's layout, so a split --dev build's
+ * units must see them as the runtime does: they go in the common header. */
+/* SL_DEV_DECL_BEGIN */
 #if defined(__SANITIZE_THREAD__) || defined(SL_RACE_BUILD)
 #define SL_TSAN 1
 #elif defined(__has_feature)
@@ -49,6 +52,7 @@
 #else
 #define SL_NO_TSAN
 #endif
+/* SL_DEV_DECL_END */
 
 #ifndef SL_API
 #define SL_API static
@@ -995,6 +999,7 @@ static void sl_rt_tls_set_native_fiber(void *p) {
  * thing on it. A task records the native stack it came from each time it is
  * switched in (t is reached through the task, not thread-local storage, so a
  * task resumed on another worker records that worker's). */
+/* SL_DEV_DECL_BEGIN */
 #ifdef SL_ASAN
 #define SL_ASAN_TO_TASK(t) \
     __sanitizer_start_switch_fiber(&(t)->asan_nat_fake, (t)->stack_base, \
@@ -1008,13 +1013,12 @@ static void sl_rt_tls_set_native_fiber(void *p) {
     __sanitizer_finish_switch_fiber((t)->asan_fake, &(t)->asan_nat_bottom, \
                                     &(t)->asan_nat_size)
 #else
-/* SL_DEV_DECL_BEGIN */
 #define SL_ASAN_TO_TASK(t) ((void)(t))
 #define SL_ASAN_NATIVE_RESUMED(t) ((void)(t))
 #define SL_ASAN_TO_NATIVE(t) ((void)(t))
 #define SL_ASAN_TASK_RESUMED(t) ((void)(t))
-/* SL_DEV_DECL_END */
 #endif
+/* SL_DEV_DECL_END */
 /* SL_DEV_DECL_BEGIN */
 /* Every switch between a task and a worker's native stack, for both
  * sanitizers. */

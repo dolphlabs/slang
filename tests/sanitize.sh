@@ -14,6 +14,12 @@
 # detect_stack_use_after_return stays off. A failure is an
 # "ERROR: AddressSanitizer" report or wrong output.
 #
+# Each test is built twice: as one translation unit (`--asan`), and as the
+# split, cached build `--dev --asan` makes (runtime object plus program
+# units), which the runtime and the units must agree on: sl_task's layout
+# and the stack-switch hooks both depend on the sanitizer. The split build
+# runs fewer times (SANITIZE_DEV_RUNS, default 3).
+#
 # Usage: tests/sanitize.sh [runs]        (default 10; SANITIZE_RUNS too)
 #        SANITIZE_TESTS="a b" tests/sanitize.sh   to run only those
 
@@ -21,6 +27,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 
 runs=${1:-${SANITIZE_RUNS:-10}}
+dev_runs=${SANITIZE_DEV_RUNS:-3}
 tests=${SANITIZE_TESTS:-"
     rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared
     rc_sync_objects rc_join_dropped httpc_reverse_proxy http2_unified_tls
@@ -55,43 +62,53 @@ LIBRARY_PATH="$work${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export LIBRARY_PATH
 
 fail=0
-for name in $tests; do
-    src="tests/$name/main.sl"
-    [ -f "$src" ] || { echo "SKIP $name (no tests/$name/main.sl)"; continue; }
-    bin="$work/$name"
-    if ! ./slangc "$src" --asan -o "$bin" >"$work/$name.build" 2>&1; then
-        echo "FAIL $name (asan build)"
-        tail -5 "$work/$name.build"
-        fail=1
-        continue
-    fi
-    bad=0
-    i=1
-    while [ "$i" -le "$runs" ]; do
-        "$bin" </dev/null >"$work/$name.out" 2>"$work/$name.err"
-        code=$?
-        if grep -q "ERROR: AddressSanitizer" "$work/$name.err"; then
-            echo "FAIL $name (run $i/$runs: AddressSanitizer report)"
-            grep -A25 "ERROR: AddressSanitizer" "$work/$name.err" | head -40
-            bad=1
-            break
+# run_leg <label> <runs> <slangc flags...>: build each test with the flags,
+# run it <runs> times. Binaries keep the label in their name.
+run_leg() {
+    leg=$1
+    leg_runs=$2
+    shift 2
+    for name in $tests; do
+        src="tests/$name/main.sl"
+        [ -f "$src" ] || { echo "SKIP $name (no tests/$name/main.sl)"; continue; }
+        bin="$work/$name.$leg"
+        if ! ./slangc "$src" "$@" -o "$bin" >"$bin.build" 2>&1; then
+            echo "FAIL $name [$leg] (build)"
+            tail -5 "$bin.build"
+            fail=1
+            continue
         fi
-        if [ -f "tests/$name/expected.txt" ] &&
-                ! diff -q "tests/$name/expected.txt" "$work/$name.out" >/dev/null; then
-            echo "FAIL $name (run $i/$runs: output mismatch, exit $code)"
-            diff "tests/$name/expected.txt" "$work/$name.out" | head -10
-            tail -5 "$work/$name.err"
-            bad=1
-            break
+        bad=0
+        i=1
+        while [ "$i" -le "$leg_runs" ]; do
+            "$bin" </dev/null >"$bin.out" 2>"$bin.err"
+            code=$?
+            if grep -q "ERROR: AddressSanitizer" "$bin.err"; then
+                echo "FAIL $name [$leg] (run $i/$leg_runs: AddressSanitizer report)"
+                grep -A25 "ERROR: AddressSanitizer" "$bin.err" | head -40
+                bad=1
+                break
+            fi
+            if [ -f "tests/$name/expected.txt" ] &&
+                    ! diff -q "tests/$name/expected.txt" "$bin.out" >/dev/null; then
+                echo "FAIL $name [$leg] (run $i/$leg_runs: output mismatch, exit $code)"
+                diff "tests/$name/expected.txt" "$bin.out" | head -10
+                tail -5 "$bin.err"
+                bad=1
+                break
+            fi
+            i=$((i + 1))
+        done
+        if [ "$bad" -eq 0 ]; then
+            echo "PASS $name [$leg] ($leg_runs runs)"
+        else
+            fail=1
         fi
-        i=$((i + 1))
     done
-    if [ "$bad" -eq 0 ]; then
-        echo "PASS $name ($runs runs)"
-    else
-        fail=1
-    fi
-done
+}
+
+run_leg asan "$runs" --asan
+run_leg dev "$dev_runs" --asan --dev
 
 # LeakSanitizer (Linux only: it is not available on macOS arm64). These
 # tests free everything, C heap included -- a TLS client's SSL_CTX, a
@@ -103,15 +120,15 @@ leak_tests=${SANITIZE_LEAK_TESTS:-"
 "}
 if [ "$(uname -s)" = Linux ]; then
     for name in $leak_tests; do
-        bin="$work/$name"
+        bin="$work/$name.asan"
         [ -x "$bin" ] || ./slangc "tests/$name/main.sl" --asan -o "$bin" \
-            >"$work/$name.build" 2>&1 || {
+            >"$bin.build" 2>&1 || {
             echo "FAIL $name (asan build for leak check)"; fail=1; continue; }
         ASAN_OPTIONS="$ASAN_OPTIONS:detect_leaks=1" "$bin" </dev/null \
-            >"$work/$name.out" 2>"$work/$name.err"
-        if grep -q "ERROR: LeakSanitizer" "$work/$name.err"; then
+            >"$bin.out" 2>"$bin.err"
+        if grep -q "ERROR: LeakSanitizer" "$bin.err"; then
             echo "FAIL $name (LeakSanitizer report)"
-            grep -A20 "Direct leak" "$work/$name.err" | head -40
+            grep -A20 "Direct leak" "$bin.err" | head -40
             fail=1
         else
             echo "PASS $name (no leaks)"

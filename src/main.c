@@ -56,7 +56,8 @@ static void print_usage(void) {
           "       --dev: unoptimized, for edit-and-rerun (zokor watch); also SLANG_DEV=1\n"
           "       --race: compile/run with ThreadSanitizer data-race detection; also SLANG_RACE=1\n"
           "       --asan: compile/run with AddressSanitizer, every RC block through malloc/free\n"
-          "               so use-after-free and double free are reported; also SLANG_ASAN=1\n"
+          "               so use-after-free and double free are reported; also SLANG_ASAN=1;\n"
+          "               with --dev, the split cached build at -O0\n"
           "       --mem-verify: track live allocations and verify zero leaks at exit; also SLANG_MEM_VERIFY=1\n"
           "       --json: compile errors as JSON lines on stderr, one per error\n"
           "       slangc new <name>|.        scaffold a project here or in <name>\n"
@@ -77,6 +78,11 @@ static int race_build = 0;
 /* --asan: AddressSanitizer, with the RC allocator's thread caches off
    (SL_RC_NO_TCACHE) so ASan sees every block's malloc and free. */
 static int asan_build = 0;
+/* --dev --asan keeps the split, cached build: the runtime object and every
+   unit are compiled at -O0 with these added. They are part of the flags
+   each cache entry is keyed by, so ASan objects never mix with plain ones. */
+#define DEV_ASAN_CFLAGS \
+    " -g -fno-omit-frame-pointer -fsanitize=address -DSL_RC_NO_TCACHE=1"
 static const char *target_triple = NULL;
 static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
@@ -1964,7 +1970,6 @@ static int build(const char *input, const char *outname, int emit_c,
     char *link_dir = NULL;
     char *pch_dir = NULL;
     int use_rt_cache = dev_build && !emit_c && !keep_c && !race_build &&
-                       !asan_build &&
                        !static_build && !target_triple &&
                        (!sysroot_dir || !*sysroot_dir) &&
                        !getenv("SLANG_NO_RT_CACHE");
@@ -2100,7 +2105,9 @@ static int build(const char *input, const char *outname, int emit_c,
             }
         }
         const char *tc = tcflags.data ? tcflags.data : "";
-        const char *cflags = "-O0 -fwrapv -DSL_DEV_BUILD=1";
+        const char *cflags = asan_build
+                                 ? "-O0 -fwrapv -DSL_DEV_BUILD=1" DEV_ASAN_CFLAGS
+                                 : "-O0 -fwrapv -DSL_DEV_BUILD=1";
         SlSha256 hs;
         project_sha256_init(&hs);
         project_sha256_update(&hs, "rt-v1", 6);
@@ -2225,7 +2232,8 @@ static int build(const char *input, const char *outname, int emit_c,
                              : asan_build ? asan_flags
                              : dev_build ? " -O0 -fwrapv -DSL_DEV_BUILD=1 "
                                          : release_flags;
-    char *unit_cflags = xasprintf("-O0 -fwrapv -DSL_DEV_BUILD=1 -Wframe-larger-than=%d",
+    char *unit_cflags = xasprintf("-O0 -fwrapv -DSL_DEV_BUILD=1%s -Wframe-larger-than=%d",
+                                  asan_build ? DEV_ASAN_CFLAGS : "",
                                   frame_limit());
 
     /* Compile, and if the compiler reports a slang function with a large
