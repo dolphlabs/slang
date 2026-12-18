@@ -23,6 +23,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* sl_core.c defines it; a standalone build of this file (the runtime unit
+   tests) has no TSan annotations. */
+#ifndef SL_NO_TSAN
+#define SL_NO_TSAN
+#endif
+
 #ifndef SL_API
 #define SL_API static
 #endif
@@ -200,14 +206,14 @@ static pthread_once_t sl_rc_key_once = PTHREAD_ONCE_INIT;
 static _Thread_local sl_rc_tcache *sl_rc_tls_cache = NULL;
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline)) static sl_rc_tcache **sl_rc_tls_cache_addr(void) {
+SL_NO_TSAN __attribute__((noinline)) static sl_rc_tcache **sl_rc_tls_cache_addr(void) {
     __asm__ __volatile__("" ::: "memory");
     sl_rc_tcache **p = &sl_rc_tls_cache;
     __asm__ __volatile__("" : "+r"(p) :: "memory");
     return p;
 }
 #else
-static inline sl_rc_tcache **sl_rc_tls_cache_addr(void) {
+SL_NO_TSAN static inline sl_rc_tcache **sl_rc_tls_cache_addr(void) {
     return &sl_rc_tls_cache;
 }
 #endif
@@ -234,7 +240,15 @@ static void sl_rc_init_key(void) {
     pthread_key_create(&sl_rc_tcache_key, sl_rc_tcache_destroy);
 }
 
-static sl_rc_tcache *sl_rc_get_tcache_slow(void) {
+/* ThreadSanitizer: the allocator's thread cache and drop stack are one per
+ * OS thread, used only with preemption off, so by one task at a time. TSan
+ * models each green task as a fiber of its own and switches without
+ * synchronising (sl_core.c), which is what lets it catch two tasks that
+ * share data without a lock even when they happened to run on one worker;
+ * the price is that per-thread runtime state looks shared. These functions
+ * are not instrumented (SL_NO_TSAN); malloc/free inside them still are,
+ * and so are the reference counts (sl_retain/sl_release). */
+SL_NO_TSAN static sl_rc_tcache *sl_rc_get_tcache_slow(void) {
     pthread_once(&sl_rc_key_once, sl_rc_init_key);
     sl_rc_tcache *tc = (sl_rc_tcache *)calloc(1, sizeof(sl_rc_tcache));
     if (!tc) {
@@ -246,7 +260,7 @@ static sl_rc_tcache *sl_rc_get_tcache_slow(void) {
     return tc;
 }
 
-static inline sl_rc_tcache *sl_rc_get_tcache(void) {
+SL_NO_TSAN static inline sl_rc_tcache *sl_rc_get_tcache(void) {
     sl_rc_tcache *tc = *sl_rc_tls_cache_addr();
     if (__builtin_expect(tc == NULL, 0))
         return sl_rc_get_tcache_slow();
@@ -255,7 +269,7 @@ static inline sl_rc_tcache *sl_rc_get_tcache(void) {
 
 /* Flush the current thread's local block cache (useful at main() exit for
  * deterministic LSan/mem-verify checks). */
-SL_API void sl_rc_flush_tcache(void) {
+SL_NO_TSAN SL_API void sl_rc_flush_tcache(void) {
     SL_RC_PREEMPT_DISABLE();
     sl_rc_tcache *tc = *sl_rc_tls_cache_addr();
     if (!tc) {
@@ -318,7 +332,7 @@ static inline sl_rc_prefix *sl_prefix_of(void *p) {
     return ((sl_rc_prefix *)p) - 1;
 }
 
-SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8_t flags, int zero) {
+SL_NO_TSAN SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t type_id, uint8_t flags, int zero) {
     size_t need = sizeof(sl_rc_prefix) + payload_size;
     int cls = sl_rc_size_class(need);
     size_t alloc_sz = (cls >= 0) ? sl_rc_class_sizes[cls] : need;
@@ -369,7 +383,7 @@ SL_API_INLINE void *sl_rc_alloc_uninit(size_t payload_size, uint16_t type_id, ui
     return sl_rc_alloc_raw(payload_size, type_id, flags, 0);
 }
 
-static void sl_rc_free_block(void *p) {
+SL_NO_TSAN static void sl_rc_free_block(void *p) {
     sl_rc_prefix *pre = sl_prefix_of(p);
     size_t alloc_sz = (size_t)(pre->total_size & SL_RC_SIZE_MASK);
     pre->total_size = 0; /* clear magic immediately so freed blocks never match SL_RC_MAGIC */
@@ -406,7 +420,7 @@ static inline void sl_orc_possible_root(void *p) {
 #endif
 
 /* Iterative destructor: prevents C stack overflow on deep object graphs. */
-SL_API void sl_rc_destroy(void *p) {
+SL_NO_TSAN SL_API void sl_rc_destroy(void *p) {
     SL_RC_PREEMPT_DISABLE();
     sl_rc_tcache *tc = sl_rc_get_tcache();
     if (tc->dropping) {
