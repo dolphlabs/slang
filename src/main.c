@@ -87,7 +87,6 @@ static const char *target_triple = NULL;
 static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
 static int static_build = 0;
-static int mem_mode = SL_MEM_MODE_TRITIER;
 static int mem_verify = 0;
 
 static int build(const char *input, const char *outname, int emit_c,
@@ -707,19 +706,18 @@ static int cmd_test(int argc, char **argv) {
             asan_build = 1;
         } else if (!strncmp(argv[i], "--mem=", 6)) {
             const char *m = argv[i] + 6;
-            if (!strcmp(m, "tritier")) {
-                mem_mode = SL_MEM_MODE_TRITIER;
-            } else if (!strcmp(m, "gc")) {
+            /* reference counting is the only mode: tritier is accepted */
+            if (!strcmp(m, "gc")) {
                 fputs("slang: --mem=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
                 return 1;
-            } else {
+            } else if (strcmp(m, "tritier")) {
                 fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'tritier')\n", m);
                 return 1;
             }
-            codegen_set_mem_mode(mem_mode, mem_verify);
+            codegen_set_mem_verify(mem_verify);
         } else if (!strcmp(argv[i], "--mem-verify")) {
             mem_verify = 1;
-            codegen_set_mem_mode(mem_mode, mem_verify); /* compile/run test runner with ThreadSanitizer */
+            codegen_set_mem_verify(mem_verify); /* compile/run test runner with ThreadSanitizer */
         } else if (!strcmp(argv[i], "--run")) {
             if (i + 1 >= argc) {
                 fputs("slang: --run needs a substring of the test names to run\n",
@@ -2506,12 +2504,10 @@ int main(int argc, char **argv) {
         asan_build = 1;
     const char *mem_env = getenv("SLANG_MEM");
     if (mem_env && mem_env[0]) {
-        if (!strcmp(mem_env, "tritier")) {
-            mem_mode = SL_MEM_MODE_TRITIER;
-        } else if (!strcmp(mem_env, "gc")) {
+        if (!strcmp(mem_env, "gc")) {
             fputs("slang: SLANG_MEM=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
             return 1;
-        } else {
+        } else if (strcmp(mem_env, "tritier")) {
             fprintf(stderr, "slang: unknown SLANG_MEM '%s' (expected 'tritier')\n", mem_env);
             return 1;
         }
@@ -2519,7 +2515,7 @@ int main(int argc, char **argv) {
     const char *mem_verify_env = getenv("SLANG_MEM_VERIFY");
     if (mem_verify_env && mem_verify_env[0] && strcmp(mem_verify_env, "0"))
         mem_verify = 1;
-    codegen_set_mem_mode(mem_mode, mem_verify);
+    codegen_set_mem_verify(mem_verify);
     const char *static_env = getenv("SLANG_STATIC");
     if (static_env && static_env[0] && strcmp(static_env, "0"))
         static_build = 1;
@@ -2608,19 +2604,18 @@ int main(int argc, char **argv) {
             asan_build = 1;
         } else if (!strncmp(argv[i], "--mem=", 6)) {
             const char *m = argv[i] + 6;
-            if (!strcmp(m, "tritier")) {
-                mem_mode = SL_MEM_MODE_TRITIER;
-            } else if (!strcmp(m, "gc")) {
+            /* reference counting is the only mode: tritier is accepted */
+            if (!strcmp(m, "gc")) {
                 fputs("slang: --mem=gc was removed with the tracing collector; programs use reference counting (--mem=tritier, the default), and gc mode now frees nothing\n", stderr);
                 return 1;
-            } else {
+            } else if (strcmp(m, "tritier")) {
                 fprintf(stderr, "slang: unknown --mem mode '%s' (expected 'tritier')\n", m);
                 return 1;
             }
-            codegen_set_mem_mode(mem_mode, mem_verify);
+            codegen_set_mem_verify(mem_verify);
         } else if (!strcmp(argv[i], "--mem-verify")) {
             mem_verify = 1;
-            codegen_set_mem_mode(mem_mode, mem_verify);
+            codegen_set_mem_verify(mem_verify);
         } else if (!strcmp(argv[i], "--json")) {
             diag_json = 1;
         } else if (!strcmp(argv[i], "--dump-liveness")) {

@@ -68,8 +68,7 @@ static void downgrade_arena(Esc *esc, const char *name) {
         Stmt *let = esc->cands[i].let;
         if (let && let->as.let.esc_tier == ESC_NONE) {
             let->as.let.stack = 0;
-            if (esc->cands[i].arena_ok &&
-                codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+            if (esc->cands[i].arena_ok) {
                 let->as.let.esc_tier = ESC_ARENA;
             } else {
                 let->as.let.esc_tier = ESC_HEAP;
@@ -373,13 +372,11 @@ static int let_allocates(CG *cg, Stmt *s, const char *t, const char *it,
     if (struct_type_is_gc(cg, t) && s->as.let.init->kind == EX_STRUCTLIT) {
         *arena_ok = 1;
         StructDef *sd = struct_find_canon(cg, t);
-        if (sd && sd->nfields > 16 &&
-            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+        if (sd && sd->nfields > 16)
             *prefer_arena = 1;
         return 1;
     }
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-        s->as.let.init->kind == EX_LIST &&
+    if (s->as.let.init->kind == EX_LIST &&
         s->as.let.init->as.list.nelems >= 1 &&
         s->as.let.init->as.list.nelems <= 16 &&
         list_elem_stack_ok(cg, t)) {

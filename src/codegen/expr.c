@@ -146,21 +146,18 @@ char *gen_string_concat(CG *cg, Expr *e, const char *lt,
     char *b = conv_to_str(cg, rt, gen_expr(cg, e->as.binary.rhs));
     b = sequence_one(cg, seq_id, 1, sc, "str", b, e->as.binary.rhs, &prelude);
     cg->ambient_count = ambient_mark;
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        /* A string literal is a C literal in .rodata, never an RC block:
-           releasing it is a runtime no-op, but under -O2 GCC inlines the
-           header write and warns (-Wstringop-overflow) about rc at -8. */
-        Expr *le = e->as.binary.lhs, *re = e->as.binary.rhs;
-        int rel_a = strcmp(lt, "str") != 0 ||
-                    (expr_is_rc_fresh(le) && le->kind != EX_STRING);
-        int rel_b = strcmp(rt, "str") != 0 ||
-                    (expr_is_rc_fresh(re) && re->kind != EX_STRING);
-        return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s, %s); %s%s_sl_sc; })",
-                         prelude.data, a, b,
-                         rel_a ? xasprintf("sl_release_str((void *)%s); ", a) : "",
-                         rel_b ? xasprintf("sl_release_str((void *)%s); ", b) : "");
-    }
-    return xasprintf("({ %ssl_str_concat(%s, %s); })", prelude.data, a, b);
+    /* A string literal is a C literal in .rodata, never an RC block:
+       releasing it is a runtime no-op, but under -O2 GCC inlines the
+       header write and warns (-Wstringop-overflow) about rc at -8. */
+    Expr *le = e->as.binary.lhs, *re = e->as.binary.rhs;
+    int rel_a = strcmp(lt, "str") != 0 ||
+                (expr_is_rc_fresh(le) && le->kind != EX_STRING);
+    int rel_b = strcmp(rt, "str") != 0 ||
+                (expr_is_rc_fresh(re) && re->kind != EX_STRING);
+    return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s, %s); %s%s_sl_sc; })",
+                     prelude.data, a, b,
+                     rel_a ? xasprintf("sl_release_str((void *)%s); ", a) : "",
+                     rel_b ? xasprintf("sl_release_str((void *)%s); ", b) : "");
 }
 
 static int expr_is_flat(CG *cg, Expr *e) {
@@ -545,8 +542,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         /* A call's result carries its own reference (expr_is_rc_fresh);
            to_str of a str is that str, so it takes one. `let b = to_str(a)`
            otherwise released a twice. */
-        if (is_str(t) && !expr_is_rc_fresh(e->as.call.args[0]) &&
-            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
+        if (is_str(t) && !expr_is_rc_fresh(e->as.call.args[0]))
             inner = xasprintf("({ const char *_sl_ts = %s; "
                               "sl_retain_str((void *)_sl_ts); _sl_ts; })",
                               inner);
@@ -1062,12 +1058,10 @@ char *gen_ctor(CG *cg, Expr *e) {
     char *v = gen_expr(cg, arg);
     cg->expect = saved;
     v = maybe_cast(cg, target, at, v);
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-        type_is_rc_managed(cg, target) && !expr_is_rc_fresh(arg)) {
+    if (type_is_rc_managed(cg, target) && !expr_is_rc_fresh(arg)) {
         v = xasprintf("({ %s _sl_rcw = %s; %s((void *)_sl_rcw); _sl_rcw; })",
                       ctype_of(cg, target), v, rc_retain_fn(target));
-    } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-               type_is_rc_value(cg, target) && !expr_is_rc_fresh(arg)) {
+    } else if (type_is_rc_value(cg, target) && !expr_is_rc_fresh(arg)) {
         v = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
                       ctype_of(cg, target), v, rc_val_op_str(cg, "_sl_rcw", target, 3));
     }
@@ -1170,12 +1164,10 @@ char *gen_call(CG *cg, Expr *e) {
             char *a = gen_expr(cg, e->as.call.args[i]);
             cg->expect = saved;
             char *casted = maybe_cast(cg, pt, at, a);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                type_is_rc_managed(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+            if (type_is_rc_managed(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
                 casted = xasprintf("({ %s _sl_rcw = %s; %s((void *)_sl_rcw); _sl_rcw; })",
                                    ctype_of(cg, pt), casted, rc_retain_fn(pt));
-            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                       type_is_rc_value(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+            } else if (type_is_rc_value(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
                 casted = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
                                    ctype_of(cg, pt), casted, rc_val_op_str(cg, "_sl_rcw", pt, 3));
             }
@@ -1575,7 +1567,7 @@ have_sig:;
                               callee, e->as.call.callee, &prelude);
     }
     int has_rc_tmp = 0;
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && !sig->is_extern) {
+    if (!sig->is_extern) {
         for (int i = 0; i < nargs; i++) {
             Expr *arg = e->as.call.args[i];
             const char *pt = sig->param_slang[argi + i];
@@ -1602,7 +1594,7 @@ have_sig:;
         const char *ctype = ctype_of(cg, pt);
         names[i] = sequence_one(cg, seq_id, i, ctype, pt,
                                 casted, e->as.call.args[i], &prelude);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && !sig->is_extern &&
+        if (!sig->is_extern &&
             e->as.call.args[i]->kind != EX_STRING &&
             expr_is_rc_fresh(e->as.call.args[i])) {
             char *tw_in = NULL;
@@ -1927,17 +1919,14 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
         char *v = maybe_cast(cg, vt, vit, gen_expr(cg, e->as.maplit.vals[i]));
         char *vname = sequence_one(cg, seq_id, i * 2 + 1, vc, vt, v,
                                    e->as.maplit.vals[i], &sb);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, kt) &&
+        if (type_is_rc_managed(cg, kt) &&
             !expr_is_rc_fresh(e->as.maplit.keys[i])) {
             sb_append(&sb, xasprintf("%s((void *)%s); ", rc_retain_fn(kt), kname));
         }
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, vt) &&
+        if (type_is_rc_managed(cg, vt) &&
             !expr_is_rc_fresh(e->as.maplit.vals[i])) {
             sb_append(&sb, xasprintf("%s((void *)%s); ", rc_retain_fn(vt), vname));
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, vt) &&
+        } else if (type_is_rc_value(cg, vt) &&
                    !expr_is_rc_fresh(e->as.maplit.vals[i])) {
             sb_append(&sb, rc_val_op_str(cg, vname, vt, 3));
         }
@@ -1995,12 +1984,10 @@ char *gen_structlit(CG *cg, Expr *e) {
         const char *fc = ctype_of(cg, sd->ftypes[fi]);
         char *vname = sequence_one(cg, seq_id, j, fc, sd->ftypes[fi], v,
                                    e->as.structlit.vals[j], &sb);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, sd->ftypes[fi]) &&
+        if (type_is_rc_managed(cg, sd->ftypes[fi]) &&
             !expr_is_rc_fresh(e->as.structlit.vals[j])) {
             sb_append(&stores, xasprintf("%s((void *)%s); ", rc_retain_fn(sd->ftypes[fi]), vname));
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, sd->ftypes[fi]) &&
+        } else if (type_is_rc_value(cg, sd->ftypes[fi]) &&
                    !expr_is_rc_fresh(e->as.structlit.vals[j])) {
             sb_append(&stores, rc_val_op_str(cg, vname, sd->ftypes[fi], 3));
         }
@@ -2010,24 +1997,15 @@ char *gen_structlit(CG *cg, Expr *e) {
     }
     cg->ambient_count = ambient_mark;
     if (is_gc) {
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-            if (arena_here) {
-                sb_append(&sb,
-                          xasprintf("%s *_sl_s = (%s *)sl_t2_arena_alloc(sl_task_arena(), sizeof(%s), %d); ",
-                                    sc, sc, sc, sd->type_id));
-            } else {
-                unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
-                sb_append(&sb,
-                          xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
-                                    sc, sc, sc, sd->type_id, rc_flags));
-            }
-        } else {
-            const char *trace = struct_has_gc_fields(cg, sd)
-                                     ? xasprintf("sl_gc_trace_%s", sc)
-                                     : "NULL";
+        if (arena_here) {
             sb_append(&sb,
-                      xasprintf("%s *_sl_s = (%s *)sl_gc_alloc(sizeof(%s), %s); ",
-                                sc, sc, sc, trace));
+                      xasprintf("%s *_sl_s = (%s *)sl_t2_arena_alloc(sl_task_arena(), sizeof(%s), %d); ",
+                                sc, sc, sc, sd->type_id));
+        } else {
+            unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
+            sb_append(&sb,
+                      xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
+                                sc, sc, sc, sd->type_id, rc_flags));
         }
     } else {
         /* A value struct holding GC pointers has named padding
@@ -2259,13 +2237,11 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
     for (int i = 0; i < n; i++) {
         if (i)
             sb_append(&sb, ", ");
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, t0) &&
+        if (type_is_rc_managed(cg, t0) &&
             !expr_is_rc_fresh(e->as.list.elems[i])) {
             sb_append(&sb, xasprintf("({ %s _sl_le = %s; %s((void *)_sl_le); _sl_le; })",
                                      ec, names[i], rc_retain_fn(t0)));
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, t0) &&
+        } else if (type_is_rc_value(cg, t0) &&
                    !expr_is_rc_fresh(e->as.list.elems[i])) {
             sb_append(&sb, xasprintf("({ %s _sl_le = %s; %s_sl_le; })",
                                      ec, names[i], rc_val_op_str(cg, "_sl_le", t0, 3)));
@@ -2502,8 +2478,7 @@ char *gen_expr(CG *cg, Expr *e) {
                 cg->expect = saved;
                 b = maybe_cast(cg, inner, rt, b);
                 cg->ambient_count = ambient_mark;
-                if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                    (type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
+                if ((type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
                     char *lh_ret = "";
                     char *rh_ret = "";
                     if (!expr_is_rc_fresh(e->as.binary.lhs)) {
@@ -2540,8 +2515,7 @@ char *gen_expr(CG *cg, Expr *e) {
             cg->expect = saved;
             b = maybe_cast(cg, tv, rt, b);
             cg->ambient_count = ambient_mark;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                (type_is_rc_managed(cg, tv) || type_is_rc_value(cg, tv) ||
+            if ((type_is_rc_managed(cg, tv) || type_is_rc_value(cg, tv) ||
                  (expr_is_rc_fresh(e->as.binary.lhs) &&
                   (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))))) {
                 char *lh_ret = "";
@@ -2748,9 +2722,7 @@ char *gen_expr(CG *cg, Expr *e) {
            finished it (released by the spawn trampoline, or by sl_rt_fail
            when it panics), so dropping the handle early is safe. */
         const char *task_ref =
-            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER
-                ? xasprintf("sl_retain((void *)_sl_sa%d.join); ", id)
-                : "";
+            xasprintf("sl_retain((void *)_sl_sa%d.join); ", id);
         char *inner = e->as.spawn.joined
             ? xasprintf("({ sl_protect_run(%s_inline, &_sl_sa%d, _sl_sa%d.join); "
                         "_sl_sa%d.join; })",

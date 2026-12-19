@@ -739,7 +739,7 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
         emit_drop_ty(cg, dr_name, d->ret_ty, 0);
         cg->indent--;
         emit_line(cg, "}");
-    } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && d->ret_ty &&
+    } else if (d->ret_ty &&
                (type_is_rc_managed(cg, d->ret_ty) ||
                 type_is_rc_value(cg, d->ret_ty))) {
         /* The call's result is a reference of its own (`defer
@@ -750,16 +750,14 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
     } else {
         emit_line(cg, "(void)(%s);", code);
     }
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        if (d->has_recv && !d->recv_by_addr &&
-            type_is_rc_managed(cg, d->recv_ty))
-            emit_line(cg, "%s((void *)_sl_def_%d_r);", rc_release_fn(d->recv_ty), d->id);
-        for (int i = 0; i < d->nargs; i++) {
-            if (i == 0 && d->is_send_static)
-                continue;
-            if (type_is_rc_managed(cg, d->arg_tys[i]))
-                emit_line(cg, "%s((void *)_sl_def_%d_a%d);", rc_release_fn(d->arg_tys[i]), d->id, i);
-        }
+    if (d->has_recv && !d->recv_by_addr &&
+        type_is_rc_managed(cg, d->recv_ty))
+        emit_line(cg, "%s((void *)_sl_def_%d_r);", rc_release_fn(d->recv_ty), d->id);
+    for (int i = 0; i < d->nargs; i++) {
+        if (i == 0 && d->is_send_static)
+            continue;
+        if (type_is_rc_managed(cg, d->arg_tys[i]))
+            emit_line(cg, "%s((void *)_sl_def_%d_a%d);", rc_release_fn(d->arg_tys[i]), d->id, i);
     }
 
     if (pushed_tmp_scope)
@@ -793,63 +791,20 @@ void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
     cg->ambient_count = ambient_mark;
 }
 
+/* A loop's back edge: the preemption sample. Returns whether it opened a
+ * safepoint bracket the loop must close, which it never does now -- RC
+ * values need no rooting across a yield; the bracket rooted live GC
+ * pointers for the tracing collector. */
 static int emit_backedge_enter(CG *cg, void *backedge_live_set,
                                 int direct_yield_ok, int edge_id,
                                 const char *extra_root) {
-    int nnames = live_set_nnamed(backedge_live_set);
-    int n = extra_root ? 1 : 0;
-    for (int i = 0; i < nnames; i++)
-        n += count_named_gc_roots(cg, live_set_named(backedge_live_set, i));
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER || n == 0) {
-        /* Nothing to root, so no ordering hazard: this call can safely
-         * run before anything else here, since there's no bracket for
-         * it to run "inside of" one way or the other. Must NOT be
-         * emitted unconditionally before this check for loops that DO
-         * open a bracket below -- an earlier draft did exactly that,
-         * and a design review caught it: sl_rt_maybe_yield() calls
-         * sl_rt_gc_checkin(), which can run a full collection, and
-         * every loop iteration boundary between this point and the
-         * bracket opening a few lines down is a real window where the
-         * PREVIOUS iteration's bracket has already closed
-         * (sl_rt_safepoint_exit, at the bottom of the loop body) and
-         * the CURRENT iteration's hasn't opened yet -- exactly where a
-         * loop-carried GC pointer named in backedge_live_set is
-         * unrooted. Scoping the unconditional call to the n == 0 path
-         * only (nothing to root either way) closes that window; the
-         * n > 0 path below already reaches sl_rt_maybe_yield correctly,
-         * via sl_rt_safepoint_enter, AFTER its roots are linked in. */
-        if (direct_yield_ok && edge_id > 0)
-            emit_line(cg, "if ((++_sl_ec%d & SL_PREEMPT_SAMPLE_MASK) == 0) "
-                          "sl_rt_maybe_yield();",
-                      edge_id);
-        return 0;
-    }
-    int id = cg->tmp_id++;
-    StrBuf roots;
-    sb_init(&roots);
-    sb_append(&roots, xasprintf("void *_sl_bp%d_roots[] = { ", id));
-    int wrote = 0;
-    for (int i = 0; i < nnames; i++)
-        append_named_gc_roots(cg, &roots, live_set_named(backedge_live_set, i),
-                              &wrote);
-    if (extra_root) {
-        if (wrote++)
-            sb_append(&roots, ", ");
-        sb_append(&roots, xasprintf("(void *)%s", extra_root));
-    }
-    sb_append(&roots, "};");
-    emit_line(cg, "%s", roots.data);
-    cg->last_backedge_id = id;
-    emit_line(cg, "sl_safepoint _sl_bp%d;", id);
-    emit_line(cg, "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_bp%d, _sl_bp%d_roots, %d);", id,
-              id, n);
-    /* Tracks how many of these are currently open so ST_RETURN can
-     * unwind exactly that many sl_rt_safepoint_exit() calls before an
-     * early return from inside this loop's body -- see its own
-     * comment. The caller decrements this right before emitting its
-     * own closing exit() call (matching every "if (has_bp)" site). */
-    cg->open_backedge_brackets++;
-    return 1;
+    (void)backedge_live_set;
+    (void)extra_root;
+    if (direct_yield_ok && edge_id > 0)
+        emit_line(cg, "if ((++_sl_ec%d & SL_PREEMPT_SAMPLE_MASK) == 0) "
+                      "sl_rt_maybe_yield();",
+                  edge_id);
+    return 0;
 }
 
 /* A bracket hoisted around a loop snapshots its roots' VALUES once, but
@@ -1082,8 +1037,7 @@ static int loop_block_has_arena(Block *b) {
 static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
                             const char *parent, const char *val,
                             Expr *value) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER ||
-        !(type_is_rc_managed(cg, ft) || type_is_rc_value(cg, ft)))
+    if (!(type_is_rc_managed(cg, ft) || type_is_rc_value(cg, ft)))
         return xstrdup("");
     const char *fc = ctype_of(cg, ft);
     return xasprintf("{ %s _sl_rcv = %s; %s *_sl_fp = %s; %s%s%s*_sl_fp = "
@@ -1476,10 +1430,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s %s = sl_arr_new(sizeof(%s), %d);",
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, elem), elem_trace_flag(cg, elem));
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv) lv->rc_owned = 1;
-            }
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv) lv->rc_owned = 1;
             break;
         }
 
@@ -1500,10 +1452,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, k), ctype_of(cg, v), is_str(k),
                       elem_trace_flag(cg, k), elem_trace_flag(cg, v));
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv) lv->rc_owned = 1;
-            }
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv) lv->rc_owned = 1;
             break;
         }
 
@@ -1588,10 +1538,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "sl_arr *%s = &_sl_sarr%d;",
                       sanitize_ident(s->as.let.name), id);
             emit_drop_flag(cg, s->as.let.name);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv) lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
-            }
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv) lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
             break;
         }
         char *init = NULL;
@@ -1619,7 +1567,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             StructDef *sd_hdr = w == TW_NONE ? struct_find_canon(cg, t)
                                 : w == TW_GC ? struct_find_canon(cg, inner)
                                              : NULL;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sd_hdr &&
+            if (sd_hdr &&
                 (sd_hdr->is_gc || w == TW_GC)) {
                 /* A gc struct on this frame still gets the header every RC
                    block has, flagged SL_HDR_ARENA, so whatever reaches it
@@ -1643,17 +1591,14 @@ void gen_stmt(CG *cg, Stmt *s) {
                           sanitize_ident(s->as.let.name), id);
             }
             emit_drop_flag(cg, s->as.let.name);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
-                VarSym *lv = var_find(cg, s->as.let.name);
-                if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
-                    struct_has_rc_fields(cg, sd_stk))
-                    lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
-            }
+            StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
+            VarSym *lv = var_find(cg, s->as.let.name);
+            if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
+                struct_has_rc_fields(cg, sd_stk))
+                lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
             break;
         }
-        if (s->as.let.esc_tier == ESC_ARENA &&
-            codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+        if (s->as.let.esc_tier == ESC_ARENA) {
             /* Tier 2 per-task bump-pointer arena allocation (O(1) rewind). */
             cg->arena_box = 1;
             init = gen_expr(cg, s->as.let.init);
@@ -1691,8 +1636,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "%s %s = %s;", ctype_of(cg, t),
                   sanitize_ident(s->as.let.name), init);
         emit_drop_flag(cg, s->as.let.name);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            type_is_rc_managed(cg, t)) {
+        if (type_is_rc_managed(cg, t)) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 1;
@@ -1701,8 +1645,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                               rc_retain_fn(t), sanitize_ident(s->as.let.name));
                 }
             }
-        } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                   type_is_rc_value(cg, t)) {
+        } else if (type_is_rc_value(cg, t)) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 4;
@@ -1752,8 +1695,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                                        gen_expr(cg, s->as.assign.value));
                 cg->expect = se2;
                 move_consume(cg, s->as.assign.value);
-                if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                    (type_is_rc_managed(cg, sd->ftypes[fi]) ||
+                if ((type_is_rc_managed(cg, sd->ftypes[fi]) ||
                      type_is_rc_value(cg, sd->ftypes[fi]))) {
                     const char *ft = sd->ftypes[fi];
                     char *slot = xasprintf("%s%s%s", b, struct_access(cg, bt),
@@ -1773,12 +1715,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
                     /* Same barrier as the EX_FIELD case. */
-                    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER) {
-                        char *bin2;
-                        int is_box2 = type_wrap(bt, &bin2) == TW_GC;
-                        if (!is_box2 && type_has_gc_roots(cg, sd->ftypes[fi]) && struct_type_is_gc(cg, bt))
-                            emit_line(cg, "{ sl_rt_preempt_disable(); sl_gc_remember((void *)(%s)); sl_rt_preempt_enable(); }", b);
-                    }
                 }
                 break;
             }
@@ -1852,8 +1788,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                                    gen_expr(cg, s->as.assign.value));
             cg->expect = se2;
             move_consume(cg, s->as.assign.value);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                (w == TW_REFMUT || w == TW_OWN || w == TW_GC) &&
+            if ((w == TW_REFMUT || w == TW_OWN || w == TW_GC) &&
                 (type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
                 /* The slot holds a reference of its own: the new value
                    takes one (unless fresh) and the old one is released --
@@ -2167,27 +2102,25 @@ void gen_stmt(CG *cg, Stmt *s) {
                                       &wrote);
             for (int ai = 0; ai < cg->ambient_count; ai++)
                 sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                /* Keys hold a reference only when they are RC pointers:
-                   the map's drop releases only those (SL_ELEM_RC). */
-                int rk = type_is_rc_managed(cg, k);
-                const char *ret_k =
-                    rk ? rc_store_retain(cg, k, "_sl_k",
-                                         expr_is_rc_fresh(tgt->as.index.index))
-                       : "";
-                const char *share_k =
-                    rk ? rc_store_share(cg, k, "_sl_mpm", "_sl_k") : "";
-                const char *ret_stmt =
-                    rc_store_retain(cg, v, "_sl_v",
-                                    expr_is_rc_fresh(s->as.assign.value));
-                const char *share_stmt = rc_store_share(cg, v, "_sl_mpm", "_sl_v");
-                emit_line(cg,
-                          "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
-                          "%s%s%s%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
-                          prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
-                          val, ret_k, share_k, ret_stmt, share_stmt);
-                break;
-            }
+            /* Keys hold a reference only when they are RC pointers:
+               the map's drop releases only those (SL_ELEM_RC). */
+            int rk = type_is_rc_managed(cg, k);
+            const char *ret_k =
+                rk ? rc_store_retain(cg, k, "_sl_k",
+                                     expr_is_rc_fresh(tgt->as.index.index))
+                   : "";
+            const char *share_k =
+                rk ? rc_store_share(cg, k, "_sl_mpm", "_sl_k") : "";
+            const char *ret_stmt =
+                rc_store_retain(cg, v, "_sl_v",
+                                expr_is_rc_fresh(s->as.assign.value));
+            const char *share_stmt = rc_store_share(cg, v, "_sl_mpm", "_sl_v");
+            emit_line(cg,
+                      "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
+                      "%s%s%s%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
+                      prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
+                      val, ret_k, share_k, ret_stmt, share_stmt);
+            break;
             emit_line(cg,
                       "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
                       "void *_sl_mp_roots[] = { %s }; sl_safepoint _sl_mp_sp; "
@@ -2240,30 +2173,28 @@ void gen_stmt(CG *cg, Stmt *s) {
                                s->as.assign.value, &prelude);
             cg->ambient_count = ambient_mark;
             char *at = panic_at(cg, s->line);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-                const char *ret_s =
-                    rc_store_retain(cg, elem, val,
-                                    expr_is_rc_fresh(s->as.assign.value));
-                const char *share_s = rc_store_share(cg, elem, b, val);
-                /* The element overwritten holds a reference of its own:
-                   released after the store (the new one is retained
-                   above, so a[i] = a[i] keeps its value). */
-                char *rel = rc_store_release_old(cg, elem, "_sl_old");
-                if (rel[0]) {
-                    emit_line(cg,
-                              "{ %s%s%s%s *_sl_slot = (%s *)(void *)sl_arr_get(%s, %s, "
-                              "sizeof(%s), %s); %s _sl_old = *_sl_slot; "
-                              "*_sl_slot = (%s)(%s); %s}",
-                              prelude.data, ret_s, share_s, ec, ec, b, i, ec, at,
-                              ec, ec, val, rel);
-                    break;
-                }
+            const char *ret_s =
+                rc_store_retain(cg, elem, val,
+                                expr_is_rc_fresh(s->as.assign.value));
+            const char *share_s = rc_store_share(cg, elem, b, val);
+            /* The element overwritten holds a reference of its own:
+               released after the store (the new one is retained
+               above, so a[i] = a[i] keeps its value). */
+            char *rel = rc_store_release_old(cg, elem, "_sl_old");
+            if (rel[0]) {
                 emit_line(cg,
-                          "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
-                          "(%s)(%s);",
-                          prelude.data, ret_s, share_s, ec, b, i, ec, at, ec, val);
+                          "{ %s%s%s%s *_sl_slot = (%s *)(void *)sl_arr_get(%s, %s, "
+                          "sizeof(%s), %s); %s _sl_old = *_sl_slot; "
+                          "*_sl_slot = (%s)(%s); %s}",
+                          prelude.data, ret_s, share_s, ec, ec, b, i, ec, at,
+                          ec, ec, val, rel);
                 break;
             }
+            emit_line(cg,
+                      "%s%s%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
+                      "(%s)(%s);",
+                      prelude.data, ret_s, share_s, ec, b, i, ec, at, ec, val);
+            break;
             emit_line(cg,
                       "%s(*(%s *)(void *)sl_arr_get(%s, %s, sizeof(%s), %s)) = "
                       "(%s)(%s);",
@@ -2302,8 +2233,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (strcmp(ct, "bool"))
             cg_error(s->line, "while condition must be bool (got %s)", ct);
         char *cond = gen_expr(cg, s->as.while_stmt.cond);
-        int scalar = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 1
-                     : (live_set_nnamed(s->backedge_live_set) == 0);
+        int scalar = 1;
         int poll = !(scalar && cg->loop_depth > 0);
         cg->leaf_body = s->as.while_stmt.body;
         cg->leaf_allocs = 0;
@@ -2325,7 +2255,7 @@ void gen_stmt(CG *cg, Stmt *s) {
          * task variable are plain declarations before the loop.
          * has_bp tracks the hoisted bracket for break/continue/return
          * unwinding exactly like the per-iteration one did. */
-        int leaf = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 0 : (!scalar && body_leaf);
+        int leaf = 0;
         int bid = 0, le_eid = 0;
         if (leaf) {
             le_eid = cg->tmp_id++;
@@ -2353,8 +2283,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_poll_endif(cg, scalar && quiet);
         }
         int loop_am = -1;
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            loop_block_has_arena(s->as.while_stmt.body)) {
+        if (loop_block_has_arena(s->as.while_stmt.body)) {
             loop_am = cg->tmp_id++;
             emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
         }
@@ -2426,8 +2355,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "{");
         cg->indent++;
         emit_line(cg, "long long %s = %s;", endvar, end);
-        int scalar = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 1
-                     : (live_set_nnamed(s->backedge_live_set) == 0);
+        int scalar = 1;
         /* ST_FOR bounds are evaluated once into C locals (sl_end_N)
          * BEFORE the loop — under the caller's bracket, not the
          * hoisted one. A call in bounds runs before the hoisted enter
@@ -2449,7 +2377,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         cg->leaf_range_var = NULL;
         /* The bounds run once, before the loop: only the body counts. */
         int quiet = body_leaf && !cg->leaf_allocs;
-        int leaf = (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) ? 0 : (!scalar && body_leaf);
+        int leaf = 0;
         int eid = 0, bid = 0, le_eid = 0;
         if (scalar) {
             eid = cg->tmp_id++;
@@ -2479,8 +2407,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_poll_endif(cg, scalar && quiet);
         }
         int loop_am = -1;
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            loop_block_has_arena(s->as.for_stmt.body)) {
+        if (loop_block_has_arena(s->as.for_stmt.body)) {
             loop_am = cg->tmp_id++;
             emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
         }
@@ -2590,8 +2517,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                           "_sl_i%d, sizeof(%s)));",
                       ec, vname, ec, id, id, ec);
             int loop_am = -1;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                loop_block_has_arena(s->as.for_in.body)) {
+            if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
                 emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
             }
@@ -2669,8 +2595,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "long long %s = (long long)_sl_bt%d->ptr[_sl_i%d];",
                       vname, id, id);
             int loop_am = -1;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                loop_block_has_arena(s->as.for_in.body)) {
+            if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
                 emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
             }
@@ -2743,8 +2668,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "long long %s = (long long)(unsigned char)_sl_bt%d[_sl_i%d];",
                       vname, id, id);
             int loop_am = -1;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                loop_block_has_arena(s->as.for_in.body)) {
+            if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
                 emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
             }
@@ -2833,8 +2757,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                       "_sl_m%d->vsz);",
                       vc, v2name, vc, id, id, id);
             int loop_am = -1;
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                loop_block_has_arena(s->as.for_in.body)) {
+            if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
                 emit_line(cg, "sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", loop_am);
             }
@@ -2925,8 +2848,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             move_consume(cg, s->as.ret.value);
             emit_line(cg, "%s _sl_rv = %s;", ctype_of(cg, cg->cur_ret),
                       val);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                type_is_rc_managed(cg, cg->cur_ret)) {
+            if (type_is_rc_managed(cg, cg->cur_ret)) {
                 int moved_local = 0;
                 if (s->as.ret.value->kind == EX_IDENT) {
                     VarSym *rv = var_find(cg, s->as.ret.value->as.ident.name);
@@ -2939,8 +2861,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 if (!moved_local && !expr_is_rc_fresh(s->as.ret.value)) {
                     emit_line(cg, "%s((void *)_sl_rv);", rc_retain_fn(cg->cur_ret));
                 }
-            } else if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                       type_is_rc_value(cg, cg->cur_ret)) {
+            } else if (type_is_rc_value(cg, cg->cur_ret)) {
                 if (!expr_is_rc_fresh(s->as.ret.value)) {
                     emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
                 }
@@ -3291,8 +3212,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                     /* The received value is the binding's: the sender's
                        reference came with it. */
                     VarSym *bv = var_find(cg, sc->bind);
-                    if (bv && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                        type_is_rc_value(cg, ot))
+                    if (bv && type_is_rc_value(cg, ot))
                         bv->rc_owned = 4;
                 } else if (sc->kind == 0) {
                     char *rel = rc_store_release_old(
@@ -3573,8 +3493,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             char *rn = xasprintf("_sl_def_%d_r", d->id);
             emit_line(cg, "%s = %s;", rn, r_c);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                !d->recv_by_addr && type_is_rc_managed(cg, d->recv_ty) &&
+            if (!d->recv_by_addr && type_is_rc_managed(cg, d->recv_ty) &&
                 (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->recv_ty), rn);
             }
@@ -3602,8 +3521,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             av = maybe_cast(cg, d->arg_tys[i], at, av);
             char *an = xasprintf("_sl_def_%d_a%d", d->id, i);
             emit_line(cg, "%s = %s;", an, av);
-            if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-                type_is_rc_managed(cg, d->arg_tys[i]) &&
+            if (type_is_rc_managed(cg, d->arg_tys[i]) &&
                 !expr_is_rc_fresh(args[i])) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->arg_tys[i]), an);
             }
@@ -4007,7 +3925,7 @@ static void check_err_binding(const char *err_name, Expr *ee, Expr *expr,
 static void emit_failed_result_err(CG *cg, Expr *scrut, const char *et,
                                    int gid, const char *acc,
                                    const char *err_name) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER || !is_result(et))
+    if (!is_result(et))
         return;
     char *tv, *tev;
     result_te(et, &tv, &tev);
@@ -4090,17 +4008,15 @@ static void gen_if_let(CG *cg, Stmt *s) {
     emit_drop_flag(cg, s->as.if_let.name);
     emit_line(cg, "%s %s = _sl_g%d%sv;", ctype_of(cg, inner),
               sanitize_ident(s->as.if_let.name), id, acc);
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        VarSym *ilv = var_find(cg, s->as.if_let.name);
-        if (ilv && type_is_rc_managed(cg, inner)) {
-            ilv->rc_owned = 1;
-            if (!expr_is_rc_fresh(s->as.if_let.expr))
-                emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.if_let.name));
-        } else if (ilv && type_is_rc_value(cg, inner)) {
-            ilv->rc_owned = 4;
-            if (!expr_is_rc_fresh(s->as.if_let.expr))
-                emit_rc_val_op(cg, sanitize_ident(s->as.if_let.name), inner, 3);
-        }
+    VarSym *ilv = var_find(cg, s->as.if_let.name);
+    if (ilv && type_is_rc_managed(cg, inner)) {
+        ilv->rc_owned = 1;
+        if (!expr_is_rc_fresh(s->as.if_let.expr))
+            emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.if_let.name));
+    } else if (ilv && type_is_rc_value(cg, inner)) {
+        ilv->rc_owned = 4;
+        if (!expr_is_rc_fresh(s->as.if_let.expr))
+            emit_rc_val_op(cg, sanitize_ident(s->as.if_let.name), inner, 3);
     }
     gen_stmts(cg, s->as.if_let.then_blk->stmts, s->as.if_let.then_blk->count);
     emit_scope_drops(cg, from);
@@ -4125,8 +4041,7 @@ static void gen_if_let(CG *cg, Stmt *s) {
         emit_scope_drops(cg, efrom);
         var_scope_pop(cg);
         cg->indent--;
-    } else if (is_res && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-               expr_is_rc_fresh(s->as.if_let.expr) &&
+    } else if (is_res && expr_is_rc_fresh(s->as.if_let.expr) &&
                (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))) {
         emit_line(cg, "} else {");
         cg->indent++;
@@ -4220,17 +4135,15 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         emit_drop_flag(cg, s->as.guard_let.name);
         emit_line(cg, "%s %s = _sl_g%d%sv;", ic,
                   sanitize_ident(s->as.guard_let.name), id, acc);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-            VarSym *glv = var_find(cg, s->as.guard_let.name);
-            if (glv && type_is_rc_managed(cg, inner)) {
-                glv->rc_owned = 1;
-                if (!expr_is_rc_fresh(s->as.guard_let.expr))
-                    emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.guard_let.name));
-            } else if (glv && type_is_rc_value(cg, inner)) {
-                glv->rc_owned = 4;
-                if (!expr_is_rc_fresh(s->as.guard_let.expr))
-                    emit_rc_val_op(cg, sanitize_ident(s->as.guard_let.name), inner, 3);
-            }
+        VarSym *glv = var_find(cg, s->as.guard_let.name);
+        if (glv && type_is_rc_managed(cg, inner)) {
+            glv->rc_owned = 1;
+            if (!expr_is_rc_fresh(s->as.guard_let.expr))
+                emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.guard_let.name));
+        } else if (glv && type_is_rc_value(cg, inner)) {
+            glv->rc_owned = 4;
+            if (!expr_is_rc_fresh(s->as.guard_let.expr))
+                emit_rc_val_op(cg, sanitize_ident(s->as.guard_let.name), inner, 3);
         }
         gen_stmts_impl(cg, stmts + i + 1, count - i - 1, is_fn_epilogue);
         emit_scope_drops(cg, from);

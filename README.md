@@ -678,6 +678,15 @@ values: assignment copies, including any `str` / list / map /
 `opt` / `result` / `gc struct` fields (shallow — the heap objects
 are shared). Use `gc struct` when the record itself should be a
 shared heap object.
+
+The `gc` in `gc struct` (and in `gc T`, a heap box around a value) is
+older than slang's current memory model: it dates from when the heap was
+managed by a tracing garbage collector. The name stays because what it
+marks has not changed: a value that lives on the heap and is shared by
+reference, where a plain `struct` is copied. What manages that heap is now
+reference counting, with a cycle collector for the reference loops
+counting alone cannot free; nothing is traced and there are no collection
+pauses.
 A method can be called on any expression, not only on a variable, so calls
 chain: `p.moved(1, 2).sum()`, `make().sum()`, `points[0].sum()`,
 `scores["ann"].sum()`, `line.tl.sum()`. The receiver is evaluated exactly once,
