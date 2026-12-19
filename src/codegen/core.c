@@ -1070,7 +1070,7 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
     /* The value first, then the box: see gen_ctor for why an
      * allocation must never be held in an unregistered C local while
      * an expression that can reach a safepoint runs. */
-    if (w == TW_GC && codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
+    if (w == TW_GC) {
         /* An RC block of T's type id: its type-table row drops and shares
            the fields, so releasing the last reference frees what the box
            holds (emit_tritier_type_table). */
@@ -1320,22 +1320,16 @@ static int elem_val_kind(CG *cg, const char *t) {
  * freeing it never released its fields -- every json.decode'd struct leaked
  * its strings. */
 char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
+    (void)cg;
     const char *sname = mangle_struct(sd->canonical);
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
-        return xasprintf("(%s *)sl_rc_alloc(sizeof(%s), %d, %u)", sname, sname,
-                         sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
-    const char *trace = struct_has_gc_fields(cg, sd)
-                            ? xasprintf("sl_gc_trace_%s", sname)
-                            : "NULL";
-    return xasprintf("(%s *)sl_gc_alloc(sizeof(%s), %s)", sname, sname, trace);
+    return xasprintf("(%s *)sl_rc_alloc(sizeof(%s), %d, %u)", sname, sname,
+                     sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
 }
 
 int elem_trace_flag(CG *cg, const char *t) {
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-        type_is_rc_managed(cg, t))
+    if (type_is_rc_managed(cg, t))
         return 3; /* SL_ELEM_RC */
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-        type_is_rc_value(cg, t))
+    if (type_is_rc_value(cg, t))
         return elem_val_kind(cg, t);
     if (type_has_gc_roots(cg, t))
         return 1;
@@ -2198,15 +2192,6 @@ const char *expr_tmp_find(CG *cg, Expr *e) {
     return t ? t->name : NULL;
 }
 
-/* A pending sibling's type: the one it was sequenced with, else (never
- * registered, which the root-list loop reports) its inferred one. In
- * Row{cells: [some(7)], label: some(f())}, f()'s safepoint runs under
- * label's opt[str]; re-inferring cells there typed some(7) as opt[str]. */
-static const char *pending_type(CG *cg, Expr *p) {
-    const ExprTmp *t = expr_tmp_entry(cg, p);
-    return t ? t->type : infer_type(cg, p);
-}
-
 /* Evaluates one already-generated C expression (`text`, of C type
  * `ctype`) into its own named temporary via a real, ordered C
  * statement appended to *prelude -- guaranteeing left-to-right
@@ -2593,86 +2578,14 @@ int safepoint_elidable(CG *cg, Expr *e) {
  * nothing to protect. */
 char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
                      const char *prelude, char *inner) {
-    int has_prelude = prelude && prelude[0] != '\0';
-    /* Inside a leaf function no bracket at all: its callers hold their
-     * live values unrooted across the call (user_leaf_call), so a
-     * collection here could free them. compute_leaf_fns admits only
-     * calls that neither allocate-and-collect nor park, and allocation
-     * never collects by itself, so the bracket was protecting nothing
-     * this body can trigger -- e.g. len() among a native's arguments,
-     * which ambient roots alone used to keep bracketed. */
-    if (cg->in_leaf_fn || safepoint_elidable(cg, e)) {
-        if (!has_prelude)
-            return inner;
-        return xasprintf("({ %s%s; })", prelude, inner);
-    }
-    int nlive_named = cg->in_defer_cleanup ? 0 : live_set_nnamed(e->live_set);
-    int nlive_pending = cg->in_defer_cleanup ? 0 : live_set_npending(e->live_set);
-    int nambient = cg->ambient_count;
-    int nroots = nambient;
-    for (int i = 0; i < nlive_named; i++)
-        nroots += count_named_gc_roots(cg, live_set_named(e->live_set, i));
-    for (int i = 0; i < nlive_pending; i++)
-        nroots += count_gc_root_exprs(
-            cg, pending_type(cg, live_set_pending(e->live_set, i)));
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER || nroots == 0) {
-        if (!has_prelude)
-            return inner;
-        return xasprintf("({ %s%s; })", prelude, inner);
-    }
-
-    int sp_id = cg->tmp_id++;
-    StrBuf sp;
-    sb_init(&sp);
-    sb_append(&sp, xasprintf("void *_sl_sp%d_roots[] = { ", sp_id));
-    int wrote = 0;
-    for (int i = 0; i < nlive_named; i++)
-        append_named_gc_roots(cg, &sp, live_set_named(e->live_set, i),
-                              &wrote);
-    for (int i = 0; i < nlive_pending; i++) {
-        Expr *p = live_set_pending(e->live_set, i);
-        const char *tn = expr_tmp_find(cg, p);
-        if (!tn)
-            cg_error(e->line,
-                     "internal error: liveness-pending value has no "
-                     "registered temp at line %d",
-                     p->line);
-        const char *pt = pending_type(cg, p);
-        if (type_is_gc_ptr(cg, pt)) {
-            if (wrote++)
-                sb_append(&sp, ", ");
-            sb_append(&sp, xasprintf("(void *)%s", tn));
-        } else {
-            append_gc_root_expr(cg, &sp, tn, pt, &wrote);
-        }
-    }
-    for (int i = 0; i < nambient; i++) {
-        if (wrote++)
-            sb_append(&sp, ", ");
-        sb_append(&sp, xasprintf("(void *)%s", cg->ambient_roots[i]));
-    }
-    sb_append(&sp, "}; ");
-    sb_append(&sp, xasprintf("sl_safepoint _sl_sp%d; "
-                             "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_sp%d, _sl_sp%d_roots, %d); ",
-                             sp_id, sp_id, sp_id, nroots));
-
-    StrBuf block;
-    sb_init(&block);
-    sb_append(&block, "({ ");
-    if (has_prelude)
-        sb_append(&block, prelude);
-    sb_append(&block, sp.data);
-    free(sp.data);
-    if (result_ctype) {
-        sb_append(&block,
-                  xasprintf("%s _sl_spres%d = %s; sl_rt_safepoint_exit_s(SL_SELF()); "
-                            "_sl_spres%d; })",
-                            result_ctype, sp_id, inner, sp_id));
-    } else {
-        sb_append(&block,
-                  xasprintf("%s; sl_rt_safepoint_exit_s(SL_SELF()); })", inner));
-    }
-    return block.data;
+    /* RC values need no rooting across a call; the bracket rooted live
+       GC pointers for the tracing collector. Only the prelude is left. */
+    (void)cg;
+    (void)e;
+    (void)result_ctype;
+    if (!prelude || prelude[0] == '\0')
+        return inner;
+    return xasprintf("({ %s%s; })", prelude, inner);
 }
 
 /* A package-level function (or extern) by name. Never a method: those

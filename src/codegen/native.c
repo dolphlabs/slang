@@ -366,22 +366,20 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
     int has_rc_tmp = 0;
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        for (int i = 0; i < nargs; i++) {
-            Expr *arg = e->as.call.args[i];
-            const char *at = infer_type(cg, arg);
-            /* A fault passed where a str is taken becomes a new str,
-               released after the call: it must be bound once, or the
-               release would evaluate the argument again. */
-            if (nat_argkind(pkg, fname, i) == NA_STR_FAULT && is_fault(at)) {
+    for (int i = 0; i < nargs; i++) {
+        Expr *arg = e->as.call.args[i];
+        const char *at = infer_type(cg, arg);
+        /* A fault passed where a str is taken becomes a new str,
+           released after the call: it must be bound once, or the
+           release would evaluate the argument again. */
+        if (nat_argkind(pkg, fname, i) == NA_STR_FAULT && is_fault(at)) {
+            has_rc_tmp = 1;
+            break;
+        }
+        if (arg->kind != EX_STRING && expr_is_rc_fresh(arg)) {
+            if (type_is_rc_managed(cg, at) || type_is_rc_value(cg, at)) {
                 has_rc_tmp = 1;
                 break;
-            }
-            if (arg->kind != EX_STRING && expr_is_rc_fresh(arg)) {
-                if (type_is_rc_managed(cg, at) || type_is_rc_value(cg, at)) {
-                    has_rc_tmp = 1;
-                    break;
-                }
             }
         }
     }
@@ -431,8 +429,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         }
         a = sequence_one(cg, seq_id, i, ctype_of(cg, cast_t), cast_t, a,
                          e->as.call.args[i], &prelude);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            e->as.call.args[i]->kind != EX_STRING &&
+        if (e->as.call.args[i]->kind != EX_STRING &&
             (converted || expr_is_rc_fresh(e->as.call.args[i]))) {
             if (type_is_rc_managed(cg, cast_t))
                 sb_append(&rc_epilogue, xasprintf("%s((void *)%s); ",
@@ -477,15 +474,11 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
      * from this point, and nothing else holds it. */
     if (rt && (is_result(rt) || is_opt(rt))) {
         char *boxed;
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-            int bid = cg->tmp_id++;
-            boxed = xasprintf(
-                "({ %s *_sl_nb%d = %s; %s _sl_nv%d = *_sl_nb%d; "
-                "sl_release((void *)_sl_nb%d); _sl_nv%d; })",
-                rc, bid, sb.data, rc, bid, bid, bid, bid);
-        } else {
-            boxed = xasprintf("(*%s)", sb.data);
-        }
+        int bid = cg->tmp_id++;
+        boxed = xasprintf(
+            "({ %s *_sl_nb%d = %s; %s _sl_nv%d = *_sl_nb%d; "
+            "sl_release((void *)_sl_nb%d); _sl_nv%d; })",
+            rc, bid, sb.data, rc, bid, bid, bid, bid);
         sb_init(&sb);
         sb_append(&sb, boxed);
     }
