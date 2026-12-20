@@ -95,9 +95,24 @@ exit. This outranks everything below: on a server, every request leaks.
           `switch` owns a fresh scrutinee, and a switch expression is fresh
           (its arms take references);
         - zstd/brotli/lz4 free their scratch buffers (`SL_Z_DROP`).
-  - Not codegen leaks, left as they are: a panicking task's locals (no
-    unwinding: `joined_spawn_protect`, `spawn_join_local`), and values
-    held by top-level globals at exit, which `--mem-verify` counts.
+  - [x] A panic drops what the frames it leaves own (decided 2026-12-19:
+        unwind and drop). A slang function with owned RC locals keeps an
+        `sl_uw_frame` on its stack, linked from the task when it registers
+        its first local (`uw_register`); scope ends lower its count before
+        dropping, returns unlink it, and `sl_rt_fail` walks the chain
+        (`sl_uw_unwind`) down to the protected call or the task's start.
+        Spawn trampolines register the task's arguments; a temporary panic
+        message is released (`sl_rt_panic_tmp`). A stack list nothing can
+        grow stays out of the frame (`may_grow`, escape.c), since it never
+        spills -- registering it forced it to memory (a recursive test's
+        frame went from 16 to 240 bytes and overflowed). Not covered:
+        `own` locals, values mid-expression, deferred calls (they do not
+        run on a panic). Cost: about 3-7% on a loop calling a function
+        with two owned strings, 4% with owned values. Test:
+        `rc_panic_unwind` (12133 blocks live before, 0 after); the leak
+        allowlist is empty.
+  - Values held by top-level globals at exit are not a leak; `--mem-verify`
+    counts them.
   - [x] `--mem-verify` builds wait up to 2 s at the end of main for
         spawned tasks to finish (`sl_rt_verify_wait`), so the count no
         longer depends on scheduling; still-running tasks are reported
