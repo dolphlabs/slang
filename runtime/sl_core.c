@@ -206,6 +206,31 @@ typedef struct sl_orc_state {
 } sl_orc_state;
 #define SL_ORC_STATE_DEFINED 1
 
+/* What a panic drops on its way out of a frame (sl_uw_unwind). A slang
+ * function that owns reference-counted locals keeps one sl_uw_frame on its
+ * own C stack, linked from its task once it registers the first local;
+ * each owned local takes a slot at a fixed index when it is declared, and
+ * `n` is lowered as scopes end, before their locals are dropped. A slot
+ * names the local's address and how to drop what it holds: an element kind
+ * (SL_ELEM_RC, or an RC value's SL_ELEM_VAL + i, with its size), or one of
+ * the two stack shapes below, whose local holds a pointer to a struct or
+ * list on this frame. The frames live on the task's stack, so moving a
+ * stack translates their links like any other word in it; the head is in
+ * sl_task (uw_top). */
+typedef struct sl_uw_slot {
+    void *addr;
+    int32_t kind;
+    uint32_t size;
+} sl_uw_slot;
+typedef struct sl_uw_frame {
+    struct sl_uw_frame *prev;
+    sl_uw_slot *slots;
+    int n;
+    int on;
+} sl_uw_frame;
+#define SL_UW_STACK_STRUCT (-1) /* a gc struct or gc T box on this frame */
+#define SL_UW_STACK_ARR    (-2) /* a list on this frame (sl_drop_arr) */
+
 /* Tier 11 first slice: the struct that will eventually be a real
  * scheduled task (src/codegen/runtime_sched.c has the rest of that
  * machinery -- context switch, growable stack, grow-and-relocate).
@@ -418,6 +443,7 @@ typedef struct sl_task {
     size_t asan_nat_size;         /* reported it when t was switched in */
 #endif
     sl_orc_state orc;             /* this task's cycle roots (sl_orc.c) */
+    sl_uw_frame *uw_top;          /* innermost frame a panic drops (sl_uw_unwind) */
 } sl_task;
 
 /* A protected call's way back (sl_protect_run). `regs` is what
@@ -432,6 +458,7 @@ typedef struct sl_recover {
     struct sl_safepoint *safepoint_top;
     void *join;
     int preempt_depth;
+    sl_uw_frame *uw_top; /* where a panic's unwinding stops */
 } sl_recover;
 
 /* runtime_sched.c's asm: save returns 0, and returns 1 a second time
@@ -445,6 +472,7 @@ __attribute__((noreturn)) void sl_recover_jump(void **regs);
 
 static void sl_join_fail(void *j, const char *msg);
 static void sl_join_task_done(void *j);
+static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop); /* sl_containers.c */
 
 /* Tier 11 second slice: the scheduler's own run queue. Defined here,
  * not in runtime_pool.c where the rest of the pool machinery lives,
@@ -1946,6 +1974,8 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
         if (t->join)
             sl_join_fail(t->join, loc);
+        /* the frames the jump abandons drop what they own */
+        sl_uw_unwind(t, t->recover->uw_top);
         sl_recover_jump(t->recover->regs);
     }
     if (!t->is_main) {
@@ -1961,6 +1991,9 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
             sl_join_task_done(t->join);
             t->join = NULL;
         }
+        /* every frame of the task drops what it owns, its spawn
+           trampoline's arguments included */
+        sl_uw_unwind(t, NULL);
         sl_rt_active_spawns_dec();
         SL_SWITCH_TO_NATIVE(t);
         sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());

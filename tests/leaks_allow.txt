@@ -5,9 +5,6 @@
 # To see what is left and where it was allocated, run the test's
 # --mem-verify build with SLANG_MEM_TRACE=1. Format: name <spaces> reason
 #
-# A panic does not unwind: the panicking task's locals are never dropped.
-assert_panic             panics on purpose
-flags                    panics on purpose (inline-joined tasks)
-spawn_join_local         panics on purpose
-joined_spawn_protect     panics on purpose
-spawn_isolation          panics on purpose (the task's chan argument)
+# Empty: a panic in a spawned task or a protected call drops what the
+# frames it leaves own (sl_uw_unwind), so the tests that panic on purpose
+# end clean too. A panic in the main task ends the process.

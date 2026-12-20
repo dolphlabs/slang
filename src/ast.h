@@ -280,6 +280,10 @@ struct Stmt {
             Expr *init;
             int is_pub;
             int stack;
+            /* a stack list the function passes on (push, or a call that
+               might push): its buffer may move to the heap, so a panic
+               must free it (uw_register) */
+            int may_grow;
             EscTier esc_tier;
         } let;
         struct {

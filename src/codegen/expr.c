@@ -978,7 +978,9 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
     }
     if (!strcmp(name, "panic")) {
         char *m = gen_expr(cg, e->as.call.args[0]);
-        char *inner = xasprintf("sl_rt_panic(%s, %s)", m, panic_at(cg, e->line));
+        const char *fn = rc_is_tmp(cg, e->as.call.args[0], "str") ? "sl_rt_panic_tmp"
+                                                                  : "sl_rt_panic";
+        char *inner = xasprintf("%s(%s, %s)", fn, m, panic_at(cg, e->line));
         return wrap_safepoint(cg, e, NULL, NULL, inner);
     }
     if (!strcmp(name, "assert")) {
@@ -989,7 +991,10 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         char *c = gen_expr(cg, e->as.call.args[0]);
         char *m = e->as.call.nargs == 2 ? gen_expr(cg, e->as.call.args[1])
                                         : xstrdup("\"assertion failed\"");
-        char *inner = xasprintf("((%s) ? (void)0 : sl_rt_panic(%s, %s))", c, m,
+        const char *fn = e->as.call.nargs == 2 &&
+                                 rc_is_tmp(cg, e->as.call.args[1], "str")
+                             ? "sl_rt_panic_tmp" : "sl_rt_panic";
+        char *inner = xasprintf("((%s) ? (void)0 : %s(%s, %s))", c, fn, m,
                                 panic_at(cg, e->line));
         return wrap_safepoint(cg, e, NULL, NULL, inner);
     }
