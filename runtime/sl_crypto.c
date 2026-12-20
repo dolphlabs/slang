@@ -32,7 +32,7 @@
 #define SL_CRYPTO_STACK() sl_rt_need_stack(SL_TASK_DYLD_STACK_SIZE)
 
 static sl_res_bytes_str *sl_crypto_ok_bytes(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = true;
     r->v = b;
@@ -40,7 +40,7 @@ static sl_res_bytes_str *sl_crypto_ok_bytes(sl_bytes *b) {
 }
 
 static sl_res_bytes_str *sl_crypto_err_bytes(const char *msg) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -273,7 +273,7 @@ SL_API sl_res_bytes_str *sl_crypto_pbkdf2_sha256(sl_bytes *password,
 #define SL_ARGON2ID_MAX_TAG 64LL
 
 static sl_res_bool_str *sl_crypto_ok_bool(bool value) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = true;
     r->v = value;
@@ -281,7 +281,7 @@ static sl_res_bool_str *sl_crypto_ok_bool(bool value) {
 }
 
 static sl_res_bool_str *sl_crypto_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -1286,7 +1286,7 @@ static sl_res_bytes_str *sl_crypto_hkdf(int which, const char *mdname,
     if (length < 1 || length > 255 * hlen)
         return sl_crypto_errf_bytes("hkdf: length must be 1 to %lld bytes, got %lld",
                                     255 * hlen, length);
-    unsigned char *out = (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)length, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc_uninit((size_t)length, NULL);
     static unsigned char empty = 0;
     sl_rt_preempt_disable();
     EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
@@ -1438,7 +1438,7 @@ static sl_res_bytes_str *sl_crypto_aead_seal(int which, const char *name,
     if (bad)
         return sl_crypto_err_bytes(bad);
     long long n = pt->len + SL_AEAD_TAG;
-    unsigned char *out = (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)n, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc_uninit((size_t)n, NULL);
     sl_rt_preempt_disable();
     int rc = sl_crypto_aead_seal_raw(which, key->ptr, nonce->ptr, pt->ptr,
                                      (size_t)pt->len, aad->ptr, (size_t)aad->len,
@@ -1468,7 +1468,7 @@ static sl_res_bytes_str *sl_crypto_aead_open(int which, const char *name,
         return sl_crypto_err_bytes(sl_crypto_open_failed);
     long long n = sealed->len - SL_AEAD_TAG;
     unsigned char *out =
-        (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)(n ? n : 1), NULL);
+        (unsigned char *)sl_alloc_uninit((size_t)(n ? n : 1), NULL);
     sl_rt_preempt_disable();
     int rc = sl_crypto_aead_open_raw(which, key->ptr, nonce->ptr, sealed->ptr,
                                      (size_t)n, sealed->ptr + n, aad->ptr,
@@ -1519,7 +1519,7 @@ SL_API sl_res_bytes_str *sl_crypto_seal(sl_bytes *key, sl_bytes *pt, sl_bytes *a
     if (bad)
         return sl_crypto_err_bytes(bad);
     long long n = SL_AEAD_NONCE + pt->len + SL_AEAD_TAG;
-    unsigned char *out = (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)n, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc_uninit((size_t)n, NULL);
     if (sl_crypto_os_random(out, SL_AEAD_NONCE) != 0)
         { SL_CRYPTO_SCRATCH_DROP(out, n); return sl_crypto_err_bytes("seal: no randomness from the OS"); }
     sl_rt_preempt_disable();
@@ -1545,7 +1545,7 @@ SL_API sl_res_bytes_str *sl_crypto_open(sl_bytes *key, sl_bytes *box, sl_bytes *
         return sl_crypto_err_bytes(sl_crypto_open_failed);
     long long n = box->len - SL_AEAD_NONCE - SL_AEAD_TAG;
     unsigned char *out =
-        (unsigned char *)sl_gc_alloc_leaf_uninit((size_t)(n ? n : 1), NULL);
+        (unsigned char *)sl_alloc_uninit((size_t)(n ? n : 1), NULL);
     sl_rt_preempt_disable();
     int rc = sl_crypto_aead_open_raw(SL_CIPHER_AES256GCM, key->ptr, box->ptr,
                                      box->ptr + SL_AEAD_NONCE, (size_t)n,
@@ -2036,7 +2036,7 @@ SL_API sl_res_bytes_str *sl_crypto_ecdsa_p256_public_from_pem(const char *pem) {
 /* ---- RSA ---- */
 
 static sl_res_str_str *sl_crypto_ok_str(const char *s) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(sizeof(sl_res_str_str),
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str),
                                                       sl_gc_trace_sl_res_str_str);
     r->ok = true;
     r->v = s;
@@ -2044,7 +2044,7 @@ static sl_res_str_str *sl_crypto_ok_str(const char *s) {
 }
 
 static sl_res_str_str *sl_crypto_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(sizeof(sl_res_str_str),
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str),
                                                       sl_gc_trace_sl_res_str_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -2079,7 +2079,7 @@ SL_API sl_res_str_str *sl_crypto_rsa_generate(long long bits) {
     sl_rt_preempt_enable();
     if (!pem)
         return sl_crypto_err_str("rsa: key generation failed");
-    char *out = (char *)sl_gc_alloc_leaf_uninit((size_t)len + 1, NULL);
+    char *out = (char *)sl_alloc_uninit((size_t)len + 1, NULL);
     memcpy(out, pem, (size_t)len + 1);
     sl_rt_preempt_disable();
     OPENSSL_cleanse(pem, (size_t)len);
@@ -2111,7 +2111,7 @@ static sl_res_str_str *sl_crypto_key_pem(EVP_PKEY *k, const char *what) {
     sl_rt_preempt_enable();
     if (!pem)
         return sl_crypto_err_str(what);
-    char *out = (char *)sl_gc_alloc_leaf_uninit((size_t)len + 1, NULL);
+    char *out = (char *)sl_alloc_uninit((size_t)len + 1, NULL);
     memcpy(out, pem, (size_t)len + 1);
     sl_rt_preempt_disable();
     OPENSSL_cleanse(pem, (size_t)len);

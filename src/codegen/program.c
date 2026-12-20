@@ -1761,7 +1761,7 @@ void emit_opt_res_types(CG *cg) {
  * instantiation, mirroring emit_struct_tracers -- only emitted when the
  * instantiation's own payload type(s) are GC-pointer types (an opt/res
  * of a scalar type needs no tracer at all). has/ok don't need to gate
- * the mark: an unset payload pointer is zero-filled by sl_gc_alloc, and
+ * the mark: an unset payload pointer is zero-filled by sl_alloc, and
  * the collector's mark is NULL-safe, so marking unconditionally is
  * simpler and exactly as correct as branching on the flag first. */
 /* Mark what one opt/result payload field (`o->v`, `o->e`) holds: the
@@ -3157,7 +3157,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "    sigaddset(&sl_rt_sigmask, SIGINT);");
         emit_line(cg, "    pthread_sigmask(SIG_BLOCK, &sl_rt_sigmask, NULL);");
     }
-    emit_line(cg, "    sl_gc_register_thread();");
+    emit_line(cg, "    sl_rt_register_thread();");
     emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
     emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
               cg->structs.count + 7);
@@ -3192,7 +3192,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     /* Tier 11 fourth slice: main's own task is heap-allocated exactly
      * the way sl_task_submit already allocates every spawned task's
      * struct, instead of repurposing sl_rt_task_storage (the per-thread
-     * idle placeholder sl_gc_register_thread just pointed
+     * idle placeholder sl_rt_register_thread just pointed
      * sl_rt_current_task at) in place. Once chan_send/chan_recv can
      * park, main's own task can become a real, externally-linked
      * object (reachable from a channel's own wait list and the global

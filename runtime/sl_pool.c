@@ -80,7 +80,7 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
  * been -1 on entry. Nothing would ever dispatch it again (every worker
  * was spinning waiting for the collection it was carrying), so the
  * process spun at ~640% CPU forever. The same stray decrement, landing
- * on a task inside sl_gc_alloc's, sl_map_put's, or malloc's bracket
+ * on a task inside sl_alloc's, sl_map_put's, or malloc's bracket
  * instead, is a crash rather than a hang -- which is what most of the
  * remaining intermittent SIGSEGVs were.
  *
@@ -853,7 +853,7 @@ static void sl_worker_after_switch(sl_task *t) {
 #endif
         return;
     }
-    sl_gc_flush_task(t);
+    sl_task_drop_arena(t);
     /* Finished: its cycle roots go with it (current task still t, so
        this is t's buffer; already empty unless t panicked). */
     sl_orc_task_done();
@@ -1099,14 +1099,14 @@ static void sl_rt_install_altstack(void); /* defined below, before the preempt h
 static void *sl_worker_loop(void *arg) {
     long slot_idx = (long)(intptr_t)arg;
     /* Tier 11 eighth slice: this worker's OWN first action, before
-     * sl_gc_register_thread or anything else -- see sl_pool_slots' own
+     * sl_rt_register_thread or anything else -- see sl_pool_slots' own
      * comment for the startup race this ordering closes. */
     atomic_store_explicit(&sl_pool_slots[slot_idx].tid, pthread_self(), memory_order_release);
     sl_rt_runnext_idx = (int)slot_idx;
     sl_rt_install_altstack();
-    sl_gc_register_thread();
+    sl_rt_register_thread();
     sl_worker_run_loop(slot_idx);
-    sl_gc_unregister_thread(); /* this loop can only be left via
+    sl_rt_unregister_thread(); /* this loop can only be left via
         shutdown, at which point this OS thread is about to exit for
         good -- omitting this would leave a registry node pointing at
         TLS about to be torn down. */

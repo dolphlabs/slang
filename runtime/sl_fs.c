@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 static sl_res_i32_str *sl_fs_ok_i32(int32_t v) {
-    sl_res_i32_str *r = (sl_res_i32_str *)sl_gc_alloc(
+    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(
         sizeof(sl_res_i32_str), sl_gc_trace_sl_res_i32_str);
     r->ok = true;
     r->v = v;
@@ -13,7 +13,7 @@ static sl_res_i32_str *sl_fs_ok_i32(int32_t v) {
 }
 
 static sl_res_i32_str *sl_fs_err_i32(const char *msg) {
-    sl_res_i32_str *r = (sl_res_i32_str *)sl_gc_alloc(
+    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(
         sizeof(sl_res_i32_str), sl_gc_trace_sl_res_i32_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -21,7 +21,7 @@ static sl_res_i32_str *sl_fs_err_i32(const char *msg) {
 }
 
 static sl_res_bytes_str *sl_fs_ok_bytes(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = true;
     r->v = b;
@@ -29,7 +29,7 @@ static sl_res_bytes_str *sl_fs_ok_bytes(sl_bytes *b) {
 }
 
 static sl_res_bytes_str *sl_fs_err_bytes(const char *msg) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -37,7 +37,7 @@ static sl_res_bytes_str *sl_fs_err_bytes(const char *msg) {
 }
 
 static sl_res_bool_str *sl_fs_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = true;
     r->v = v;
@@ -45,7 +45,7 @@ static sl_res_bool_str *sl_fs_ok_bool(bool v) {
 }
 
 static sl_res_bool_str *sl_fs_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -165,7 +165,7 @@ SL_API sl_res_bool_str *sl_fs_mkdir(const char *path) {
 #define SL_TASK_FS_STACK_SIZE 32768
 
 static sl_res_str_str *sl_fs_ok_str(const char *v) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = true;
     r->v = sl_strdup(v);
@@ -173,7 +173,7 @@ static sl_res_str_str *sl_fs_ok_str(const char *v) {
 }
 
 static sl_res_str_str *sl_fs_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = false;
     r->e = sl_strdup(msg);

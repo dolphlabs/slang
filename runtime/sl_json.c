@@ -25,7 +25,7 @@ struct sl_json_val {
  * type, so it gets its own hand-written tracer (mirrors sl_arr/
  * sl_map's own custom tracers in runtime_core.c) rather than a
  * codegen-generated one. .arr.items/.obj.keys/.obj.vals are each a
- * separate sl_gc_alloc'd array of pointers (trace = NULL on the
+ * separate sl_alloc'd array of pointers (trace = NULL on the
  * array itself -- this function walks its slots directly, exactly
  * the sl_arr/sl_map pattern), and each slot's own pointee is
  * recursively traced through its own header once marked. */
@@ -77,9 +77,9 @@ typedef struct {
 /* Tier 11 eighth slice: bracketed entry-to-return -- vsnprintf/
  * snprintf's own libc implementation touches locale state behind an
  * internal, thread-affine lock, same vulnerability class as malloc/
- * free (see sl_gc_alloc's own comment, runtime_gc.c, for the
+ * free (see sl_alloc's own comment, runtime_gc.c, for the
  * concrete failure this closes: an async-preempted, migrated task
- * abandoning a libSystem lock mid-hold). sl_gc_alloc's own call is
+ * abandoning a libSystem lock mid-hold). sl_alloc's own call is
  * separately, transitively covered by its own bracket. */
 static void sl_jerr(sl_jparser *p, const char *fmt, ...) {
     if (p->err) return;
@@ -89,7 +89,7 @@ static void sl_jerr(sl_jparser *p, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    char *m = (char *)sl_gc_alloc(strlen(buf) + 32, NULL);
+    char *m = (char *)sl_alloc(strlen(buf) + 32, NULL);
     snprintf(m, strlen(buf) + 32, "%s (at byte %lld)", buf, p->pos);
     sl_rt_preempt_enable();
     p->err = m;
@@ -110,7 +110,7 @@ static void sl_jskip_ws(sl_jparser *p) {
 }
 
 static sl_json_val *sl_jv_new(sl_jv_kind k) {
-    sl_json_val *v = (sl_json_val *)sl_gc_alloc(sizeof(sl_json_val),
+    sl_json_val *v = (sl_json_val *)sl_alloc(sizeof(sl_json_val),
                                                  sl_gc_trace_json_val);
     v->kind = k;
     return v;
@@ -137,7 +137,7 @@ static int sl_jparse_hex4(sl_jparser *p) {
 static void sl_utf8_append(char **buf, long long *len, long long *cap, long cp) {
     if (*len + 4 > *cap) {
         *cap = (*cap ? *cap * 2 : 64);
-        *buf = (char *)sl_gc_realloc(*buf, (size_t)*cap);
+        *buf = (char *)sl_realloc(*buf, (size_t)*cap);
     }
     unsigned char *o = (unsigned char *)*buf + *len;
     if (cp < 0x80) {
@@ -166,7 +166,7 @@ static void sl_utf8_append(char **buf, long long *len, long long *cap, long cp) 
 static void sl_jbuf_byte(char **buf, long long *len, long long *cap, int c) {
     if (*len + 1 > *cap) {
         *cap = (*cap ? *cap * 2 : 64);
-        *buf = (char *)sl_gc_realloc(*buf, (size_t)*cap);
+        *buf = (char *)sl_realloc(*buf, (size_t)*cap);
     }
     (*buf)[(*len)++] = (char)c;
 }
@@ -184,7 +184,7 @@ SL_API char *sl_jparse_string_raw(sl_jparser *p) {
     }
     if (end < p->len && p->s[end] == '"') {
         long long n = end - p->pos;
-        char *s = (char *)sl_gc_alloc_leaf_uninit((size_t)n + 1, NULL);
+        char *s = (char *)sl_alloc_uninit((size_t)n + 1, NULL);
         memcpy(s, p->s + p->pos, (size_t)n);
         s[n] = 0;
         p->pos = end + 1;
@@ -293,7 +293,7 @@ static sl_json_val *sl_jparse_number(sl_jparser *p) {
         while (sl_jpeek(p) >= '0' && sl_jpeek(p) <= '9') sl_jnext(p);
     }
     long long n = p->pos - start;
-    char *tmp = (char *)sl_gc_alloc((size_t)n + 1, NULL);
+    char *tmp = (char *)sl_alloc((size_t)n + 1, NULL);
     memcpy(tmp, p->s + start, (size_t)n);
     tmp[n] = 0;
     sl_json_val *v = sl_jv_new(SL_JV_NUM);
@@ -325,7 +325,7 @@ static int sl_jmatch_lit(sl_jparser *p, const char *lit) {
  * allocations.
  *
  * GC. A collection cannot start inside this function on its own --
- * there is no safepoint in it, and sl_gc_alloc only arms a pending flag
+ * there is no safepoint in it, and sl_alloc only arms a pending flag
  * -- but an async preemption can suspend the task here while another
  * thread collects. That collection finds this task's live values only
  * by scanning its stack conservatively. So the frame stack below, which
@@ -364,12 +364,12 @@ static void sl_jreserve(sl_jframe *f) {
     f->cap = f->cap ? f->cap * 2 : 4;
     sl_rt_preempt_disable();
     if (v->kind == SL_JV_OBJ) {
-        v->as.obj.keys = (char **)sl_gc_realloc_owned(
+        v->as.obj.keys = (char **)sl_realloc_buf(
             v->as.obj.keys, (size_t)f->cap * sizeof(char *), v);
-        v->as.obj.vals = (sl_json_val **)sl_gc_realloc_owned(
+        v->as.obj.vals = (sl_json_val **)sl_realloc_buf(
             v->as.obj.vals, (size_t)f->cap * sizeof(sl_json_val *), v);
     } else {
-        v->as.arr.items = (sl_json_val **)sl_gc_realloc_owned(
+        v->as.arr.items = (sl_json_val **)sl_realloc_buf(
             v->as.arr.items, (size_t)f->cap * sizeof(sl_json_val *), v);
     }
     sl_rt_preempt_enable();
@@ -411,7 +411,7 @@ static sl_json_val *sl_jparse_value(sl_jparser *p) {
                 goto fail;
             }
             val = sl_jv_new(c == '{' ? SL_JV_OBJ : SL_JV_ARR);
-            /* sl_gc_alloc zero-fills: items/keys/vals NULL, len 0 */
+            /* sl_alloc zero-fills: items/keys/vals NULL, len 0 */
         } else if (c == '-' || (c >= '0' && c <= '9')) {
             if (!(val = sl_jparse_number(p))) goto fail;
         } else if (c == 't') {
@@ -645,7 +645,7 @@ SL_API char *sl_json_errf(const char *fmt, ...) {
 
 SL_API char *sl_json_wrap_err(const char *ctx, char *inner) {
     size_t n = strlen(ctx) + strlen(inner) + 4;
-    char *m = (char *)sl_gc_alloc(n, NULL);
+    char *m = (char *)sl_alloc(n, NULL);
     sl_rt_preempt_disable();
     snprintf(m, n, "%s: %s", ctx, inner);
     sl_rt_preempt_enable();
@@ -1794,7 +1794,7 @@ SL_API bool sl_jd_f64(sl_jparser *p, double *out) {
     char buf[64];
     char *tmp = buf;
     if (n >= (long long)sizeof(buf))
-        tmp = (char *)sl_gc_alloc((size_t)n + 1, NULL);
+        tmp = (char *)sl_alloc((size_t)n + 1, NULL);
     memcpy(tmp, p->s + start, (size_t)n);
     tmp[n] = 0;
     /* strtod reads the locale, behind libc's own lock */
@@ -1827,7 +1827,7 @@ static void sl_json_sb_grow(sl_json_sb *sb, long long need) {
     if (sb->len + need + 1 > sb->cap) {
         long long cap = sb->cap ? sb->cap * 2 : 64;
         while (cap < sb->len + need + 1) cap *= 2;
-        sb->data = (char *)sl_gc_realloc(sb->data, (size_t)cap);
+        sb->data = (char *)sl_realloc(sb->data, (size_t)cap);
         sb->cap = cap;
     }
 }
@@ -1838,7 +1838,7 @@ static void sl_json_sb_grow(sl_json_sb *sb, long long need) {
  * An underestimate just grows as before, so this never changes output. */
 SL_API void sl_json_sb_reserve(sl_json_sb *sb, long long need) {
     if (need > 0 && sb->len + need + 1 > sb->cap) {
-        sb->data = (char *)sl_gc_realloc(sb->data, (size_t)(sb->len + need + 1));
+        sb->data = (char *)sl_realloc(sb->data, (size_t)(sb->len + need + 1));
         sb->cap = sb->len + need + 1;
     }
 }

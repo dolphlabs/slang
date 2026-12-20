@@ -205,9 +205,9 @@ SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
     sl_chan *c = (sl_chan *)sl_rc_alloc(sizeof(sl_chan), SL_TID_CHAN,
                                         SL_HDR_SHARED);
 #else
-    sl_chan *c = (sl_chan *)sl_gc_alloc(sizeof(sl_chan), sl_gc_trace_chan);
+    sl_chan *c = (sl_chan *)sl_alloc(sizeof(sl_chan), sl_gc_trace_chan);
 #endif
-    c->buf = (unsigned char *)sl_gc_alloc_owned(elemsz * (size_t)cap, c);
+    c->buf = (unsigned char *)sl_alloc_owned(elemsz * (size_t)cap, c);
     c->elemsz = elemsz;
     c->cap = cap;
     c->head = 0;
@@ -487,7 +487,7 @@ SL_API sl_mutex *sl_mutex_new(void) {
     sl_mutex *m = (sl_mutex *)sl_rc_alloc(sizeof(sl_mutex), SL_TID_MUTEX,
                                           SL_HDR_SHARED);
 #else
-    sl_mutex *m = (sl_mutex *)sl_gc_alloc(sizeof(sl_mutex), NULL);
+    sl_mutex *m = (sl_mutex *)sl_alloc(sizeof(sl_mutex), NULL);
 #endif
     m->held = 0;
     m->owner = NULL;
@@ -945,7 +945,7 @@ SL_API sl_bytes *sl_bytes_alloc(long long n) {
     sl_bytes *b = (sl_bytes *)sl_rc_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
                                           SL_TID_BYTES, 0);
 #else
-    sl_bytes *b = (sl_bytes *)sl_gc_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
+    sl_bytes *b = (sl_bytes *)sl_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
                                           sl_gc_trace_bytes);
 #endif
     b->len = n;
@@ -954,13 +954,13 @@ SL_API sl_bytes *sl_bytes_alloc(long long n) {
 }
 
 /* sl_bytes_alloc for data the caller fills in full at once: the data is
- * not cleared (sl_gc_alloc_leaf_uninit), only the header is set. */
+ * not cleared (sl_alloc_uninit), only the header is set. */
 SL_API sl_bytes *sl_bytes_alloc_uninit(long long n) {
 #ifdef SL_MEM_TRITIER
     sl_bytes *b = (sl_bytes *)sl_rc_alloc_uninit(
         sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1), SL_TID_BYTES, 0);
 #else
-    sl_bytes *b = (sl_bytes *)sl_gc_alloc_leaf_uninit(
+    sl_bytes *b = (sl_bytes *)sl_alloc_uninit(
         sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1), sl_gc_trace_bytes);
 #endif
     b->len = n;
@@ -1067,13 +1067,13 @@ static size_t sl_nul_fffd_copy(unsigned char *dst, const unsigned char *p,
 SL_API char *sl_str_from_n(const void *src, size_t n) {
     const unsigned char *p = (const unsigned char *)src;
     if (!n || !memchr(p, 0, n)) {
-        char *out = (char *)sl_gc_alloc_leaf_uninit(n + 1, NULL);
+        char *out = (char *)sl_alloc_uninit(n + 1, NULL);
         if (n) memcpy(out, p, n);
         out[n] = 0;
         return out;
     }
     size_t m = sl_nul_fffd_len(p, n);
-    char *out = (char *)sl_gc_alloc_leaf_uninit(m + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(m + 1, NULL);
     sl_nul_fffd_copy((unsigned char *)out, p, n);
     out[m] = 0;
     return out;
@@ -1117,7 +1117,7 @@ SL_API char *sl_str_from_peer(sl_peer p) {
         n = 0;
     if (n >= (int)sizeof(buf))
         n = (int)sizeof(buf) - 1;
-    char *out = (char *)sl_gc_alloc((size_t)n + 1, NULL);
+    char *out = (char *)sl_alloc((size_t)n + 1, NULL);
     memcpy(out, buf, (size_t)n);
     out[n] = 0;
     return out;
@@ -1226,7 +1226,7 @@ static void sl_gc_trace_arr(void *p, void (*mark)(void *)) {
     if (!a->data) return;
     mark(a->data);
     /* Phase-2 FIX (orphan-buffer interiors): the DATA buffer is a bare
-     * sl_gc_alloc with trace=NULL -- marked but never TRACED. Its words
+     * sl_alloc with trace=NULL -- marked but never TRACED. Its words
      * are scanned HERE, through the header, instead: every element word
      * when elem_is_ptr is false ([ValueStruct] interiors), every element
      * pointer when true. mark() validates via sl_gc_set.
@@ -1308,7 +1308,7 @@ SL_API sl_arr *sl_arr_new(size_t esz, int elem_is_ptr) {
 #ifdef SL_MEM_TRITIER
     sl_arr *a = (sl_arr *)sl_rc_alloc(sizeof(sl_arr), SL_TID_ARR, 0);
 #else
-    sl_arr *a = (sl_arr *)sl_gc_alloc(sizeof(sl_arr), sl_gc_trace_arr);
+    sl_arr *a = (sl_arr *)sl_alloc(sizeof(sl_arr), sl_gc_trace_arr);
 #endif
     a->len = 0;
     a->cap = 0;
@@ -1332,12 +1332,12 @@ SL_API void sl_arr_reserve(sl_arr *a, long long need) {
         a->gc_clean = 0;
         return;
     }
-    a->data = (unsigned char *)sl_gc_realloc_owned(a->data,
+    a->data = (unsigned char *)sl_realloc_buf(a->data,
                                                    (size_t)cap * a->esz, a);
     a->cap = cap;
 #else
     sl_rt_preempt_disable();
-    a->data = (unsigned char *)sl_gc_realloc_owned(a->data,
+    a->data = (unsigned char *)sl_realloc_buf(a->data,
                                                    (size_t)cap * a->esz, a);
     a->cap = cap;
     sl_gc_remember_obj((sl_gc_obj *)a - 1);
@@ -1646,7 +1646,7 @@ SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
 #ifdef SL_MEM_TRITIER
     sl_map *m = (sl_map *)sl_rc_alloc(sizeof(sl_map), SL_TID_MAP, 0);
 #else
-    sl_map *m = (sl_map *)sl_gc_alloc(sizeof(sl_map), sl_gc_trace_map);
+    sl_map *m = (sl_map *)sl_alloc(sizeof(sl_map), sl_gc_trace_map);
 #endif
     m->count = 0;
     m->cap = 8;
@@ -1655,11 +1655,11 @@ SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
     m->kstr = kstr;
     m->key_is_ptr = key_is_ptr;
     m->val_is_ptr = val_is_ptr;
-    m->keys = (unsigned char *)sl_gc_alloc_owned(8 * ksz, m);
-    m->vals = (unsigned char *)sl_gc_alloc_owned(8 * vsz, m);
-    m->state = (unsigned char *)sl_gc_alloc_owned(8, m);
-    m->order = (int *)sl_gc_alloc_owned(8 * sizeof(int), m);
-    m->pos = (int *)sl_gc_alloc_owned(8 * sizeof(int), m);
+    m->keys = (unsigned char *)sl_alloc_owned(8 * ksz, m);
+    m->vals = (unsigned char *)sl_alloc_owned(8 * vsz, m);
+    m->state = (unsigned char *)sl_alloc_owned(8, m);
+    m->order = (int *)sl_alloc_owned(8 * sizeof(int), m);
+    m->pos = (int *)sl_alloc_owned(8 * sizeof(int), m);
     m->olen = 0;
     return m;
 }
@@ -1693,11 +1693,11 @@ static void sl_map_grow(sl_map *m) {
      * only live copies of every already-inserted key/value at the
      * moment they're captured, but become unreachable from m itself
      * the instant the very next line overwrites m->keys with a fresh
-     * sl_gc_alloc'd buffer -- and there are three more such
+     * sl_alloc'd buffer -- and there are three more such
      * reassignments right after it (m->vals/state/order), each
      * capable of setting sl_gc_collect_pending. Cooperative
      * preemption alone could never expose this (nothing in this
-     * function or sl_gc_alloc calls sl_rt_gc_checkin, so a collection
+     * function or sl_alloc calls sl_rt_gc_checkin, so a collection
      * could never actually land mid-sequence, only get pending), but
      * async preemption can suspend this task between any two of these
      * four allocs with no bracket to stop it -- and if a DIFFERENT
@@ -1736,12 +1736,12 @@ static void sl_map_grow(sl_map *m) {
     }
     m->cap = old_cap * 2;
     m->count = 0;
-    /* Owned: m may already be old (see sl_gc_alloc_owned). */
-    m->keys = (unsigned char *)sl_gc_alloc_owned((size_t)m->cap * m->ksz, m);
-    m->vals = (unsigned char *)sl_gc_alloc_owned((size_t)m->cap * m->vsz, m);
-    m->state = (unsigned char *)sl_gc_alloc_owned((size_t)m->cap, m);
-    m->order = (int *)sl_gc_alloc_owned((size_t)m->cap * sizeof(int), m);
-    m->pos = (int *)sl_gc_alloc_owned((size_t)m->cap * sizeof(int), m);
+    /* Owned: m may already be old (see sl_alloc_owned). */
+    m->keys = (unsigned char *)sl_alloc_owned((size_t)m->cap * m->ksz, m);
+    m->vals = (unsigned char *)sl_alloc_owned((size_t)m->cap * m->vsz, m);
+    m->state = (unsigned char *)sl_alloc_owned((size_t)m->cap, m);
+    m->order = (int *)sl_alloc_owned((size_t)m->cap * sizeof(int), m);
+    m->pos = (int *)sl_alloc_owned((size_t)m->cap * sizeof(int), m);
     (void)ost;
     /* reinsert in insertion order so iteration stays deterministic */
     for (long long i = 0; i < oolen; i++) {
@@ -1805,7 +1805,7 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
      * multi-step, GC-adjacent sequence this slice's own audit
      * (sl_map_grow) found a real bug in -- bracketing the whole
      * caller, not just the one nested call that already needed it,
-     * is the same discipline sl_gc_alloc/sl_task_park/every other
+     * is the same discipline sl_alloc/sl_task_park/every other
      * fully-bracketed function in this codebase already follows. */
     sl_rt_preempt_disable();
     unsigned long long h = sl_map_hash(m, k);
@@ -1947,7 +1947,7 @@ SL_API void sl_map_del(sl_map *m, const void *k) {
 
 SL_API char *sl_strdup(const char *s) {
     size_t n = strlen(s) + 1;
-    char *p = (char *)sl_gc_alloc(n, NULL);
+    char *p = (char *)sl_alloc(n, NULL);
     memcpy(p, s, n);
     return p;
 }
@@ -2072,7 +2072,7 @@ SL_API int sl_str_parse_f64(const char *s, double *out, const char **err) {
 
 SL_API char *sl_str_concat(const char *a, const char *b) {
     size_t la = strlen(a), lb = strlen(b);
-    char *p = (char *)sl_gc_alloc(la + lb + 1, NULL);
+    char *p = (char *)sl_alloc(la + lb + 1, NULL);
     memcpy(p, a, la);
     memcpy(p + la, b, lb);
     p[la + lb] = 0;
@@ -2081,7 +2081,7 @@ SL_API char *sl_str_concat(const char *a, const char *b) {
 
 /* Tier 11 eighth slice: sl_str_from_int/_uint/_float's own snprintf
  * call (BEFORE sl_strdup, unlike sl_strdup's own internal calls,
- * which sl_gc_alloc's own bracket already covers) is bracketed
+ * which sl_alloc's own bracket already covers) is bracketed
  * directly -- snprintf's libc implementation touches locale state
  * behind its own internal, thread-affine os_unfair_lock, exactly
  * the same vulnerability class as malloc/free (found the same way:
@@ -2281,11 +2281,11 @@ SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
     sl_join *j = (sl_join *)sl_rc_alloc(sizeof(sl_join), SL_TID_JOIN,
                                         SL_HDR_SHARED);
 #else
-    sl_join *j = (sl_join *)sl_gc_alloc(sizeof(sl_join), sl_gc_trace_join);
+    sl_join *j = (sl_join *)sl_alloc(sizeof(sl_join), sl_gc_trace_join);
 #endif
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
-    j->val = (unsigned char *)sl_gc_alloc_owned(valsz > 0 ? valsz : 1, j);
+    j->val = (unsigned char *)sl_alloc_owned(valsz > 0 ? valsz : 1, j);
     pthread_mutex_init(&j->mu, NULL);
     return j;
 }
@@ -2299,7 +2299,7 @@ SL_API sl_join *sl_join_new_inline(size_t valsz, int val_is_ptr) {
     sl_join *j = (sl_join *)sl_rc_alloc(base + (valsz > 0 ? valsz : 1),
                                         SL_TID_JOIN, 0);
 #else
-    sl_join *j = (sl_join *)sl_gc_alloc(base + (valsz > 0 ? valsz : 1),
+    sl_join *j = (sl_join *)sl_alloc(base + (valsz > 0 ? valsz : 1),
                                         sl_gc_trace_join);
 #endif
     j->inline_only = 1;

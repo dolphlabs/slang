@@ -1514,7 +1514,7 @@ static pthread_mutex_t sl_stack_fl_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* Allocate t's stack buffer and prime it to start running entry(arg)
  * on first switch-in -- called once, by main() (right after
- * sl_gc_register_thread() has pointed sl_rt_current_task at t) and by
+ * sl_rt_register_thread() has pointed sl_rt_current_task at t) and by
  * sl_task_submit (runtime_pool.c, for a brand new task t that is NOT
  * yet -- and may never become -- the calling thread's own current
  * task). Tier 11 third slice: OOM here is a direct exit, not routed
@@ -1534,7 +1534,7 @@ SL_API void sl_task_stack_init(sl_task *t, void (*entry)(void *), void *arg) {
      * not t -- for sl_task_submit's own call site (spawn), t is a brand
      * new, not-yet-running task and the CALLER is genuinely executing on
      * its own real stack here, vulnerable to the same malloc/os_unfair_lock
-     * class of bug sl_gc_alloc's own bracket exists for. Harmless no-op
+     * class of bug sl_alloc's own bracket exists for. Harmless no-op
      * for program.c's main-task-init call site (there, t IS
      * sl_rt_current_task, self-referentially, before stack_base is even
      * set -- the stack-range veto in sl_preempt_handler already rejects
@@ -1743,7 +1743,7 @@ __attribute__((used)) void sl_preempt_yield(void) {
      * concurrent_compute (0 hits / ~390 queued tasks per collection
      * before, 23-30 after). What that silently removed is the ONLY
      * cover for the alloc-to-store gap: a signal landing between
-     * sl_gc_alloc returning a fresh pointer and generated code storing
+     * sl_alloc returning a fresh pointer and generated code storing
      * it somewhere the precise safepoint chain names. Root-caused from a
      * live hang (lldb attach, bt all): a spawned task looping
      * essentially forever inside count_primes_range with work_n =

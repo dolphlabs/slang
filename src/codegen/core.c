@@ -1093,7 +1093,7 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
         if (sd && struct_has_gc_fields(cg, sd))
             trace = xasprintf("sl_gc_trace_%s", mangle_struct(sd->canonical));
         return xasprintf(
-            "({ %s _sl_bv = (%s); %s *_sl_b = (%s *)sl_gc_alloc(sizeof(%s), %s); "
+            "({ %s _sl_bv = (%s); %s *_sl_b = (%s *)sl_alloc(sizeof(%s), %s); "
             "*_sl_b = _sl_bv; _sl_b; })",
             ic, expr, ic, ic, ic, trace);
     }
@@ -1315,7 +1315,7 @@ static int elem_val_kind(CG *cg, const char *t) {
 
 /* The C expression that allocates one gc struct for code generated outside
  * a struct literal (decoders). Under tritier it carries the struct's type id,
- * as gen_structlit's does: a raw block (sl_gc_alloc, type 0) has no drop, so
+ * as gen_structlit's does: a raw block (sl_alloc, type 0) has no drop, so
  * freeing it never released its fields -- every json.decode'd struct leaked
  * its strings. */
 char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {

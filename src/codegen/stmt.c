@@ -2066,7 +2066,7 @@ void gen_stmt(CG *cg, Stmt *s) {
              * genuinely unrooted between here (prelude's own inner
              * brackets, if any -- e.g. around a call that produced ix --
              * have already closed) and sl_map_put's own internal use of
-             * them; sl_map_put can itself call sl_gc_alloc (via
+             * them; sl_map_put can itself call sl_alloc (via
              * sl_map_grow), and does not root the new key/value in its
              * own table until after that grow completes. Cooperative
              * preemption alone never exposed this -- nothing calls

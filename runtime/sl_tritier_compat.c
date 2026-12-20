@@ -76,7 +76,7 @@ static void sl_gc_nursery_set_max(size_t n) {
     (void)n;
 }
 
-SL_API void sl_gc_register_thread(void) {
+SL_API void sl_rt_register_thread(void) {
     /* Ensure main thread has a valid current task slot just like sl_gc.c did. */
     if (!sl_rt_cur()) {
         static _Thread_local sl_task sl_rt_task_storage;
@@ -84,7 +84,7 @@ SL_API void sl_gc_register_thread(void) {
     }
 }
 
-SL_API void sl_gc_unregister_thread(void) {
+SL_API void sl_rt_unregister_thread(void) {
     sl_orc_shutdown_thread();
     sl_rc_flush_tcache();
 }
@@ -109,7 +109,7 @@ SL_API void sl_gc_remember_obj(sl_gc_obj *h) {
     (void)h;
 }
 
-static void sl_gc_flush_task(sl_task *t) {
+static void sl_task_drop_arena(sl_task *t) {
     if (t) {
         sl_t2_arena_destroy(&t->t2_arena);
     }
@@ -131,7 +131,7 @@ static void sl_gc_mark_inline_bytes(const void *p, size_t n, void (*mark)(void *
 
 /* ---- Allocation shims routed directly to Tier 3 thread-local allocator ---- */
 
-SL_API void *sl_gc_alloc_gen(size_t n,
+SL_API void *sl_alloc_gen(size_t n,
                              void (*trace)(void *, void (*)(void *)),
                              void (*fini)(void *), const void *owner) {
     (void)trace;
@@ -140,13 +140,13 @@ SL_API void *sl_gc_alloc_gen(size_t n,
     return sl_rc_alloc(n, 0, 0);
 }
 
-SL_API void *sl_gc_alloc_leaf_uninit(size_t n,
+SL_API void *sl_alloc_uninit(size_t n,
                                      void (*trace)(void *, void (*)(void *))) {
     (void)trace;
     return sl_rc_alloc_uninit(n, 0, 0);
 }
 
-SL_API void *sl_gc_alloc_fin(size_t n,
+SL_API void *sl_alloc_fin(size_t n,
                              void (*trace)(void *, void (*)(void *)),
                              void (*fini)(void *)) {
     (void)trace;
@@ -154,13 +154,13 @@ SL_API void *sl_gc_alloc_fin(size_t n,
     return sl_rc_alloc(n, 0, 0);
 }
 
-SL_API void *sl_gc_alloc(size_t n,
+SL_API void *sl_alloc(size_t n,
                          void (*trace)(void *, void (*)(void *))) {
     (void)trace;
     return sl_rc_alloc(n, 0, 0);
 }
 
-SL_API void *sl_gc_alloc_owned(size_t n, const void *owner) {
+SL_API void *sl_alloc_owned(size_t n, const void *owner) {
     (void)owner;
     return sl_rc_alloc(n, 0, 0);
 }
@@ -170,7 +170,7 @@ SL_API void *sl_gc_alloc_owned(size_t n, const void *owner) {
  * old block is freed here. Left for a collector that no longer exists, each
  * growth leaked the block it outgrew: json.encode of a 200-field struct
  * lost about 2 KB a call, inspect() about 8 KB. */
-SL_API void *sl_gc_realloc(void *old, size_t newn) {
+SL_API void *sl_realloc(void *old, size_t newn) {
     if (!old) return sl_rc_alloc(newn, 0, 0);
     sl_rc_prefix *pre = sl_prefix_of(old);
     size_t old_payload = (size_t)(pre->total_size & SL_RC_SIZE_MASK) - sizeof(sl_rc_prefix);
@@ -183,7 +183,7 @@ SL_API void *sl_gc_realloc(void *old, size_t newn) {
 
 /* Owned internal buffers (sl_arr->data, sl_map->keys/vals/order/state) have a
  * single owner container, so the old buffer is freed immediately on growth! */
-SL_API void *sl_gc_realloc_owned(void *old, size_t newn, const void *owner) {
+SL_API void *sl_realloc_buf(void *old, size_t newn, const void *owner) {
     (void)owner;
     void *nw = sl_rc_alloc(newn, 0, 0);
     if (old) {

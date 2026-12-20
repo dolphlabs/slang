@@ -1080,8 +1080,8 @@ char *gen_ctor(CG *cg, Expr *e) {
      * `_sl_c->v = ...` store then wrote into freed memory another
      * object had been given. Hidden for as long as the collector
      * treated each task's recent allocations as roots. Holding the
-     * payload unregistered across sl_gc_alloc instead is safe: an
-     * allocation never collects (see sl_gc_alloc_fin). */
+     * payload unregistered across sl_alloc instead is safe: an
+     * allocation never collects (see sl_alloc_fin). */
     const char *vc = ctype_of(cg, target);
     char *inner;
     /* Generational barrier for the wrapper stores below (_sl_c->v /
@@ -1965,7 +1965,7 @@ char *gen_structlit(CG *cg, Expr *e) {
      * stores: a minor collection there promoted the half-built struct
      * (it was rooted), and the young field values then stored into it
      * were old->young edges no write barrier saw, freed by the next
-     * minor. Nothing can collect between sl_gc_alloc and the stores
+     * minor. Nothing can collect between sl_alloc and the stores
      * below, so the struct is still young when its fields are set. The
      * temps are rooted for each other's safepoints by sequence_one. */
     StrBuf sb;

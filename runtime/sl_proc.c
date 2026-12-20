@@ -127,7 +127,7 @@ SL_API sl_arr *sl_proc_args(void) {
 }
 
 static sl_res_str_str *sl_proc_ok_str(char *v) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = true;
     r->v = v;
@@ -135,7 +135,7 @@ static sl_res_str_str *sl_proc_ok_str(char *v) {
 }
 
 static sl_res_str_str *sl_proc_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -164,7 +164,7 @@ SL_API sl_res_str_str *sl_proc_cwd(void) {
 }
 
 SL_API sl_opt_str *sl_proc_getenv(const char *name) {
-    sl_opt_str *o = (sl_opt_str *)sl_gc_alloc(sizeof(sl_opt_str),
+    sl_opt_str *o = (sl_opt_str *)sl_alloc(sizeof(sl_opt_str),
                                               sl_gc_trace_sl_opt_str);
     const char *v = getenv(name);
     if (!v) {
@@ -177,7 +177,7 @@ SL_API sl_opt_str *sl_proc_getenv(const char *name) {
 }
 
 static sl_res_int_str *sl_proc_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
         sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
     r->ok = true;
     r->v = v;
@@ -185,7 +185,7 @@ static sl_res_int_str *sl_proc_ok_int(long long v) {
 }
 
 static sl_res_int_str *sl_proc_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
         sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -193,7 +193,7 @@ static sl_res_int_str *sl_proc_err_int(const char *msg) {
 }
 
 static sl_res_bool_str *sl_proc_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = true;
     r->v = v;
@@ -201,7 +201,7 @@ static sl_res_bool_str *sl_proc_ok_bool(bool v) {
 }
 
 static sl_res_bool_str *sl_proc_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
         sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
     r->ok = false;
     r->e = sl_strdup(msg);

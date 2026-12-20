@@ -62,12 +62,12 @@ static const char SL_ENC_B64_URL[] =
 /* ---- result/opt constructors ---------------------------------------
  *
  * Same shape as sl_os.c's and sl_crypto.c's: allocate through
- * sl_gc_alloc with the matching tracer so the value is collected like
+ * sl_alloc with the matching tracer so the value is collected like
  * any other, and copy the message with sl_strdup so a caller may keep
  * it after the frame that produced it is gone. */
 
 static sl_res_bytes_str *sl_enc_ok_bytes(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = true;
     r->v = b;
@@ -75,7 +75,7 @@ static sl_res_bytes_str *sl_enc_ok_bytes(sl_bytes *b) {
 }
 
 static sl_res_bytes_str *sl_enc_err_bytes(const char *msg) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
         sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -83,7 +83,7 @@ static sl_res_bytes_str *sl_enc_err_bytes(const char *msg) {
 }
 
 static sl_res_float_str *sl_enc_ok_float(double value) {
-    sl_res_float_str *r = (sl_res_float_str *)sl_gc_alloc(
+    sl_res_float_str *r = (sl_res_float_str *)sl_alloc(
         sizeof(sl_res_float_str), sl_gc_trace_sl_res_float_str);
     r->ok = true;
     r->v = value;
@@ -91,7 +91,7 @@ static sl_res_float_str *sl_enc_ok_float(double value) {
 }
 
 static sl_res_float_str *sl_enc_err_float(const char *msg) {
-    sl_res_float_str *r = (sl_res_float_str *)sl_gc_alloc(
+    sl_res_float_str *r = (sl_res_float_str *)sl_alloc(
         sizeof(sl_res_float_str), sl_gc_trace_sl_res_float_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -99,7 +99,7 @@ static sl_res_float_str *sl_enc_err_float(const char *msg) {
 }
 
 static sl_res_str_str *sl_enc_ok_str(char *v) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = true;
     r->v = v;
@@ -107,7 +107,7 @@ static sl_res_str_str *sl_enc_ok_str(char *v) {
 }
 
 static sl_res_str_str *sl_enc_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
         sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
     r->ok = false;
     r->e = sl_strdup(msg);
@@ -177,7 +177,7 @@ SL_API sl_res_float_str *sl_encoding_float64_from_le(sl_bytes *bytes) {
 
 SL_API char *sl_encoding_hex_encode(sl_bytes *b) {
     long long n = b ? b->len : 0;
-    char *out = (char *)sl_gc_alloc((size_t)n * 2 + 1, NULL);
+    char *out = (char *)sl_alloc((size_t)n * 2 + 1, NULL);
     for (long long i = 0; i < n; i++) {
         unsigned char c = b->ptr[i];
         out[i * 2] = SL_ENC_HEX_LOWER[c >> 4];
@@ -233,7 +233,7 @@ static char *sl_enc_b64(sl_bytes *b, const char *alpha, int pad) {
        3 for 2) -- the padding is what the other form adds. */
     long long outn = full * 4;
     if (rem) outn += pad ? 4 : rem + 1;
-    char *out = (char *)sl_gc_alloc((size_t)outn + 1, NULL);
+    char *out = (char *)sl_alloc((size_t)outn + 1, NULL);
     char *w = out;
     long long i = 0;
     for (; i + 3 <= n; i += 3) {
@@ -360,7 +360,7 @@ static char *sl_enc_percent(const char *s, int plus_space) {
         if (sl_enc_unreserved(c) || (plus_space && c == ' ')) outn += 1;
         else outn += 3;
     }
-    char *out = (char *)sl_gc_alloc(outn + 1, NULL);
+    char *out = (char *)sl_alloc(outn + 1, NULL);
     char *w = out;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -424,7 +424,7 @@ static sl_res_str_str *sl_enc_decode_str(const char *s, int plus_space) {
     if (!s) return sl_enc_ok_str(sl_strdup(""));
     size_t n = strlen(s);
     /* Decoding never grows: %XX shrinks 3 bytes to 1, '+' stays 1. */
-    char *out = (char *)sl_gc_alloc(n + 1, NULL);
+    char *out = (char *)sl_alloc(n + 1, NULL);
     const char *err = NULL;
     long long m = sl_enc_unpercent(s, n, plus_space, out, &err);
     if (m < 0) {
@@ -490,7 +490,7 @@ static int sl_enc_query_next(const char *q, size_t n, size_t *i,
 
 SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
     sl_opt_str *o =
-        (sl_opt_str *)sl_gc_alloc(sizeof(sl_opt_str), sl_gc_trace_sl_opt_str);
+        (sl_opt_str *)sl_alloc(sizeof(sl_opt_str), sl_gc_trace_sl_opt_str);
     o->has = false;
     if (!url || !key) return o;
 
@@ -512,7 +512,7 @@ SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
         if ((size_t)kn != klen || memcmp(kbuf, key, klen) != 0) continue;
 
         size_t rawv = ve - vs;
-        char *val = (char *)sl_gc_alloc(rawv + 1, NULL);
+        char *val = (char *)sl_alloc(rawv + 1, NULL);
         long long vn = sl_enc_unpercent(q + vs, rawv, 1, val, &err);
         if (vn < 0) {
             SL_ENC_DROP(val); /* present but undecodable: report absent */
@@ -542,7 +542,7 @@ SL_API sl_arr *sl_encoding_query_keys(const char *url) {
     size_t i = 0, ks, ke, vs, ve;
     while (sl_enc_query_next(q, n, &i, &ks, &ke, &vs, &ve)) {
         size_t rawk = ke - ks;
-        char *k = (char *)sl_gc_alloc(rawk + 1, NULL);
+        char *k = (char *)sl_alloc(rawk + 1, NULL);
         const char *err = NULL;
         long long kn = sl_enc_unpercent(q + ks, rawk, 1, k, &err);
         if (kn < 0) { /* skip a malformed key, keep the rest */
@@ -676,7 +676,7 @@ static size_t sl_jt_number(const unsigned char *s, size_t n, size_t i) {
 static sl_res__int__str *sl_jt_err(const char *what, size_t at) {
     char m[160];
     snprintf(m, sizeof m, "json_tape: %s at byte %zu", what, at);
-    sl_res__int__str *r = (sl_res__int__str *)sl_gc_alloc(
+    sl_res__int__str *r = (sl_res__int__str *)sl_alloc(
         sizeof(sl_res__int__str), sl_gc_trace_sl_res__int__str);
     r->ok = false;
     r->e = sl_strdup(m);
@@ -797,7 +797,7 @@ done: {
         sl_rt_preempt_disable();
         free(t.v);
         sl_rt_preempt_enable();
-        sl_res__int__str *r = (sl_res__int__str *)sl_gc_alloc(
+        sl_res__int__str *r = (sl_res__int__str *)sl_alloc(
             sizeof(sl_res__int__str), sl_gc_trace_sl_res__int__str);
         r->ok = true;
         r->v = out;
@@ -875,7 +875,7 @@ static char *sl_enc_b32(sl_bytes *b, const char *alpha, int pad) {
     /* a tail of 1..4 bytes is 2, 4, 5 or 7 characters, padded to 8 */
     static const int tail_chars[5] = {0, 2, 4, 5, 7};
     long long outn = full * 8 + (rem ? (pad ? 8 : tail_chars[rem]) : 0);
-    char *out = (char *)sl_gc_alloc_leaf_uninit((size_t)outn + 1, NULL);
+    char *out = (char *)sl_alloc_uninit((size_t)outn + 1, NULL);
     char *w = out;
     long long i = 0;
     for (; i + 5 <= n; i += 5) {

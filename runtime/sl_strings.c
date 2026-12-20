@@ -7,7 +7,7 @@
  * working in other scripts should read these as byte operations,
  * because that is what they are.
  *
- * Allocation goes through sl_gc_alloc, so every returned str is
+ * Allocation goes through sl_alloc, so every returned str is
  * collected like any other. Nothing here holds a pointer into its
  * input: a returned str is always a fresh copy, which is what lets a
  * caller keep a slice after the original goes out of scope.
@@ -19,7 +19,7 @@
  * allocates through the array helpers. */
 
 static char *sl_strings_dupn(const char *p, size_t n) {
-    char *out = (char *)sl_gc_alloc_leaf_uninit(n + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(n + 1, NULL);
     if (n) memcpy(out, p, n);
     out[n] = 0;
     return out;
@@ -180,7 +180,7 @@ SL_API char *sl_strings_repeat(const char *s, long long times) {
         sl_rt_error("strings.repeat: result would overflow", times,
                     (long long)n);
     size_t total = n * (size_t)times;
-    char *out = (char *)sl_gc_alloc(total + 1, NULL);
+    char *out = (char *)sl_alloc(total + 1, NULL);
     for (long long i = 0; i < times; i++)
         memcpy(out + (size_t)i * n, s, n);
     out[total] = 0;
@@ -196,7 +196,7 @@ SL_API char *sl_strings_replace(const char *s, const char *old,
     long long hits = sl_strings_count(s, old);
     if (hits <= 0) return sl_strings_dupn(s, strlen(s));
     size_t total = strlen(s) + (size_t)hits * nl - (size_t)hits * ol;
-    char *out = (char *)sl_gc_alloc(total + 1, NULL);
+    char *out = (char *)sl_alloc(total + 1, NULL);
     char *w = out;
     for (const char *p = s;;) {
         const char *hit = strstr(p, old);
@@ -265,7 +265,7 @@ SL_API char *sl_strings_join(sl_arr *parts, const char *sep) {
     for (long long i = 0; i < parts->len; i++)
         total += items[i] ? strlen(items[i]) : 0;
     total += sepl * (size_t)(parts->len - 1);
-    char *out = (char *)sl_gc_alloc(total + 1, NULL);
+    char *out = (char *)sl_alloc(total + 1, NULL);
     char *w = out;
     for (long long i = 0; i < parts->len; i++) {
         if (i && sepl) { memcpy(w, sep, sepl); w += sepl; }
@@ -489,7 +489,7 @@ SL_API long long sl_strings_copy_into(sl_bytes *dst, long long at,
  * IEEE double. NaN and the infinities use the spellings Postgres and
  * JavaScript accept, since printf's "nan"/"inf" parse nowhere useful.
  * snprintf/strtod are bracketed: both can take locale locks (see
- * sl_gc_alloc's comment in sl_gc.c). */
+ * sl_alloc's comment in sl_gc.c). */
 SL_API char *sl_strings_from_float(double x) {
     if (x != x) return sl_strdup("NaN");
     if (x > 1.7976931348623157e308) return sl_strdup("Infinity");
@@ -538,7 +538,7 @@ SL_API char *sl_strings_escape_html(const char *s) {
 #endif
         return (char *)s;
     }
-    char *out = (char *)sl_gc_alloc_leaf_uninit(n + extra + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(n + extra + 1, NULL);
     char *w = out;
     size_t run = 0;
     for (size_t i = 0; i < n; i++) {
@@ -603,7 +603,7 @@ SL_API char *sl_strings_escape_js(const char *s) {
         return (char *)s;
     }
     static const char hex[] = "0123456789abcdef";
-    char *out = (char *)sl_gc_alloc_leaf_uninit(outn + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(outn + 1, NULL);
     char *w = out;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = p[i];
