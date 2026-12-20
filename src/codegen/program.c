@@ -1776,6 +1776,38 @@ void emit_opt_res_types(CG *cg) {
  * it returns, before the join is finished, so a joiner that drops the
  * last other reference sees the task's gone. Without this every spawn
  * leaked what it was passed. */
+/* A spawned call's arguments are its trampoline's, released after the call
+ * returns (emit_spawn_args_release); a panic in it never returns, so they
+ * go in a panic-unwind frame of the trampoline's own, linked for the call.
+ * `after` 0 links it before the call, 1 unlinks it after. */
+static void emit_spawn_args_uw(CG *cg, FuncSig *sig, int after) {
+    int n = 0;
+    for (int j = 0; j < sig->nparams; j++) {
+        const char *pt = sig->param_slang[j];
+        if (type_is_rc_managed(cg, pt) || type_is_rc_value(cg, pt))
+            n++;
+    }
+    if (!n)
+        return;
+    if (after) {
+        emit_line(cg, "sl_rt_cur()->uw_top = _sl_uw.prev;");
+        return;
+    }
+    emit_line(cg, "sl_uw_slot _sl_uws[%d];", n);
+    emit_line(cg, "sl_uw_frame _sl_uw = { sl_rt_cur()->uw_top, _sl_uws, %d, 1 };", n);
+    int k = 0;
+    for (int j = 0; j < sig->nparams; j++) {
+        const char *pt = sig->param_slang[j];
+        if (type_is_rc_managed(cg, pt))
+            emit_line(cg, "_sl_uws[%d] = (sl_uw_slot){ (void *)&_sl_a->a%d, 3, (uint32_t)sizeof(void *) };",
+                      k++, j);
+        else if (type_is_rc_value(cg, pt))
+            emit_line(cg, "_sl_uws[%d] = (sl_uw_slot){ (void *)&_sl_a->a%d, %d, (uint32_t)sizeof(%s) };",
+                      k++, j, elem_trace_flag(cg, pt), ctype_of(cg, pt));
+    }
+    emit_line(cg, "sl_rt_cur()->uw_top = &_sl_uw;");
+}
+
 static void emit_spawn_args_release(CG *cg, FuncSig *sig) {
     for (int j = 0; j < sig->nparams; j++) {
         char *rel = rc_val_op_str(cg, xasprintf("_sl_a->a%d", j),
@@ -2229,13 +2261,16 @@ void emit_spawn_trampolines(CG *cg) {
                       s->tname);
             cg->indent++;
             emit_line(cg, "%s *_sl_a = (%s *)_sl_raw;", s->sname, s->sname);
+            emit_spawn_args_uw(cg, sig, 0);
             if (sig->ret_slang) {
                 emit_line(cg, "%s _sl_rv = %s(%s);", ctype_of(cg, sig->ret_slang),
                           callee, iargs.data ? iargs.data : "");
+                emit_spawn_args_uw(cg, sig, 1);
                 emit_spawn_args_release(cg, sig);
                 emit_line(cg, "sl_join_finish(_sl_a->join, &_sl_rv);");
             } else {
                 emit_line(cg, "%s(%s);", callee, iargs.data ? iargs.data : "");
+                emit_spawn_args_uw(cg, sig, 1);
                 emit_spawn_args_release(cg, sig);
                 emit_line(cg, "sl_join_finish(_sl_a->join, NULL);");
             }
@@ -2256,13 +2291,16 @@ void emit_spawn_trampolines(CG *cg) {
                 sb_append(&args, ", ");
             sb_append(&args, xasprintf("_sl_a->a%d", j));
         }
+        emit_spawn_args_uw(cg, sig, 0);
         if (sig->ret_slang) {
             emit_line(cg, "%s _sl_rv = %s(%s);", ctype_of(cg, sig->ret_slang),
                       callee, args.data);
+            emit_spawn_args_uw(cg, sig, 1);
             emit_spawn_args_release(cg, sig);
             emit_line(cg, "if (_sl_j) sl_join_finish(_sl_j, &_sl_rv);");
         } else {
             emit_line(cg, "%s(%s);", callee, args.data);
+            emit_spawn_args_uw(cg, sig, 1);
             emit_spawn_args_release(cg, sig);
         }
         emit_line(cg, "if (_sl_j) sl_rt_cur()->join = NULL;");
@@ -2616,6 +2654,38 @@ static int block_assigns_name(Block *b, const char *name) {
     return 0;
 }
 
+/* The function just generated from `at`: declare its panic-unwind frame
+ * there if uw_register gave it any slot, and turn each UW_LEAVE_MARK into
+ * the unlink a return makes -- or drop the marks if it has no frame. */
+static void uw_finish_fn(CG *cg, size_t at) {
+    int on = cg->uw_on && cg->uw_max > 0;
+    const char *leave = on ? "if (_sl_uw.on) _sl_self->uw_top = _sl_uw.prev;" : "";
+    StrBuf nb;
+    sb_init(&nb);
+    sb_append_n(&nb, cg->out->data, at);
+    if (on)
+        sb_append(&nb, xasprintf("    sl_uw_slot _sl_uws[%d]; "
+                                 "sl_uw_frame _sl_uw = { NULL, _sl_uws, 0, 0 };\n",
+                                 cg->uw_max));
+    const char *src = cg->out->data + at;
+    const char *mark = UW_LEAVE_MARK;
+    size_t ml = strlen(mark);
+    for (;;) {
+        const char *hit = strstr(src, mark);
+        if (!hit) {
+            sb_append(&nb, src);
+            break;
+        }
+        sb_append_n(&nb, src, (size_t)(hit - src));
+        sb_append(&nb, leave);
+        src = hit + ml;
+    }
+    free(cg->out->data);
+    *cg->out = nb;
+    cg->uw_on = 0;
+    cg->uw_max = 0;
+}
+
 void gen_function(CG *cg, Package *p, FuncDecl *f) {
     FuncSig *sig = sig_of_decl(cg, f);
 
@@ -2662,6 +2732,11 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         emit_line(cg, "%s%s %s(%s) {", vis, rett, sym, params.data);
     /* The call's task, resolved by its first bracket (SL_SELF, sl_core.c). */
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
+    /* the panic-unwind frame, declared here once the body shows it needs
+       one (uw_register) */
+    size_t uw_at = cg->out->len;
+    cg->uw_on = 1;
+    cg->uw_max = 0;
     /* A parameter is borrowed from the caller. One the body reassigns
        (buf = buf + b"x") holds, after that, a value nothing else owns:
        it takes its own reference on entry and is an owned local from then
@@ -2684,6 +2759,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
             if (!pv)
                 continue;
             pv->rc_owned = managed ? 1 : 4;
+            uw_register(cg, pv);
             emit_line(cg, "    %s", rc_val_op_str(cg, sanitize_ident(f->params[j]), pt, 3));
         }
     }
@@ -2702,12 +2778,14 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     size_t body_at = cg->out->len;
     gen_fn_body(cg, f->body);
     emit_scope_drops(cg, 0);
+    uw_leave(cg);
     if (cg->cur_fn_arena_mark >= 0) {
         emit_line(cg, "    sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
                   cg->cur_fn_arena_mark);
     }
     cg->cur_fn_arena_mark = -1;
     defer_emit_fn_decls_at(cg, body_at);
+    uw_finish_fn(cg, uw_at);
     /* A collection point in a leaf body runs while every caller's live
      * values sit unrooted: heap corruption far from here. Fail the
      * compile instead, whichever emitter put it there. */
@@ -2755,6 +2833,8 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->in_function = 0;
     cg->in_leaf_fn = 0;
     cg->open_backedge_brackets = 0;
+    cg->uw_on = 0;
+    cg->uw_max = 0;
     cg->loop_depth = 0;
     cg->cur_loop_has_bp = 0;
     cg->break_len = 0;

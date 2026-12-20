@@ -1431,7 +1431,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, elem), elem_trace_flag(cg, elem));
             VarSym *lv = var_find(cg, s->as.let.name);
-            if (lv) lv->rc_owned = 1;
+            if (lv) { lv->rc_owned = 1; uw_register(cg, lv); }
             break;
         }
 
@@ -1453,7 +1453,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                       ctype_of(cg, k), ctype_of(cg, v), is_str(k),
                       elem_trace_flag(cg, k), elem_trace_flag(cg, v));
             VarSym *lv = var_find(cg, s->as.let.name);
-            if (lv) lv->rc_owned = 1;
+            if (lv) { lv->rc_owned = 1; uw_register(cg, lv); }
             break;
         }
 
@@ -1539,7 +1539,13 @@ void gen_stmt(CG *cg, Stmt *s) {
                       sanitize_ident(s->as.let.name), id);
             emit_drop_flag(cg, s->as.let.name);
             VarSym *lv = var_find(cg, s->as.let.name);
-            if (lv) lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
+            if (lv) {
+                lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
+                /* a list nothing can grow never spills, so a panic has
+                   nothing of it to free and it stays out of the frame */
+                if (s->as.let.may_grow)
+                    uw_register(cg, lv);
+            }
             break;
         }
         char *init = NULL;
@@ -1594,8 +1600,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
-                struct_has_rc_fields(cg, sd_stk))
+                struct_has_rc_fields(cg, sd_stk)) {
                 lv->rc_owned = 2; /* Tier 1 stack struct with Tier 3 fields */
+                uw_register(cg, lv);
+            }
             break;
         }
         if (s->as.let.esc_tier == ESC_ARENA) {
@@ -1613,8 +1621,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_drop_flag(cg, s->as.let.name);
             StructDef *sd_ar = struct_find_canon(cg, t);
             VarSym *lv = var_find(cg, s->as.let.name);
-            if (lv && sd_ar && sd_ar->is_gc && struct_has_rc_fields(cg, sd_ar))
+            if (lv && sd_ar && sd_ar->is_gc && struct_has_rc_fields(cg, sd_ar)) {
                 lv->rc_owned = 2; /* drop Tier 3 fields before arena rewind */
+                uw_register(cg, lv);
+            }
             break;
         }
         if (ann_list)
@@ -1640,6 +1650,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 1;
+                uw_register(cg, lv);
                 if (!expr_is_rc_fresh(s->as.let.init)) {
                     emit_line(cg, "%s((void *)%s);",
                               rc_retain_fn(t), sanitize_ident(s->as.let.name));
@@ -1649,6 +1660,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 4;
+                uw_register(cg, lv);
                 if (!expr_is_rc_fresh(s->as.let.init)) {
                     emit_rc_val_op(cg, sanitize_ident(s->as.let.name), t, 3);
                 }
@@ -2485,6 +2497,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (it_owned) {
                 var_push(cg, iter_root, it);
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+                uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
                                             iter_root);
@@ -2564,6 +2577,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (bt_owned) {
                 var_push(cg, iter_root, it);
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+                uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
                                             iter_root);
@@ -2717,6 +2731,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (mit_owned) {
                 var_push(cg, xasprintf("_sl_m%d", id), it);
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+                uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
             char *iter_root = xasprintf("_sl_m%d", id);
             int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
@@ -2825,6 +2840,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, NULL, NULL);
             emit_scope_drops(cg, 0);
+            uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
                           cg->cur_fn_arena_mark);
@@ -2870,6 +2886,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, cg->cur_ret, "_sl_rv");
             emit_scope_drops(cg, 0);
+            uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);",
                           cg->cur_fn_arena_mark);
@@ -3212,8 +3229,10 @@ void gen_stmt(CG *cg, Stmt *s) {
                     /* The received value is the binding's: the sender's
                        reference came with it. */
                     VarSym *bv = var_find(cg, sc->bind);
-                    if (bv && type_is_rc_value(cg, ot))
+                    if (bv && type_is_rc_value(cg, ot)) {
                         bv->rc_owned = 4;
+                        uw_register(cg, bv);
+                    }
                 } else if (sc->kind == 0) {
                     char *rel = rc_store_release_old(
                         cg, elems[i], xasprintf("_sl_selv%d_%d", id, i));
@@ -3298,6 +3317,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_push(cg, svname, st);
             VarSym *hv = &cg->vars.items[cg->vars.count - 1];
             hv->rc_owned = type_is_rc_managed(cg, st) ? 1 : 4;
+            uw_register(cg, hv);
         }
         break_push(cg, 1, endname, -1);
         cg->switch_depth++;
@@ -3936,11 +3956,13 @@ static void emit_failed_result_err(CG *cg, Expr *scrut, const char *et,
             return;
         if (type_is_rc_managed(cg, tev)) {
             ev->rc_owned = 1;
+            uw_register(cg, ev);
             if (!fresh)
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(tev),
                           sanitize_ident(err_name));
         } else if (type_is_rc_value(cg, tev)) {
             ev->rc_owned = 4;
+            uw_register(cg, ev);
             if (!fresh)
                 emit_rc_val_op(cg, sanitize_ident(err_name), tev, 3);
         }
@@ -4011,10 +4033,12 @@ static void gen_if_let(CG *cg, Stmt *s) {
     VarSym *ilv = var_find(cg, s->as.if_let.name);
     if (ilv && type_is_rc_managed(cg, inner)) {
         ilv->rc_owned = 1;
+        uw_register(cg, ilv);
         if (!expr_is_rc_fresh(s->as.if_let.expr))
             emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.if_let.name));
     } else if (ilv && type_is_rc_value(cg, inner)) {
         ilv->rc_owned = 4;
+        uw_register(cg, ilv);
         if (!expr_is_rc_fresh(s->as.if_let.expr))
             emit_rc_val_op(cg, sanitize_ident(s->as.if_let.name), inner, 3);
     }
@@ -4138,10 +4162,12 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         VarSym *glv = var_find(cg, s->as.guard_let.name);
         if (glv && type_is_rc_managed(cg, inner)) {
             glv->rc_owned = 1;
+            uw_register(cg, glv);
             if (!expr_is_rc_fresh(s->as.guard_let.expr))
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.guard_let.name));
         } else if (glv && type_is_rc_value(cg, inner)) {
             glv->rc_owned = 4;
+            uw_register(cg, glv);
             if (!expr_is_rc_fresh(s->as.guard_let.expr))
                 emit_rc_val_op(cg, sanitize_ident(s->as.guard_let.name), inner, 3);
         }

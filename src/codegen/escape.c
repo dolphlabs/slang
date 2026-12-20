@@ -54,6 +54,17 @@ static void mark_escape(Esc *esc, const char *name) {
     }
 }
 
+/* `name`, a candidate, is handed to something that may grow it. */
+static void mark_may_grow(Esc *esc, const char *name) {
+    for (int i = esc->ncand - 1; i >= 0; i--) {
+        if (strcmp(esc->cands[i].name, name))
+            continue;
+        if (esc->cands[i].let)
+            esc->cands[i].let->as.let.may_grow = 1;
+        return;
+    }
+}
+
 static void downgrade_arena(Esc *esc, const char *name) {
     for (int i = esc->ncand - 1; i >= 0; i--) {
         if (strcmp(esc->cands[i].name, name))
@@ -298,6 +309,9 @@ static void scan_expr(CG *cg, Esc *esc, Expr *e, const char *name) {
         for (int i = 0; i < e->as.call.nargs; i++) {
             if (ptr_result(e->as.call.args[i], name)) {
                 int pidx = i + arg_offset;
+                if (!(cname && is_non_escaping_builtin(cname, i) &&
+                      strcmp(cname, "push")))
+                    mark_may_grow(esc, name);
                 if (cname && is_non_escaping_builtin(cname, i)) {
                     /* non-escaping, non-retaining builtin */
                 } else if (csig && pidx < 64 &&
@@ -434,6 +448,7 @@ static void walk_stmt(CG *cg, Esc *esc, Stmt *s) {
                     s->as.let.stack = 1;
                     s->as.let.esc_tier = ESC_NONE;
                 }
+                s->as.let.may_grow = 0;
                 esc_push(esc, s->as.let.name, s, -1, arena_ok);
             }
         }

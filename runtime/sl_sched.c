@@ -1251,6 +1251,10 @@ static void sl_task_grower_entry(void *arg) {
        the scan of live words below; the head lives here. */
     t->recover = (sl_recover *)sl_task_translate(
         t->recover, old_base, old_size, new_base, new_size);
+    /* the panic-unwind chain: links and slots on the stack are words the
+       scan below translates; the head is here */
+    t->uw_top = (sl_uw_frame *)sl_task_translate(
+        t->uw_top, old_base, old_size, new_base, new_size);
 
     /* translate the frame-pointer chain -- a SECOND, independent
      * structural chain a raw memcpy alone leaves dangling: every

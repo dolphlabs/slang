@@ -989,7 +989,66 @@ int expr_is_rc_fresh(Expr *e) {
             (!strcmp(e->as.binary.op, "+") || !strcmp(e->as.binary.op, "??")));
 }
 
+/* ---- Panic unwinding -------------------------------------------------------
+ * A panic in a spawned task, or in a protected call, used to abandon every
+ * frame it left without dropping anything: each local those frames owned
+ * leaked. Now a function that owns RC locals keeps a frame record
+ * (sl_uw_frame, runtime/sl_core.c) the runtime walks on a panic
+ * (sl_uw_unwind). Each owned local takes the next slot as it becomes owned;
+ * a scope's end lowers the count before its locals are dropped, so a slot
+ * is never dropped twice or after its C variable is gone; a return unlinks
+ * the frame. gen_function declares the record, sized to the deepest slot,
+ * only if something was registered. */
+void uw_register(CG *cg, VarSym *v) {
+    if (!cg->uw_on || !v || v->uw_idx >= 0)
+        return;
+    int kind;
+    const char *size = "0";
+    if (v->rc_owned == 1) {
+        kind = 3; /* SL_ELEM_RC: released through sl_release_str */
+        size = "(uint32_t)sizeof(void *)";
+    } else if (v->rc_owned == 4) {
+        kind = elem_trace_flag(cg, v->slang);
+        if (kind < CG_SL_ELEM_VAL)
+            return;
+        size = xasprintf("(uint32_t)sizeof(%s)", ctype_of(cg, v->slang));
+    } else if (v->rc_owned == 2) {
+        kind = -1; /* SL_UW_STACK_STRUCT */
+    } else if (v->rc_owned == 3) {
+        kind = -2; /* SL_UW_STACK_ARR */
+    } else {
+        return;
+    }
+    int d = 0;
+    for (int i = 0; i < cg->vars.count; i++)
+        if (cg->vars.items[i].uw_idx >= d)
+            d = cg->vars.items[i].uw_idx + 1;
+    v->uw_idx = d;
+    if (d + 1 > cg->uw_max)
+        cg->uw_max = d + 1;
+    if (d == 0)
+        emit_line(cg, "if (!_sl_uw.on) { _sl_uw.prev = SL_SELF()->uw_top; "
+                      "SL_SELF()->uw_top = &_sl_uw; _sl_uw.on = 1; }");
+    emit_line(cg, "_sl_uws[%d] = (sl_uw_slot){ (void *)&%s, %d, %s }; _sl_uw.n = %d;",
+              d, sanitize_ident(v->name), kind, size, d + 1);
+}
+
+/* Before a return: unlink the frame. A marker until the body is done,
+   since only then is it known whether the function has a frame at all
+   (gen_function). */
+void uw_leave(CG *cg) {
+    if (cg->uw_on)
+        emit_line(cg, "%s", UW_LEAVE_MARK);
+}
+
 void emit_scope_drops(CG *cg, int from) {
+    int uw_base = -1;
+    for (int i = from; i < cg->vars.count; i++)
+        if (cg->vars.items[i].uw_idx >= 0 &&
+            (uw_base < 0 || cg->vars.items[i].uw_idx < uw_base))
+            uw_base = cg->vars.items[i].uw_idx;
+    if (uw_base >= 0)
+        emit_line(cg, "_sl_uw.n = %d;", uw_base);
     for (int i = cg->vars.count - 1; i >= from; i--) {
         VarSym *v = &cg->vars.items[i];
         if (v->rc_owned == 1) {

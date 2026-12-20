@@ -1291,7 +1291,6 @@ int type_is_pointer_free(CG *cg, const char *t) {
  * (runtime/sl_containers.c, sl_gc_mark_slot): 1 when they hold GC
  * pointers, SL_ELEM_NOPTR (2) when they provably hold none and are never
  * scanned, 0 when neither is known and every word is a candidate. */
-#define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
 
 /* The element kind for an RC value (type_is_rc_value): SL_ELEM_VAL plus
  * the type's index in the program's element table, which is emitted once
@@ -2150,6 +2149,7 @@ void var_push(CG *cg, const char *name, const char *slang) {
     cg->vars.items[cg->vars.count].ctype = ctype_of(cg, slang);
     cg->vars.items[cg->vars.count].drop = slang ? type_needs_drop(cg, slang) : 0;
     cg->vars.items[cg->vars.count].rc_owned = 0;
+    cg->vars.items[cg->vars.count].uw_idx = -1;
     cg->vars.items[cg->vars.count].stack = 0;
     cg->vars.items[cg->vars.count].moved = 0;
     cg->vars.items[cg->vars.count].scope_depth = cg->var_scope_sp;

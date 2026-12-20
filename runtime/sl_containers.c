@@ -2459,6 +2459,7 @@ SL_API __attribute__((noinline)) void sl_protect_run(void (*body)(void *), void 
     rec.join = t->join;
     rec.preempt_depth = atomic_load_explicit(&t->preempt_disable_depth,
                                              memory_order_acquire);
+    rec.uw_top = t->uw_top;
     if (sl_recover_save(rec.regs) == 0) {
         t->join = join;
         t->recover = &rec;
@@ -2472,8 +2473,51 @@ SL_API __attribute__((noinline)) void sl_protect_run(void (*body)(void *), void 
     t->recover = rec.prev;
     t->safepoint_top = rec.safepoint_top;
     t->join = rec.join;
+    t->uw_top = rec.uw_top; /* sl_rt_fail unwound to here */
     atomic_store_explicit(&t->preempt_disable_depth, rec.preempt_depth,
                           memory_order_release);
+}
+
+/* panic(msg) and assert(c, msg) with a message built for the call
+ * ("planned " + label): the message is copied for the report and the
+ * temporary released, which nothing would do after a panic. */
+SL_API __attribute__((noreturn)) void sl_rt_panic_tmp(const char *msg, const char *at) {
+    char buf[1024];
+    sl_rt_preempt_disable();
+    snprintf(buf, sizeof buf, "%s", msg ? msg : "panic");
+    sl_rt_preempt_enable();
+    sl_release_str(msg);
+    sl_rt_fail(buf, at, "");
+}
+
+/* A panic leaving frames: every frame from the task's innermost down to
+ * `stop` (a protected call's, or NULL for the whole task) drops what its
+ * registered locals hold, innermost local first. The chain is cut first:
+ * nothing here may run with a frame half-dropped still reachable. */
+static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop) {
+    sl_uw_frame *f = t->uw_top;
+    t->uw_top = stop;
+    for (; f && f != stop; f = f->prev) {
+        for (int i = f->n - 1; i >= 0; i--) {
+            sl_uw_slot *s = &f->slots[i];
+            void *p = NULL;
+            if (s->kind == SL_UW_STACK_STRUCT || s->kind == SL_UW_STACK_ARR)
+                memcpy(&p, s->addr, sizeof p);
+            if (s->kind == SL_UW_STACK_STRUCT) {
+                if (!p)
+                    continue;
+                uint16_t tid = sl_hdr_of(p)->type_id;
+                if (tid < sl_rc_type_count && sl_rc_type_table[tid].drop)
+                    sl_rc_type_table[tid].drop(p);
+            } else if (s->kind == SL_UW_STACK_ARR) {
+                if (p)
+                    sl_drop_arr(p);
+            } else {
+                sl_slot_op(s->kind, s->size, s->addr, SL_SLOT_DROP);
+            }
+        }
+        f->n = 0;
+    }
 }
 
 /* ---- user program ---- */

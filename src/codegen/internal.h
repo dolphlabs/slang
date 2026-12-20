@@ -152,6 +152,7 @@ typedef struct {
     const char *ctype;
     int drop;
     int rc_owned;
+    int uw_idx;      /* its slot in the function's panic-unwind frame, or -1 */
     int stack;
     int moved;
     int scope_depth;
@@ -639,6 +640,8 @@ struct CG {
     int stack_box;
     int arena_box;
     int cur_fn_arena_mark;     /* >= 0 if current function has a Tier 2 arena mark */
+    int uw_on;                 /* the function being generated registers owned locals (uw_register) */
+    int uw_max;                /* slots its panic-unwind frame needs */
     int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
     DeferInfo **fn_defers;
@@ -1017,6 +1020,13 @@ void move_reinit(CG *cg, const char *name);
 void emit_drop_flag(CG *cg, const char *name);
 void emit_drop_overwrite(CG *cg, const char *name);
 void emit_scope_drops(CG *cg, int from);
+/* Panic unwinding (move.c): register an owned local in the function's
+ * frame once its rc_owned is set; emit what a return must do. */
+void uw_register(CG *cg, VarSym *v);
+void uw_leave(CG *cg);
+#define UW_LEAVE_MARK "/*SL_UW_LEAVE*/"
+#define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
+
 int  expr_is_rc_fresh(Expr *e);
 int  struct_has_rc_fields(CG *cg, StructDef *sd);
 int  type_is_rc_managed(CG *cg, const char *t);
