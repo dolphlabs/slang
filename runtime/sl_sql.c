@@ -44,48 +44,42 @@
 /* ---- result[_, str] constructors (cf. sl_fs_ok_i32) ---------------- */
 
 static sl_res_rawptr_str *sl_sql_ok_ptr(void *v) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_rawptr_str *sl_sql_err_ptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;
 }
 
 static sl_res_bool_str *sl_sql_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_bool_str *sl_sql_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;
 }
 
 static sl_res_int_str *sl_sql_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_sql_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;

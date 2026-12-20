@@ -189,7 +189,6 @@ typedef struct sl_safepoint {
     int nroots;
 } sl_safepoint;
 
-typedef struct sl_gc_obj sl_gc_obj;
 
 /* A cycle collector root buffer (sl_orc.c). Each task has its own, and so
  * does each thread for what it releases outside any task. A non-shared
@@ -280,7 +279,6 @@ typedef struct sl_task {
     void *entry_arg;
     unsigned char entry_arg_store[64];
     int entry_arg_owned;
-    void (*entry_arg_trace)(void *, void (*)(void *));
     int is_main;             /* Tier 11 fourth slice: task-scoped (not
                                 thread-scoped) replacement for the old
                                 sl_rt_is_main_thread -- set once, only
@@ -407,23 +405,7 @@ typedef struct sl_task {
                                 see the aarch64 trampoline in
                                 sl_sched.c. NULL except for that one
                                 instant. */
-    /* Generational (young/old) remembered set shard. Mutators append
-     * old-generation objects they store a GC pointer into here via
-     * sl_gc_remember(); the next minor GC harvests every task's shard
-     * STW, and a finished task hands its entries over (sl_task_drop_arena):
-     * no sl_gc_mu on the mutator write path. Array of
-     * sl_gc_obj* (headers, not payloads), malloc'd lazily. */
-    sl_gc_obj **gc_rem_buf;
-    size_t gc_rem_n;
-    size_t gc_rem_cap;
     void *join;
-    /* Minors completed when this task last stopped running (set as it
-     * parks, yields or is preempted, in sl_worker_after_switch;
-     * SL_GC_STAMP_NEVER until it first runs). Once two more have
-     * completed, both scanned it, so everything it holds is old and a
-     * minor may skip it, parked or queued (sl_gc_task_idle). Only the
-     * collector reads it, stopped. */
-    unsigned long gc_minor_stamp;
     /* The innermost protected call this task is inside (sl_protect_run,
      * runtime_containers.c), or NULL: where a panic returns to instead of
      * ending the task. It points into this task's own stack, so
@@ -467,8 +449,6 @@ __attribute__((returns_twice)) int sl_recover_save(void **regs);
 __attribute__((noreturn)) void sl_recover_jump(void **regs);
 /* SL_DEV_DECL_END */
 
-/* gc_minor_stamp of a task that has never run (sl_task_stack_init). */
-#define SL_GC_STAMP_NEVER ((unsigned long)-1)
 
 static void sl_join_fail(void *j, const char *msg);
 static void sl_join_task_done(void *j);
@@ -1081,7 +1061,6 @@ static void sl_rt_tls_set_native_fiber(void *p) {
                                     SL_ASAN_TO_NATIVE(t); } while (0)
 /* SL_DEV_DECL_END */
 
-SL_API_INLINE void sl_rt_gc_checkin(void); /* runtime_gc.c, forward here */
 static void sl_task_stack_grow(sl_task *t); /* runtime_sched.c, forward here */
 /* SL_DEV_DECL_BEGIN */
 void sl_ctx_switch(void **old_rsp_slot, void *new_rsp);
@@ -1596,7 +1575,6 @@ static inline void sl_rt_stack_and_gc(sl_task *t) {
             SL_TASK_GUARD_MARGIN)
             sl_task_stack_grow(t);
     }
-    sl_rt_gc_checkin();
 }
 
 /* Whether the caller is running on t's own stack, rather than on the

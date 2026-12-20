@@ -461,12 +461,8 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         char *inner = opt_inner(t);
         const char *oname = opt_cname(cg, inner);
         const char *innerfn = json_dec_fn(cg, inner, 0);
-        const char *otrace = type_has_gc_roots(cg, inner)
-                                  ? xasprintf("sl_gc_trace_%s", oname)
-                                  : "NULL";
         /* An opt is a value: null decodes to none, anything else to
          * some(inner), with nothing allocated for the opt itself. */
-        (void)otrace;
         emit_line(cg, "if (v->kind == SL_JV_NULL) {");
         cg->indent++;
         emit_line(cg, "*out = (%s){ .has = false };", oname);
@@ -620,10 +616,6 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
             if (is_opt(ft)) {
                 const char *inner_t = opt_inner(ft);
                 const char *oname = opt_cname(cg, inner_t);
-                const char *otrace = type_has_gc_roots(cg, inner_t)
-                                          ? xasprintf("sl_gc_trace_%s", oname)
-                                          : "NULL";
-                (void)otrace;
                 emit_line(cg, "tmp->%s = (%s){ .has = false };", fname, oname);
             } else {
                 emit_line(cg,
@@ -694,10 +686,6 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
         char *inner = opt_inner(t);
         const char *oname = opt_cname(cg, inner);
         const char *ict = ctype_of(cg, inner);
-        const char *otrace = type_has_gc_roots(cg, inner)
-                                  ? xasprintf("sl_gc_trace_%s", oname)
-                                  : "NULL";
-        (void)otrace;
         emit_line(cg, "if (sl_jd_peek(p) == 'n') {");
         cg->indent++;
         emit_line(cg, "if (!sl_jd_null(p)) return false;");
@@ -879,10 +867,6 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
                 /* absent: none, like the tree decoder */
                 const char *inner_t = opt_inner(ft);
                 const char *oname = opt_cname(cg, inner_t);
-                const char *otrace = type_has_gc_roots(cg, inner_t)
-                                          ? xasprintf("sl_gc_trace_%s", oname)
-                                          : "NULL";
-                (void)otrace;
                 emit_line(cg, "if (!seen%d) f%d = (%s){ .has = false };", i, i, oname);
             } else {
                 emit_line(cg, "if (!seen%d) goto _sl_fail;", i);
@@ -1126,10 +1110,6 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
         char *tv, *tev;
         result_te(cg->expect, &tv, &tev);
         const char *resname = res_cname(cg, tv, tev);
-        const char *restrace =
-            (type_has_gc_roots(cg, tv) || type_has_gc_roots(cg, tev))
-                ? xasprintf("sl_gc_trace_%s", resname)
-                : "NULL";
         const char *decfn = json_dec_fn(cg, tv, e->line);
         const char *fct = ctype_of(cg, tv);
         const char *at = infer_type(cg, e->as.call.args[0]);
@@ -1201,7 +1181,6 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
             /* A temporary input (json.decode(strings.slice(..))) is only
                read: decoded values are copies. It leaked once per call. */
             rc_tmp_release(cg, e->as.call.args[0], at, name));
-        (void)restrace;
         /* Tier 10: json.decode allocates (the result[T,E] wrapper,
          * plus whatever the monomorphized decoder itself
          * allocates) -- a real safepoint, same as any other call

@@ -1106,7 +1106,6 @@ static int sl_net_worker_poll(int block) {
                                                  memory_order_acq_rel,
                                                  memory_order_relaxed))
         return 0;
-    atomic_store_explicit(&sl_rt_gc_blocked, 1, memory_order_release);
     /* Resume as the reactor thread does, onto the shared queues: this
        worker's runnext slot is for the task it is running, and it is
        running none. */
@@ -1179,14 +1178,12 @@ static int sl_net_worker_poll(int block) {
     atomic_store_explicit(&sl_rt_netpoll_last_ns, now, memory_order_relaxed);
     *slot = own_slot;
     atomic_store_explicit(&sl_poller_active, 0, memory_order_release);
-    atomic_store_explicit(&sl_rt_gc_blocked, 0, memory_order_release);
     /* A collection may have started while this thread counted as
        blocked, and gone on without it. A worker woken on the run queue
        only ever is by a push, which a collection holds off; this one
        wakes on its own timeout or the network. So it waits out any
        collection here, before it can run a task: the run loop checks in
        before it pops, not after. */
-    sl_rt_gc_checkin();
     return 1;
 }
 
@@ -1654,8 +1651,7 @@ static sl_res__str__str *sl_net_dns_ok(sl_arr *values) {
     void *roots[1] = {values};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(
-        sizeof(sl_res__str__str), sl_gc_trace_sl_res__str__str);
+    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     r->ok = true;
     r->v = values;
     sl_rt_safepoint_exit();
@@ -1666,14 +1662,12 @@ static sl_res__str__str *sl_net_dns_err(const char *message) {
     void *roots[1] = {NULL};
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(
-        sizeof(sl_res__str__str), sl_gc_trace_sl_res__str__str);
+    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     roots[0] = r;
     r->ok = false;
     char *text = sl_strdup(message);
     sl_rt_preempt_disable();
     r->e = text;
-    sl_gc_remember(r);
     sl_rt_preempt_enable();
     sl_rt_safepoint_exit();
     return r;
@@ -1992,48 +1986,42 @@ static void sl_net_user_nonblock_remove(void *p) {
 }
 
 static sl_res_i32_str *sl_net_ok_i32(int32_t v) {
-    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(
-        sizeof(sl_res_i32_str), sl_gc_trace_sl_res_i32_str);
+    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(sizeof(sl_res_i32_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_i32_str *sl_net_err_i32(const char *msg) {
-    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(
-        sizeof(sl_res_i32_str), sl_gc_trace_sl_res_i32_str);
+    sl_res_i32_str *r = (sl_res_i32_str *)sl_alloc(sizeof(sl_res_i32_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res_bytes_str *sl_net_ok_bytes(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
-        sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     r->ok = true;
     r->v = b;
     return r;
 }
 
 static sl_res_bytes_str *sl_net_err_bytes(const char *msg) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
-        sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res_bool_str *sl_net_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_bool_str *sl_net_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -4454,8 +4442,7 @@ SL_API sl_res_i32_str *sl_net_send_to_until(int fd, sl_bytes *data,
 }
 
 static sl_res__bytes__str *sl_net_dgram_err(const char *msg) {
-    sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(
-        sizeof(sl_res__bytes__str), sl_gc_trace_sl_res__bytes__str);
+    sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(sizeof(sl_res__bytes__str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -4492,8 +4479,7 @@ static sl_res__bytes__str *sl_net_recv_from_u(int fd, int max, sl_until u) {
             sl_arr *pair = sl_arr_new(sizeof(sl_bytes *), SL_ELEM_RC);
             sl_arr_push(pair, &data, sizeof(sl_bytes *));
             sl_arr_push(pair, &addr, sizeof(sl_bytes *));
-            sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(
-                sizeof(sl_res__bytes__str), sl_gc_trace_sl_res__bytes__str);
+            sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(sizeof(sl_res__bytes__str));
             r->ok = true;
             r->v = pair;
             return r;
@@ -4708,16 +4694,14 @@ SL_API sl_res_i32_str *sl_net_listen_with(const char *host, int port,
 }
 
 static sl_res_int_str *sl_net_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_net_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -4881,16 +4865,14 @@ int sendfile(int, int, off_t, off_t *, struct sf_hdtr *, int);
 #endif
 
 static sl_res_int_str *sl_sendfile_ok(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_sendfile_err(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -5282,11 +5264,9 @@ static sl_res_str_str *sl_net_ok_str(const char *s) {
     sl_rt_safepoint_enter(&sp, roots, 1);
     const char *dup = sl_strdup(s ? s : "");
     roots[0] = (void *)dup;
-    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = true;
     r->v = dup;
-    sl_gc_remember(r);
     sl_rt_safepoint_exit();
     return r;
 }
@@ -5297,11 +5277,9 @@ static sl_res_str_str *sl_net_err_str(const char *msg) {
     sl_rt_safepoint_enter(&sp, roots, 1);
     const char *dup = sl_strdup(msg ? msg : "error");
     roots[0] = (void *)dup;
-    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = false;
     r->e = dup;
-    sl_gc_remember(r);
     sl_rt_safepoint_exit();
     return r;
 }
@@ -5312,11 +5290,9 @@ static sl_res__i32__str *sl_net_err_i32_arr(const char *msg) {
     sl_rt_safepoint_enter(&sp, roots, 1);
     const char *dup = sl_strdup(msg ? msg : "error");
     roots[0] = (void *)dup;
-    sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(
-        sizeof(sl_res__i32__str), sl_gc_trace_sl_res__i32__str);
+    sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(sizeof(sl_res__i32__str));
     r->ok = false;
     r->e = dup;
-    sl_gc_remember(r);
     sl_rt_safepoint_exit();
     return r;
 }
@@ -5597,11 +5573,9 @@ SL_API sl_res__bytes__str *sl_net_recv_batch_until(int fd, int max_msgs,
         roots[1] = NULL;
         roots[2] = NULL;
     }
-    sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(
-        sizeof(sl_res__bytes__str), sl_gc_trace_sl_res__bytes__str);
+    sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(sizeof(sl_res__bytes__str));
     r->ok = true;
     r->v = out;
-    sl_gc_remember(r);
     sl_rt_safepoint_exit();
 
     free(bufs); free(addrs); free(addrlens); free(lens);
@@ -5664,11 +5638,9 @@ SL_API sl_res__i32__str *sl_net_unix_pair(void) {
     int32_t b = (int32_t)fds[1];
     sl_arr_push(arr, &a, sizeof(int32_t));
     sl_arr_push(arr, &b, sizeof(int32_t));
-    sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(
-        sizeof(sl_res__i32__str), sl_gc_trace_sl_res__i32__str);
+    sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(sizeof(sl_res__i32__str));
     r->ok = true;
     r->v = arr;
-    sl_gc_remember(r);
     sl_rt_safepoint_exit();
     return r;
 }

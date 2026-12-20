@@ -169,7 +169,7 @@ SL_API long long sl_time_put_http_date(sl_wire w, long long off) {
 SL_API char *sl_time_http_date(void) {
     char d[32];
     sl_hd_current(d);
-    char *out = (char *)sl_alloc_uninit(SL_HD_LEN + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(SL_HD_LEN + 1);
     memcpy(out, d, SL_HD_LEN);
     out[SL_HD_LEN] = 0;
     return out;

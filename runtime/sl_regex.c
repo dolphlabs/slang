@@ -1170,14 +1170,12 @@ SL_API long long sl_regex_groups(void *rev) {
 SL_API void sl_regex_free(void *rev) { sl_rx_destroy((sl_rx *)rev); }
 
 static sl_res_rawptr_str *sl_regex_ok_ptr(void *v) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true; r->v = v; return r;
 }
 
 static sl_res_rawptr_str *sl_regex_err_ptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false; r->e = sl_strdup(msg ? msg : "invalid pattern"); return r;
 }
 

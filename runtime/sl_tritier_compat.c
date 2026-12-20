@@ -1,9 +1,6 @@
-/* Slang Tri-Tier Runtime Compatibility Bridge (replaces runtime/sl_gc.c
- * completely when --mem=tritier is active).
- *
- * Zero tracing GC, zero stop-the-world pauses, zero global GC mutexes,
- * zero write barriers, and zero leaf-loop GC poll overhead.
- */
+/* What took the tracing collector's place (runtime/sl_gc.c, removed):
+ * thread registration, the per-task arena's teardown, the heap profile,
+ * and the raw RC block allocators the rest of the runtime builds on. */
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -24,15 +21,6 @@
 #endif
 #endif
 
-/* Dummy GC stats (always 0 pauses / 0 majors under Tri-Tier). */
-static _Atomic unsigned long long sl_gc_rt_majors = 0;
-static _Atomic unsigned long long sl_gc_rt_pause_ns_total = 0;
-static _Atomic unsigned long long sl_gc_rt_pause_ns_max = 0;
-static _Atomic unsigned long long sl_gc_rt_live_bytes = 0;
-static _Atomic unsigned long long sl_gc_minors_done = 0;
-static _Atomic unsigned long long sl_gc_bytes_since_collect = 0;
-static _Atomic int                sl_gc_stop_requested = 0;
-
 static void sl_prof_heap_format(long nworkers, unsigned long long rss,
                                 unsigned long long peak, char **out,
                                 size_t *out_len) {
@@ -50,21 +38,8 @@ static void sl_prof_heap_format(long nworkers, unsigned long long rss,
     *out = buf;
     *out_len = (size_t)n;
 }
-static _Thread_local _Atomic int  sl_rt_gc_blocked = 0;
-
-typedef struct sl_gc_thread {
-    int pool_slot;
-} sl_gc_thread;
-static _Thread_local sl_gc_thread sl_rt_gc_reg;
-
-/* Minimal placeholder for runtime_core/pool references. */
-typedef struct sl_gc_obj {
-    void (*trace)(void *, void (*)(void *));
-    uint8_t gen;
-    uint8_t remembered;
-} sl_gc_obj;
-
-static inline void sl_gc_cpu_relax(void) {
+/* A spin loop's pause between polls. */
+static inline void sl_cpu_relax(void) {
 #if defined(__aarch64__) || defined(__arm64__)
     __asm__ volatile("yield" ::: "memory");
 #elif defined(__x86_64__) || defined(__i386__)
@@ -72,12 +47,9 @@ static inline void sl_gc_cpu_relax(void) {
 #endif
 }
 
-static void sl_gc_nursery_set_max(size_t n) {
-    (void)n;
-}
-
 SL_API void sl_rt_register_thread(void) {
-    /* Ensure main thread has a valid current task slot just like sl_gc.c did. */
+    /* every thread that runs tasks has a current task, its own placeholder
+       between tasks */
     if (!sl_rt_cur()) {
         static _Thread_local sl_task sl_rt_task_storage;
         SL_RT_TLS_SET_CUR(&sl_rt_task_storage);
@@ -87,26 +59,6 @@ SL_API void sl_rt_register_thread(void) {
 SL_API void sl_rt_unregister_thread(void) {
     sl_orc_shutdown_thread();
     sl_rc_flush_tcache();
-}
-
-SL_API_INLINE int sl_gc_poll_needed(void) {
-    return 0; /* Constant-folded out of every leaf loop by Clang/GCC */
-}
-
-SL_API_INLINE void sl_rt_gc_checkin(void) {
-    /* No-op: no stop-the-world GC */
-}
-
-SL_API void sl_gc_collect(void) {
-    sl_orc_collect();
-}
-
-SL_API void sl_gc_remember(void *obj) {
-    (void)obj; /* No generational write barrier */
-}
-
-SL_API void sl_gc_remember_obj(sl_gc_obj *h) {
-    (void)h;
 }
 
 static void sl_task_drop_arena(sl_task *t) {
@@ -119,50 +71,17 @@ SL_API_INLINE sl_t2_arena *sl_task_arena(void) {
     return &sl_rt_cur()->t2_arena;
 }
 
-static void sl_gc_task_idle(sl_task *t) {
-    (void)t;
-}
-
-static void sl_gc_mark_inline_bytes(const void *p, size_t n, void (*mark)(void *)) {
-    (void)p;
-    (void)n;
-    (void)mark;
-}
-
-/* ---- Allocation shims routed directly to Tier 3 thread-local allocator ---- */
-
-SL_API void *sl_alloc_gen(size_t n,
-                             void (*trace)(void *, void (*)(void *)),
-                             void (*fini)(void *), const void *owner) {
-    (void)trace;
-    (void)fini;
-    (void)owner;
+/* ---- Raw RC blocks ----
+ * A block of type 0 (no drop function): a string, a buffer, a box the
+ * caller fills. sl_alloc zeroes it; sl_alloc_uninit does not, for a caller
+ * that writes every byte. They took a tracer, a finalizer and an owner for
+ * the tracing collector; nothing read them. */
+SL_API void *sl_alloc(size_t n) {
     return sl_rc_alloc(n, 0, 0);
 }
 
-SL_API void *sl_alloc_uninit(size_t n,
-                                     void (*trace)(void *, void (*)(void *))) {
-    (void)trace;
+SL_API void *sl_alloc_uninit(size_t n) {
     return sl_rc_alloc_uninit(n, 0, 0);
-}
-
-SL_API void *sl_alloc_fin(size_t n,
-                             void (*trace)(void *, void (*)(void *)),
-                             void (*fini)(void *)) {
-    (void)trace;
-    (void)fini;
-    return sl_rc_alloc(n, 0, 0);
-}
-
-SL_API void *sl_alloc(size_t n,
-                         void (*trace)(void *, void (*)(void *))) {
-    (void)trace;
-    return sl_rc_alloc(n, 0, 0);
-}
-
-SL_API void *sl_alloc_owned(size_t n, const void *owner) {
-    (void)owner;
-    return sl_rc_alloc(n, 0, 0);
 }
 
 /* Every caller grows a buffer it alone holds until it hands the result over
@@ -183,8 +102,7 @@ SL_API void *sl_realloc(void *old, size_t newn) {
 
 /* Owned internal buffers (sl_arr->data, sl_map->keys/vals/order/state) have a
  * single owner container, so the old buffer is freed immediately on growth! */
-SL_API void *sl_realloc_buf(void *old, size_t newn, const void *owner) {
-    (void)owner;
+SL_API void *sl_realloc_buf(void *old, size_t newn) {
     void *nw = sl_rc_alloc(newn, 0, 0);
     if (old) {
         sl_rc_prefix *pre = sl_prefix_of(old);

@@ -66,8 +66,7 @@ static sl_res_opt_str__str *sl_io_res_line(char *s, bool present) {
         void *roots[] = { (void *)s };
         sl_safepoint sp;
         sl_rt_safepoint_enter(&sp, roots, 1);
-        r = (sl_res_opt_str__str *)sl_alloc(
-            sizeof(sl_res_opt_str__str), sl_gc_trace_sl_res_opt_str__str);
+        r = (sl_res_opt_str__str *)sl_alloc(sizeof(sl_res_opt_str__str));
         sl_rt_safepoint_exit();
     }
     r->ok = true;
@@ -82,8 +81,7 @@ static sl_res_opt_str__str *sl_io_err_line(const char *msg) {
     void *roots[] = { (void *)e };
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    r = (sl_res_opt_str__str *)sl_alloc(
-        sizeof(sl_res_opt_str__str), sl_gc_trace_sl_res_opt_str__str);
+    r = (sl_res_opt_str__str *)sl_alloc(sizeof(sl_res_opt_str__str));
     sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
@@ -91,8 +89,7 @@ static sl_res_opt_str__str *sl_io_err_line(const char *msg) {
 }
 
 static sl_res_bytes_str *sl_io_ok_bytes(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(
-        sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     r->ok = true;
     r->v = b;
     return r;
@@ -104,8 +101,7 @@ static sl_res_bytes_str *sl_io_err_bytes(const char *msg) {
     void *roots[] = { (void *)e };
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str),
-                                        sl_gc_trace_sl_res_bytes_str);
+    r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
@@ -523,8 +519,7 @@ static void sl_io_tty_leave(int raw) {
 }
 
 static sl_res_bool_str *sl_io_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
@@ -536,8 +531,7 @@ static sl_res_bool_str *sl_io_err_bool(const char *msg) {
     void *roots[] = { (void *)e };
     sl_safepoint sp;
     sl_rt_safepoint_enter(&sp, roots, 1);
-    r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str),
-                                       sl_gc_trace_sl_res_bool_str);
+    r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
@@ -617,7 +611,7 @@ static int sl_io_winsize(struct winsize *ws) {
 static sl_opt_int *sl_io_opt_int(bool has, long long v) {
     /* no tracer: an opt of a scalar holds no GC pointers, so the compiler
        emits none for it */
-    sl_opt_int *o = (sl_opt_int *)sl_alloc(sizeof(sl_opt_int), NULL);
+    sl_opt_int *o = (sl_opt_int *)sl_alloc(sizeof(sl_opt_int));
     o->has = has;
     o->v = has ? v : 0;
     return o;

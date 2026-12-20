@@ -10,16 +10,14 @@
 /* ---- net: TLS listener/dialer built on OpenSSL ---- */
 
 static sl_res_rawptr_str *sl_net_ok_rawptr(void *v) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_rawptr_str *sl_net_err_rawptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;

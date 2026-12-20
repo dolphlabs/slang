@@ -872,105 +872,6 @@ void emit_struct_and_value_res_types(CG *cg) {
  * struct, whose allocation sites always name theirs, a value struct
  * only needs one when some conversion actually boxes it, and an
  * unreferenced static would trip the warning sweep. */
-static void emit_value_marks(CG *cg, const char *path, const char *t);
-
-static void emit_struct_tracer_fields(CG *cg, StructDef *sd,
-                                      const char *prefix) {
-    for (int j = 0; j < sd->nfields; j++) {
-        const char *ft = sd->ftypes[j];
-        char *path;
-        if (prefix[0])
-            path = xasprintf("%s.%s", prefix, sanitize_ident(sd->fields[j]));
-        else
-            path = xstrdup(sanitize_ident(sd->fields[j]));
-        emit_value_marks(cg, path, ft);
-    }
-}
-
-/* Mark what a field `o-><path>` of type `t` holds: the pointer itself,
- * or, for a value struct or a result held by value, each GC pointer
- * inside it. */
-static void emit_value_marks(CG *cg, const char *path, const char *t) {
-    if (type_is_gc_ptr(cg, t)) {
-        emit_line(cg, "mark((void *)o->%s);", path);
-        return;
-    }
-    if (is_result(t)) {
-        char *tv, *te;
-        result_te(t, &tv, &te);
-        emit_value_marks(cg, xasprintf("%s.v", path), tv);
-        emit_value_marks(cg, xasprintf("%s.e", path), te);
-        return;
-    }
-    if (is_opt(t)) {
-        emit_value_marks(cg, xasprintf("%s.v", path), opt_inner(t));
-        return;
-    }
-    if (is_tagged_enum(cg, t) && type_has_gc_roots(cg, t)) {
-        EnumDef *ed = enum_find_canon(cg, t);
-        emit_line(cg, "switch (o->%s.tag) {", path);
-        cg->indent++;
-        for (int v = 0; v < ed->nvariants; v++) {
-            int any = 0;
-            for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                if (type_has_gc_roots(cg, ed->v_types[v][f])) {
-                    any = 1;
-                    break;
-                }
-            }
-            if (!any)
-                continue;
-            emit_line(cg, "case %d: {", (int)ed->values[v]);
-            cg->indent++;
-            for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                if (type_has_gc_roots(cg, ed->v_types[v][f]))
-                    emit_value_marks(cg, xasprintf("%s.u.v%d._%d", path, v, f),
-                                     ed->v_types[v][f]);
-            }
-            emit_line(cg, "break;");
-            cg->indent--;
-            emit_line(cg, "}");
-        }
-        emit_line(cg, "default: break;");
-        cg->indent--;
-        emit_line(cg, "}");
-        return;
-    }
-    StructDef *sub = struct_find_canon(cg, t);
-    if (sub && !sub->is_gc && struct_has_gc_fields(cg, sub))
-        emit_struct_tracer_fields(cg, sub, path);
-}
-
-void emit_struct_tracers(CG *cg) {
-    for (int i = 0; i < cg->structs.count; i++) {
-        StructDef *sd = cg->structs.items[i];
-        if (!struct_has_gc_fields(cg, sd))
-            continue;
-        char *m = mangle_struct(sd->canonical);
-        if (cg->split_emit_mode == 3) {
-            StrBuf *prev = cg_use_hdr(cg);
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      m);
-            cg->out = prev;
-            dev_unit_maybe_flush(cg, cg->dev_unit_target);
-            emit_line(cg, "void sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                      m);
-        } else if (sd->is_gc) {
-            emit_line(cg, "static void sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                      m);
-        } else {
-            emit_line(cg, "static void __attribute__((unused)) sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                      m);
-        }
-        cg->indent++;
-        emit_line(cg, "%s *o = (%s *)p;", m, m);
-        emit_struct_tracer_fields(cg, sd, "");
-        cg->indent--;
-        emit_line(cg, "}");
-        emit_line(cg, "");
-    }
-}
 
 /* ---- Tri-Tier Type Table, Drop/Share/Visit Codegen & Static Acyclicity ---- */
 
@@ -1817,78 +1718,6 @@ static void emit_spawn_args_release(CG *cg, FuncSig *sig) {
     }
 }
 
-static void emit_payload_marks(CG *cg, const char *field, const char *t) {
-    if (type_is_gc_ptr(cg, t) || is_result(t) || is_opt(t) ||
-        is_tagged_enum(cg, t)) {
-        emit_value_marks(cg, field, t);
-        return;
-    }
-    StructDef *sd = struct_find_canon(cg, t);
-    if (sd && !sd->is_gc && struct_has_gc_fields(cg, sd)) {
-        emit_struct_tracer_fields(cg, sd, field);
-        return;
-    }
-    if (type_has_gc_roots(cg, t)) {
-        /* Not a pointer or a plain struct, yet holding one: every word
-           is a candidate, the conservative way a container slot is
-           scanned when its layout is not known. mark() validates. */
-        emit_line(cg, "for (size_t _i = 0; _i < sizeof(o->%s) / sizeof(void *); _i++)",
-                  field);
-        emit_line(cg, "    mark(((void **)&o->%s)[_i]);", field);
-    }
-}
-
-void emit_opt_res_tracers(CG *cg) {
-    const char *vis = cg->split_emit_mode == 3 ? "" : "static ";
-    for (int i = 0; i < cg->opts.count; i++) {
-        OptInst *o = &cg->opts.items[i];
-        if (cg->split_emit_mode >= 2 && o->is_native)
-            continue;
-        if (!type_has_gc_roots(cg, o->inner))
-            continue;
-        if (cg->split_emit_mode == 3) {
-            StrBuf *prev = cg_use_hdr(cg);
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      o->cname);
-            cg->out = prev;
-            dev_unit_maybe_flush(cg, cg->dev_unit_target);
-        }
-        emit_line(cg, "%svoid sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                  vis, o->cname);
-        cg->indent++;
-        emit_line(cg, "%s *o = (%s *)p;", o->cname, o->cname);
-        emit_payload_marks(cg, "v", o->inner);
-        cg->indent--;
-        emit_line(cg, "}");
-        emit_line(cg, "");
-    }
-    for (int i = 0; i < cg->res.count; i++) {
-        ResInst *r = &cg->res.items[i];
-        if (cg->split_emit_mode >= 2 && r->is_native)
-            continue;
-        if (!type_has_gc_roots(cg, r->tv) && !type_has_gc_roots(cg, r->te))
-            continue;
-        if (cg->split_emit_mode == 3) {
-            StrBuf *prev = cg_use_hdr(cg);
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      r->cname);
-            cg->out = prev;
-            dev_unit_maybe_flush(cg, cg->dev_unit_target);
-        }
-        emit_line(cg, "%svoid sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                  vis, r->cname);
-        cg->indent++;
-        emit_line(cg, "%s *o = (%s *)p;", r->cname, r->cname);
-        emit_payload_marks(cg, "v", r->tv);
-        emit_payload_marks(cg, "e", r->te);
-        cg->indent--;
-        emit_line(cg, "}");
-        emit_line(cg, "");
-    }
-}
-
 static void mark_native_opt(CG *cg, const char *inner) {
     const char *cn = opt_cname(cg, inner);
     for (int i = 0; i < cg->opts.count; i++) {
@@ -1909,7 +1738,7 @@ static void mark_native_res(CG *cg, const char *tv, const char *te) {
     }
 }
 
-static void emit_native_opt_res_defs(CG *cg, int is_rt) {
+static void emit_native_opt_res_defs(CG *cg) {
     for (int i = 0; i < cg->opts.count; i++) {
         OptInst *o = &cg->opts.items[i];
         if (!o->is_native)
@@ -1924,50 +1753,6 @@ static void emit_native_opt_res_defs(CG *cg, int is_rt) {
         if (!r->is_native)
             continue;
         emit_res_struct_body(cg, r);
-    }
-    for (int i = 0; i < cg->opts.count; i++) {
-        OptInst *o = &cg->opts.items[i];
-        if (!o->is_native || !type_has_gc_roots(cg, o->inner))
-            continue;
-        if (is_rt) {
-            emit_line(cg,
-                      "SL_API __attribute__((unused)) void "
-                      "sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                      o->cname);
-            cg->indent++;
-            emit_line(cg, "%s *o = (%s *)p;", o->cname, o->cname);
-            emit_payload_marks(cg, "v", o->inner);
-            cg->indent--;
-            emit_line(cg, "}");
-            emit_line(cg, "");
-        } else {
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      o->cname);
-        }
-    }
-    for (int i = 0; i < cg->res.count; i++) {
-        ResInst *r = &cg->res.items[i];
-        if (!r->is_native ||
-            (!type_has_gc_roots(cg, r->tv) && !type_has_gc_roots(cg, r->te)))
-            continue;
-        if (is_rt) {
-            emit_line(cg,
-                      "SL_API __attribute__((unused)) void "
-                      "sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                      r->cname);
-            cg->indent++;
-            emit_line(cg, "%s *o = (%s *)p;", r->cname, r->cname);
-            emit_payload_marks(cg, "v", r->tv);
-            emit_payload_marks(cg, "e", r->te);
-            cg->indent--;
-            emit_line(cg, "}");
-            emit_line(cg, "");
-        } else {
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      r->cname);
-        }
     }
 }
 
@@ -2207,9 +1992,6 @@ void emit_spawn_trampolines(CG *cg) {
         cg->indent--;
         emit_line(cg, "} %s;", s->sname);
         if (cg->split_emit_mode == 3) {
-            emit_line(cg,
-                      "extern void sl_gc_trace_%s(void *p, void (*mark)(void *));",
-                      s->sname);
             emit_line(cg, "extern void %s_inline(void *_sl_raw);", s->tname);
             emit_line(cg, "extern void %s_entry(void *_sl_raw);", s->tname);
         }
@@ -2217,23 +1999,6 @@ void emit_spawn_trampolines(CG *cg) {
         cg->out = prev;
 
         dev_unit_maybe_flush(cg, cg->dev_unit_target);
-        const char *vis = cg->split_emit_mode == 3 ? "" : "static ";
-        emit_line(cg, "%svoid sl_gc_trace_%s(void *p, void (*mark)(void *)) {",
-                  vis, s->sname);
-        cg->indent++;
-        emit_line(cg, "%s *o = (%s *)p;", s->sname, s->sname);
-        emit_line(cg, "mark((void *)o->join);");
-        /* `fn` is deliberately NOT marked: a function value names code,
-         * not the heap. Marking it would hand the collector an address
-         * it never allocated. */
-        /* Value structs and results are traced through, field by field,
-         * as a struct tracer does: a by-value argument holding a str used
-         * to go unmarked while the task waited to run. */
-        for (int j = 0; j < sig->nparams; j++)
-            emit_value_marks(cg, xasprintf("a%d", j), sig->param_slang[j]);
-        cg->indent--;
-        emit_line(cg, "}");
-        emit_line(cg, "");
 
         /* Tier 11: the spawned function's own body runs on a task-owned
          * buffer (sl_task_stack_init) instead of directly on a pthread's
@@ -3253,12 +3018,10 @@ void gen_whole_program(CG *cg, Package *pkgs, int npkgs, int main_index) {
     emit_enum_fwd_decls(cg);
     emit_fn_types(cg); /* between the struct names and the struct bodies */
     emit_struct_and_value_res_types(cg);
-    emit_struct_tracers(cg);
     emit_tritier_type_table(cg);
     emit_enum_tables(cg);
 
     emit_opt_res_types(cg);
-    emit_opt_res_tracers(cg);
 
     emit_native_runtime(cg);
 
@@ -3735,7 +3498,7 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     emit_prelude(&cg);
     size_t rt_core_end = rt_out->len;
     emit_opt_res_forward_decls_filtered(&cg, 1);
-    emit_native_opt_res_defs(&cg, 1);
+    emit_native_opt_res_defs(&cg);
     size_t rt_pkgs_start = rt_out->len;
     emit_native_runtime(&cg);
     emit_json_runtime(&cg);
@@ -3769,7 +3532,7 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     emit_runtime_file(&cg, "sl_mem.h");
     extract_dev_decls(&units_out->common_h, rt_out->data, rt_core_end, has_dns);
     emit_opt_res_forward_decls_filtered(&cg, 1);
-    emit_native_opt_res_defs(&cg, 0);
+    emit_native_opt_res_defs(&cg);
     if (rt_out->len > rt_pkgs_start)
         extract_dev_decls(&units_out->common_h, rt_out->data + rt_pkgs_start,
                           rt_out->len - rt_pkgs_start, has_dns);
@@ -3781,10 +3544,8 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     emit_opt_res_types(&cg);
 
     dev_unit_flush(&cg);
-    emit_struct_tracers(&cg);
     emit_tritier_type_table(&cg);
     emit_enum_tables(&cg);
-    emit_opt_res_tracers(&cg);
     emit_json_codecs(&cg);
     emit_pg_rows_codecs(&cg);
     emit_inspect_codecs(&cg);

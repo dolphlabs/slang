@@ -345,7 +345,6 @@ static sl_task *sl_runq_spin(void) {
     long long next_poll = now;
     sl_task *t = NULL;
     do {
-        sl_rt_gc_checkin();
         if (atomic_load_explicit(&sl_global_runq_count, memory_order_relaxed) > 0 &&
             (t = sl_runq_stripe_try_pop()))
             break;
@@ -360,7 +359,7 @@ static sl_task *sl_runq_spin(void) {
             next_poll = sl_rt_monotonic_ns() + SL_RUNQ_SPIN_POLL_NS;
             continue;
         }
-        sl_gc_cpu_relax();
+        sl_cpu_relax();
     } while ((now = sl_rt_monotonic_ns()) < until);
     /* Not counted from here on, so a push from now wakes a sleeper; the
        caller scans the stripes once more for one that did not. */
@@ -388,7 +387,6 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
     sl_rt_preempt_disable();
     int spun = 0;
     for (;;) {
-        sl_rt_gc_checkin();
         sl_task *t = sl_runq_stripe_pop_locked();
         if (t) {
             sl_runq_took();
@@ -453,9 +451,7 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
             sl_rt_preempt_enable();
             return t;
         }
-        atomic_store_explicit(&sl_rt_gc_blocked, 1, memory_order_release);
         pthread_cond_wait(&q->not_empty, &q->mu);
-        atomic_store_explicit(&sl_rt_gc_blocked, 0, memory_order_release);
         atomic_fetch_sub_explicit(&sl_runq_sleepers, 1, memory_order_seq_cst);
         if (sl_sched_stat_enabled())
             atomic_fetch_add_explicit(&sl_sched_stat_idle_wakes, 1,
@@ -500,9 +496,7 @@ SL_API void sl_task_submit(void (*entry)(void *), void *arg) {
 }
 
 SL_API void sl_task_submit_copy_to(void (*entry)(void *), const void *src,
-                                   size_t n,
-                                   void (*trace)(void *, void (*)(void *)),
-                                   int wake, const char *spawn_at) {
+                                   size_t n, int wake, const char *spawn_at) {
     sl_task *t = sl_task_grab();
     if (n <= sizeof(t->entry_arg_store)) {
         memcpy(t->entry_arg_store, src, n);
@@ -517,7 +511,6 @@ SL_API void sl_task_submit_copy_to(void (*entry)(void *), const void *src,
         t->entry_arg = p;
         t->entry_arg_owned = 1;
     }
-    t->entry_arg_trace = trace;
     t->spawn_at = spawn_at;
     sl_task_stack_init(t, entry, t->entry_arg);
     sl_rt_preempt_disable();
@@ -529,10 +522,8 @@ SL_API void sl_task_submit_copy_to(void (*entry)(void *), const void *src,
 }
 
 SL_API void sl_task_submit_copy(void (*entry)(void *), const void *src,
-                                size_t n,
-                                void (*trace)(void *, void (*)(void *)),
-                                const char *spawn_at) {
-    sl_task_submit_copy_to(entry, src, n, trace, 1, spawn_at);
+                                size_t n, const char *spawn_at) {
+    sl_task_submit_copy_to(entry, src, n, 1, spawn_at);
 }
 
 /* A spawn whose join_wait is the very next thing its task does
@@ -542,11 +533,8 @@ SL_API void sl_task_submit_copy(void (*entry)(void *), const void *src,
     sl_runq_ready_to. If anything else stops the spawner first (a
     preemption yield, a collection), the worker still reaches its run
     loop and the slot the same way. */
-SL_API void sl_task_submit_copy_joined(void (*entry)(void *),
-                                       const void *src, size_t n,
-                                       void (*trace)(void *,
-                                                     void (*)(void *))) {
-    sl_task_submit_copy_to(entry, src, n, trace, 0, NULL);
+SL_API void sl_task_submit_copy_joined(void (*entry)(void *), const void *src, size_t n) {
+    sl_task_submit_copy_to(entry, src, n, 0, NULL);
 }
 
 /* Tier 11 fourth slice: generic park/resume primitives -- the pieces
@@ -818,8 +806,6 @@ static void sl_worker_after_switch(sl_task *t) {
         t->preempted = 0;
         /* Stopped running, like a park below: stamped before the push,
            after which another worker may already be running t. */
-        t->gc_minor_stamp = atomic_load_explicit(&sl_gc_minors_done,
-                                                 memory_order_relaxed);
         SL_TSAN_RELEASE(t);
         sl_runq_stripe_push(t); /* raw stripe push, no bracket -- same
             reason as the old sl_runq_push_raw call here: sl_rt_current_task
@@ -837,8 +823,6 @@ static void sl_worker_after_switch(sl_task *t) {
            thread may resume it. A minor already waiting on this thread
            has not marked yet, so it will still scan t (the stamp says it
            has not been scanned since). */
-        t->gc_minor_stamp = atomic_load_explicit(&sl_gc_minors_done,
-                                                 memory_order_relaxed);
         pthread_mutex_t *mu = t->park_mu;
         t->park_mu = NULL;
         SL_RT_TLS_SET_CUR(&sl_rt_task_storage); /* MUST happen before
@@ -1008,7 +992,6 @@ SL_API void sl_worker_run_loop(long slot_idx) {
          * construction, not by narrowing a window -- see
          * sl_runq_pop_blocking's own comment for the empirically-found
          * race this closes (Tier 11 plan). */
-        sl_rt_gc_checkin();
         long long now = sl_rt_monotonic_ns();
         sl_rt_netpoll_fn poll = SL_NETPOLL_HOOK();
         if (poll &&
@@ -1509,12 +1492,9 @@ static void sl_preempt_handler(int sig, siginfo_t *si, void *uctx_raw) {
     }
     if (atomic_load_explicit(&t->preempt_disable_depth, memory_order_acquire) != 0)
         return;
-    if (!atomic_load_explicit(&sl_gc_stop_requested, memory_order_acquire) &&
-        sl_rt_monotonic_ns() - t->run_start_ns < SL_PREEMPT_QUANTUM_NS)
+    if (sl_rt_monotonic_ns() - t->run_start_ns < SL_PREEMPT_QUANTUM_NS)
         return; /* re-validate fresh -- don't trust the ticker's
-            possibly-stale snapshot. A collection waiting on this thread
-            (sl_gc_stw_sync's stop signal) preempts at any point in the
-            quantum: the loop it interrupts may never poll. */
+            possibly-stale snapshot. */
     /* Close the re-entrancy window starting HERE, not at
        sl_task_yield_now's own entry -- too late, leaves the handler-
        return-through-trampoline-prologue stretch unguarded. Decremented
@@ -2250,12 +2230,9 @@ SL_API void sl_pool_start(void) {
         pthread_mutex_init(&sl_pool_slots[i].mu, NULL);
     atomic_store_explicit(&sl_pool_slots[SL_POOL_MAIN_SLOT].tid,
                           pthread_self(), memory_order_release);
-    /* main registered with the GC before its runnext index existed */
-    sl_rt_gc_reg.pool_slot = SL_POOL_MAIN_SLOT;
 
     /* Before any worker starts: thieves scan slots [0, n) and main's. */
     sl_pool_nworkers = n;
-    sl_gc_nursery_set_max(n);
     /* This is main's own thread, which runs main's task and later joins
      * the pool (sl_worker_run_loop(-1)); its runnext slot is the last. */
     sl_rt_runnext_idx = SL_RUNNEXT_SLOTS - 1;

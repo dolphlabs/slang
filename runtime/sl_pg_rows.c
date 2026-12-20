@@ -93,7 +93,7 @@ SL_API bool sl_pgr_read(sl_pgr_view *v, long long row, long long col,
 
 SL_API char *sl_pgr_text(sl_pgr_cell *cell) {
     if (!cell->owned) {
-        char *s = (char *)sl_alloc_uninit((size_t)cell->len + 1, NULL);
+        char *s = (char *)sl_alloc_uninit((size_t)cell->len + 1);
         memcpy(s, cell->data, (size_t)cell->len); s[cell->len] = 0;
         cell->owned = s;
     }
@@ -136,7 +136,7 @@ SL_API char *sl_pgr_timestamp(sl_pgr_cell *cell) {
         if (i >= n || (s[i] != '+' && s[i] != '-') || (n - i != 3 && n - i != 6)) return sl_pgr_text(cell);
         if (n - i == 3) add = 3;
     }
-    char *value = (char *)sl_alloc_uninit((size_t)n + (size_t)add + 1, NULL);
+    char *value = (char *)sl_alloc_uninit((size_t)n + (size_t)add + 1);
     memcpy(value, s, (size_t)n); value[10] = 'T';
     if (add == 1) value[n] = 'Z';
     else if (add == 3) memcpy(value + n, ":00", 3);

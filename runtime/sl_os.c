@@ -33,64 +33,56 @@ extern char **environ;
 #endif
 
 static sl_res_bool_str *sl_os_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_bool_str *sl_os_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res_int_str *sl_os_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_os_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res_str_str *sl_os_ok_str(char *v) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_str_str *sl_os_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res__str__str *sl_os_ok_list(sl_arr *v) {
-    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(
-        sizeof(sl_res__str__str), sl_gc_trace_sl_res__str__str);
+    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res__str__str *sl_os_err_list(const char *msg) {
-    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(
-        sizeof(sl_res__str__str), sl_gc_trace_sl_res__str__str);
+    sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
