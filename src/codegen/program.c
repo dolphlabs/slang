@@ -45,16 +45,10 @@ void emit_runtime_file(CG *cg, const char *name) {
         sb_nl(cg->out);
 }
 
-static int g_mem_mode = SL_MEM_MODE_TRITIER;
 static int g_mem_verify = 0;
 
-void codegen_set_mem_mode(int mode, int verify) {
-    g_mem_mode = mode;
+void codegen_set_mem_verify(int verify) {
     g_mem_verify = verify;
-}
-
-int codegen_get_mem_mode(void) {
-    return g_mem_mode;
 }
 
 int codegen_get_mem_verify(void) {
@@ -1408,8 +1402,6 @@ void emit_elem_ops_table(CG *cg) {
 }
 
 static void emit_tritier_type_table(CG *cg) {
-    if (g_mem_mode != SL_MEM_MODE_TRITIER)
-        return;
     compute_struct_cycles(cg);
 
     for (int i = 0; i < cg->structs.count; i++) {
@@ -1785,8 +1777,6 @@ void emit_opt_res_types(CG *cg) {
  * last other reference sees the task's gone. Without this every spawn
  * leaked what it was passed. */
 static void emit_spawn_args_release(CG *cg, FuncSig *sig) {
-    if (g_mem_mode != SL_MEM_MODE_TRITIER)
-        return;
     for (int j = 0; j < sig->nparams; j++) {
         char *rel = rc_val_op_str(cg, xasprintf("_sl_a->a%d", j),
                                   sig->param_slang[j], 0);
@@ -2278,15 +2268,13 @@ void emit_spawn_trampolines(CG *cg) {
         emit_line(cg, "if (_sl_j) sl_rt_cur()->join = NULL;");
         /* The task's own reference to its join, taken at the spawn site
            (EX_SPAWN); a panicking task drops it in sl_rt_fail. */
-        if (g_mem_mode == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "if (_sl_j) sl_release((void *)_sl_j);");
+        emit_line(cg, "if (_sl_j) sl_release((void *)_sl_j);");
         /* Also decremented inside sl_rt_error's non-main-thread path,
          * since a task that panics never reaches this line -- both
          * paths must decrement exactly once. */
         /* the task's cycle roots, collected on the task before it is
            counted finished (sl_orc_task_done) */
-        if (g_mem_mode == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "sl_orc_task_done();");
+        emit_line(cg, "sl_orc_task_done();");
         emit_line(cg, "sl_rt_active_spawns_dec();");
         /* Tier 11 eighth slice: bracketed -- see sl_rt_error's own
          * identical bracket and comment (runtime_core.c) for the exact
@@ -2679,7 +2667,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
        it takes its own reference on entry and is an owned local from then
        on, released when replaced and on the way out. Before, every such
        reassignment leaked (redis.encode: 2 blocks a command). */
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && f->body) {
+    if (f->body) {
         for (int j = 0; j < f->nparams; j++) {
             const char *pt = sig->param_slang[j];
             char *tw_in = NULL;
@@ -2699,7 +2687,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
             emit_line(cg, "    %s", rc_val_op_str(cg, sanitize_ident(f->params[j]), pt, 3));
         }
     }
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && sig->has_arena_allocs) {
+    if (sig->has_arena_allocs) {
         int am = cg->tmp_id++;
         cg->cur_fn_arena_mark = am;
         emit_line(cg, "    sl_t2_arena_mark _sl_am%d = sl_t2_arena_save(sl_task_arena());", am);
@@ -2941,7 +2929,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     cg->cur_fn_arena_mark = -1;
     gen_main_body_checked(cg, pkgs[main_index].prog->main_body);
     emit_scope_drops(cg, 0);
-    if (g_mem_mode == SL_MEM_MODE_TRITIER && g_mem_verify) {
+    if (g_mem_verify) {
         emit_line(cg, "    sl_rt_verify_wait(2000000000LL);");
         emit_line(cg, "    sl_t2_arena_destroy(sl_task_arena());");
         emit_line(cg, "    sl_orc_shutdown_thread();");
@@ -3045,8 +3033,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "};");
         emit_line(cg, "");
     }
-    if (g_mem_mode == SL_MEM_MODE_TRITIER)
-        emit_elem_ops_decl(cg);
+    emit_elem_ops_decl(cg);
     emit_line(cg, "int main(int argc, char **argv) {");
     emit_layout_check(cg);
     if (want_pkg(cg, "proc")) {
@@ -3091,12 +3078,10 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "    pthread_sigmask(SIG_BLOCK, &sl_rt_sigmask, NULL);");
     }
     emit_line(cg, "    sl_gc_register_thread();");
-    if (g_mem_mode == SL_MEM_MODE_TRITIER) {
-        emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
-        emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
-                  cg->structs.count + 7);
-        emit_elem_ops_register(cg);
-    }
+    emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
+    emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
+              cg->structs.count + 7);
+    emit_elem_ops_register(cg);
     if (!cg->collect_errors) {
         emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");
         emit_line(cg,
@@ -3176,8 +3161,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_line(cg, "    sl_worker_run_loop(-1);");
     emit_line(cg, "    return 0; /* unreachable: sl_worker_run_loop only returns on shutdown */");
     emit_line(cg, "}");
-    if (g_mem_mode == SL_MEM_MODE_TRITIER)
-        emit_elem_ops_table(cg);
+    emit_elem_ops_table(cg);
 }
 
 void gen_whole_program(CG *cg, Package *pkgs, int npkgs, int main_index) {

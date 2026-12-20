@@ -854,8 +854,7 @@ void emit_drop_ty(CG *cg, const char *cexpr, const char *ty, int stack) {
         /* An owned value's RC fields are its own: dropping an `own`
            struct freed its memory but left its str, list and gc-struct
            fields' references behind. */
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER &&
-            (type_is_rc_managed(cg, sd->ftypes[i]) ||
+        if ((type_is_rc_managed(cg, sd->ftypes[i]) ||
              type_is_rc_value(cg, sd->ftypes[i])))
             emit_rc_val_op(cg, fexpr, sd->ftypes[i], 0);
     }
@@ -915,7 +914,7 @@ char *rc_parent_shared_test(const char *parent) {
 /* The new value's reference, unless `fresh` (the expression already handed
    one over: expr_is_rc_fresh). */
 char *rc_store_retain(CG *cg, const char *t, const char *val, int fresh) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER || fresh)
+    if (fresh)
         return xstrdup("");
     return rc_val_op_str(cg, val, t, 3);
 }
@@ -924,8 +923,6 @@ char *rc_store_retain(CG *cg, const char *t, const char *val, int fresh) {
    (`parent`, a heap RC block) is shared already. */
 char *rc_store_share(CG *cg, const char *t, const char *parent,
                      const char *val) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
-        return xstrdup("");
     if (type_is_rc_managed(cg, t))
         return xasprintf("%s((const void *)(%s), (void *)(%s)); ",
                          rc_share_parent_fn(t), parent, val);
@@ -938,15 +935,11 @@ char *rc_store_share(CG *cg, const char *t, const char *parent,
 /* Promote the value unconditionally: it is being handed to another task
    (spawn arguments, chan_send, a select send arm). */
 char *rc_publish(CG *cg, const char *t, const char *val) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
-        return xstrdup("");
     return rc_val_op_str(cg, val, t, 1);
 }
 
 /* The overwritten value's reference. */
 char *rc_store_release_old(CG *cg, const char *t, const char *old) {
-    if (codegen_get_mem_mode() != SL_MEM_MODE_TRITIER)
-        return xstrdup("");
     return rc_val_op_str(cg, old, t, 0);
 }
 
@@ -959,7 +952,7 @@ char *rc_store_release_old(CG *cg, const char *t, const char *old) {
  * expression is done, or the value leaks: 219 of 318 tests leaked so under
  * --mem-verify before these were used. A string literal is never RC. */
 int rc_is_tmp(CG *cg, Expr *e, const char *t) {
-    return codegen_get_mem_mode() == SL_MEM_MODE_TRITIER && e && t &&
+    return e && t &&
            e->kind != EX_STRING && expr_is_rc_fresh(e) &&
            (type_is_rc_managed(cg, t) || type_is_rc_value(cg, t));
 }

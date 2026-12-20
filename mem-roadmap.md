@@ -334,13 +334,18 @@ luck.
   - [x] `--mem=gc` and `SLANG_MEM=gc` are a clear error (gc mode emitted no
         reference counting, so it freed nothing). Nothing in zokor,
         zokor_cli, say or packages used them.
-  - [ ] Remove the `SL_MEM_MODE_GC` branches in codegen (~64) and the dummy
-        GC stats in `sl_tritier_compat.c`.
+  - [x] Remove the `SL_MEM_MODE_GC` branches in codegen (~100 checks, the
+        mode API, the GC root brackets in `wrap_safepoint` and
+        `emit_backedge_enter`). The emitted C of every test is
+        byte-identical before and after.
+  - [ ] Remove the dummy GC stats in `sl_tritier_compat.c`, and the GC
+        rooting machinery codegen still computes but no longer emits
+        (liveness root lists, ambient roots, `has_bp` unwinding).
   - [ ] Rename `sl_gc_alloc*` to `sl_rc_*`/`sl_alloc*`, keeping the old
         names as aliases for one release if packages call them.
-  - [ ] Decide what `gc struct` means now (it marks a heap, RC-managed
-        struct); rename it or document it. If renamed, accept the old
-        keyword with a deprecation warning.
+  - [x] `gc struct` keeps its name (decided 2026-12-19): the README says
+        why -- it marks a heap value shared by reference, which has not
+        changed; what manages that heap is now reference counting.
   - [ ] Remove the GC-era code paths from the remaining tests and docs
         (`docs/internals`, `docs/limitations`).
   - **Done when:** `grep -ri "tracing gc\|SL_MEM_MODE_GC" src runtime` finds

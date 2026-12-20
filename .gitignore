@@ -67,3 +67,6 @@ bench/suite/**/*.pyc
 # Python bytecode from tests/*/check.py
 __pycache__/
 *.pyc
+
+# macOS debug symbols from building slangc
+slangc.dSYM/

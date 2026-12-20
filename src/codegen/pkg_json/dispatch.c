@@ -502,8 +502,7 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         emit_line(cg, "snprintf(ctx, sizeof(ctx), \"index %%lld\", i);");
         emit_line(cg, "*err = sl_json_wrap_err(ctx, *err);");
         /* the list built so far, and what it holds, is nobody's */
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "sl_release((void *)a);");
+        emit_line(cg, "sl_release((void *)a);");
         emit_line(cg, "return false;");
         cg->indent--;
         emit_line(cg, "}");
@@ -536,16 +535,14 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
         emit_line(cg, "if (!%s(v->as.obj.vals[i], &tmp, err)) {", valfn);
         cg->indent++;
         emit_line(cg, "*err = sl_json_wrap_err(v->as.obj.keys[i], *err);");
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "sl_release((void *)m);");
+        emit_line(cg, "sl_release((void *)m);");
         emit_line(cg, "return false;");
         cg->indent--;
         emit_line(cg, "}");
         emit_line(cg, "const char *k = v->as.obj.keys[i];");
         /* The map takes a reference of its own: the tree is freed after
            the decode (sl_json_tree_free), and releases its keys. */
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "sl_retain_str((const void *)k);");
+        emit_line(cg, "sl_retain_str((const void *)k);");
         emit_line(cg, "sl_map_put(m, &k, &tmp);");
         cg->indent--;
         emit_line(cg, "}");
@@ -603,11 +600,10 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
            gc struct whole (zero-filled, so its unset fields are no-ops), a
            value struct -- the caller's storage, unset fields undefined --
            field by field. A rejected 511-deep chain leaked every level. */
-        int rc_mode = codegen_get_mem_mode() == SL_MEM_MODE_TRITIER;
         StrBuf undo;
         sb_init(&undo);
         sb_append(&undo, "");
-        if (rc_mode && sd->is_gc)
+        if (sd->is_gc)
             sb_append(&undo, "sl_release((void *)tmp); ");
         for (int i = 0; i < sd->nfields; i++) {
             const char *ft = sd->ftypes[i];
@@ -652,7 +648,7 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
             emit_line(cg, "tmp->%s = ftmp;", fname);
             cg->indent--;
             emit_line(cg, "}");
-            if (rc_mode && !sd->is_gc)
+            if (!sd->is_gc)
                 sb_append(&undo, rc_val_op_str(cg, xasprintf("tmp->%s", fname),
                                                ft, 0));
         }
@@ -740,20 +736,18 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
         /* A rejected input drops what was built of it (the container
            releases the elements it holds): it used to leak, on every
            json.decode the direct decoder declined part-way. */
-        int rc_mode = codegen_get_mem_mode() == SL_MEM_MODE_TRITIER;
-        const char *bail = rc_mode ? "{ sl_release((void *)c); return false; }"
-                                   : "return false;";
+        const char *bail = "{ sl_release((void *)c); return false; }";
         if (!arr) {
             /* a map keeps its keys, so each is its own string */
             emit_line(cg, "if (!sl_jd_eat(p, '\"')) %s", bail);
             emit_line(cg, "const char *k = sl_jparse_string_raw(p);");
             emit_line(cg, "if (!k) %s", bail);
             emit_line(cg, "if (!sl_jd_eat(p, ':')) { %s%s }",
-                      rc_mode ? "sl_release_str((void *)k); " : "", bail);
+                      "sl_release_str((void *)k); ", bail);
         }
         emit_line(cg, "%s tmp;", ect);
         emit_line(cg, "if (!%s(p, &tmp)) { %s%s }", json_fast_dec_fn(cg, et),
-                  (!arr && rc_mode) ? "sl_release_str((void *)k); " : "", bail);
+                  !arr ? "sl_release_str((void *)k); " : "", bail);
         if (arr)
             emit_line(cg, "sl_arr_push(c, &tmp, sizeof(%s));", ect);
         else
@@ -777,8 +771,7 @@ static void emit_json_fast_body(CG *cg, JsonInst *it) {
         emit_line(cg, "if (!sl_jd_str(p, &s)) return false;");
         emit_line(cg, "bool _sl_known = sl_enum_from_str(s, %s_names, %d, &idx);",
                   m, ed->nvariants);
-        if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER)
-            emit_line(cg, "sl_release_str((void *)s);");
+        emit_line(cg, "sl_release_str((void *)s);");
         emit_line(cg, "if (!_sl_known) return false;");
         emit_line(cg, "*out = (int32_t)%s_values[idx];", m);
         emit_line(cg, "return true;");

@@ -271,10 +271,8 @@ static void emit_rows(CG *cg, PgRowsInst *it) {
     cg->indent--; emit_line(cg, "done:;");
     /* The column map is this call's; a failed decode's rows are nobody's.
        Both leaked on every rows_as (2 blocks a call, more on an error). */
-    if (codegen_get_mem_mode() == SL_MEM_MODE_TRITIER) {
-        emit_line(cg, "if (bound) sl_release((void *)bound);");
-        emit_line(cg, "if (err && out) { sl_release((void *)out); out = NULL; }");
-    }
+    emit_line(cg, "if (bound) sl_release((void *)bound);");
+    emit_line(cg, "if (err && out) { sl_release((void *)out); out = NULL; }");
     /* The result is a value: nothing is allocated after `out` and `err`
      * are made, so neither needs rooting on the way out. */
     emit_line(cg, "if (err) return (%s){ .ok = false, .e = err };", res);
