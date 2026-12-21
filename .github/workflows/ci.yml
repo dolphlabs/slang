@@ -148,7 +148,9 @@ jobs:
   sanitize:
     name: sanitize (linux-x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # spawn_churn alone takes ~19 min under ASan (25 with the stack entry
+    # checks ASan builds make); the whole job ran 26 min before them.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
