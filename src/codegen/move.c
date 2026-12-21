@@ -865,6 +865,7 @@ void emit_drop_flag(CG *cg, const char *name) {
     if (!v || !v->drop)
         return;
     emit_line(cg, "int %s = 1;", drop_flag(name));
+    uw_register(cg, v);
 }
 
 void emit_drop_overwrite(CG *cg, const char *name) {
@@ -999,12 +1000,34 @@ int expr_is_rc_fresh(Expr *e) {
  * is never dropped twice or after its C variable is gone; a return unlinks
  * the frame. gen_function declares the record, sized to the deepest slot,
  * only if something was registered. */
+/* The SL_UW_DROP_BASE kind dropping a local of type `ty` (`stack`: an own
+   box on the frame, its memory not freed): one generated function per
+   (type, stack), emitted with the element table (emit_elem_ops_table). */
+static int uw_drop_kind(CG *cg, const char *ty, int stack) {
+    for (int i = 0; i < cg->n_uw_drop; i++)
+        if (cg->uw_drop_stack[i] == stack && !strcmp(cg->uw_drop_types[i], ty))
+            return -16 - i;
+    if (cg->n_uw_drop == cg->cap_uw_drop) {
+        cg->cap_uw_drop = cg->cap_uw_drop ? cg->cap_uw_drop * 2 : 8;
+        cg->uw_drop_types = (char **)xrealloc(cg->uw_drop_types,
+                                              (size_t)cg->cap_uw_drop * sizeof(char *));
+        cg->uw_drop_stack = (int *)xrealloc(cg->uw_drop_stack,
+                                            (size_t)cg->cap_uw_drop * sizeof(int));
+    }
+    cg->uw_drop_types[cg->n_uw_drop] = xstrdup(ty);
+    cg->uw_drop_stack[cg->n_uw_drop] = stack;
+    return -16 - cg->n_uw_drop++;
+}
+
 void uw_register(CG *cg, VarSym *v) {
     if (!cg->uw_on || !v || v->uw_idx >= 0)
         return;
     int kind;
     const char *size = "0";
-    if (v->rc_owned == 1) {
+    if (v->drop && !v->rc_owned) {
+        /* dropped through its drop flag: an own box, an arena, a link */
+        kind = uw_drop_kind(cg, v->slang, v->stack);
+    } else if (v->rc_owned == 1) {
         kind = 3; /* SL_ELEM_RC: released through sl_release_str */
         size = "(uint32_t)sizeof(void *)";
     } else if (v->rc_owned == 4) {
@@ -1076,11 +1099,15 @@ void emit_scope_drops(CG *cg, int from) {
     }
 }
 
+/* A moved-out local is not the frame's to drop on a panic: its slot's
+   address goes with its drop flag, and comes back with it. */
 static void consume_ident(CG *cg, const char *name) {
     VarSym *v = local_of(cg, name);
     if (!v || !v->drop || type_is_copy(cg, v->slang))
         return;
     emit_line(cg, "%s = 0;", drop_flag(name));
+    if (v->uw_idx >= 0 && v->drop && !v->rc_owned)
+        emit_line(cg, "_sl_uws[%d].addr = NULL;", v->uw_idx);
 }
 
 void move_reinit(CG *cg, const char *name) {
@@ -1088,6 +1115,9 @@ void move_reinit(CG *cg, const char *name) {
     if (!v || !v->drop)
         return;
     emit_line(cg, "%s = 1;", drop_flag(name));
+    if (v->uw_idx >= 0 && !v->rc_owned)
+        emit_line(cg, "_sl_uws[%d].addr = (void *)&%s;", v->uw_idx,
+                  sanitize_ident(v->name));
 }
 
 void move_consume(CG *cg, Expr *e) {

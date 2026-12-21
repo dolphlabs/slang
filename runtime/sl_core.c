@@ -229,6 +229,10 @@ typedef struct sl_uw_frame {
 } sl_uw_frame;
 #define SL_UW_STACK_STRUCT (-1) /* a gc struct or gc T box on this frame */
 #define SL_UW_STACK_ARR    (-2) /* a list on this frame (sl_drop_arr) */
+/* -16 - i: drop function i of the program's table (sl_uw_register_drops):
+ * an own box, an arena, a link, or a value struct holding one. Its slot's
+ * address is NULL while the local is moved out. */
+#define SL_UW_DROP_BASE    (-16)
 
 /* Tier 11 first slice: the struct that will eventually be a real
  * scheduled task (src/codegen/runtime_sched.c has the rest of that

@@ -659,6 +659,13 @@ struct CG {
     char **elem_val_types;
     int n_elem_val, cap_elem_val;
     int elem_val_emitted;  /* entries emit_elem_ops_table wrote */
+    /* Types a panic drops through a generated function (an own box, an
+       arena, a link, a value struct holding one): uw_drop_kind's list,
+       emitted with the element table. */
+    char **uw_drop_types;
+    int *uw_drop_stack;
+    int n_uw_drop, cap_uw_drop;
+    int uw_drop_emitted;
 };
 
 #define DEV_UNIT_TARGET (140u * 1024u)

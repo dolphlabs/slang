@@ -1293,13 +1293,36 @@ void emit_elem_ops_table(CG *cg) {
         cg->indent--;
         emit_line(cg, "};");
     }
+    /* What a panic drops a local through when it has a drop flag
+       (uw_drop_kind, SL_UW_DROP_BASE): the same drop a scope's end
+       emits, as a function of the local's address. */
+    for (int i = 0; i < cg->n_uw_drop; i++) {
+        const char *t = cg->uw_drop_types[i];
+        emit_line(cg, "static void sl_uwd%d(void *_sl_p) {", i);
+        cg->indent++;
+        emit_drop_ty(cg, xasprintf("(*(%s *)_sl_p)", ctype_of(cg, t)), t,
+                     cg->uw_drop_stack[i]);
+        cg->indent--;
+        emit_line(cg, "}");
+    }
+    if (cg->n_uw_drop > 0) {
+        emit_line(cg, "static void (*const sl_uw_drop_table[%d])(void *) = {",
+                  cg->n_uw_drop);
+        for (int i = 0; i < cg->n_uw_drop; i++)
+            emit_line(cg, "    sl_uwd%d,", i);
+        emit_line(cg, "};");
+    }
     emit_line(cg, "%svoid sl_rt_register_elem_ops_all(void) {", elem_ops_qual(cg));
     if (cg->n_elem_val > 0)
         emit_line(cg, "    sl_rc_register_elem_ops(sl_elem_ops_table, %d);",
                   cg->n_elem_val);
+    if (cg->n_uw_drop > 0)
+        emit_line(cg, "    sl_uw_register_drops(sl_uw_drop_table, %d);",
+                  cg->n_uw_drop);
     emit_line(cg, "}");
     emit_line(cg, "");
     cg->elem_val_emitted = cg->n_elem_val;
+    cg->uw_drop_emitted = cg->n_uw_drop;
 }
 
 static void emit_tritier_type_table(CG *cg) {
@@ -3367,6 +3390,12 @@ static void codegen_finish(CG *cg, StrBuf *prog_out, int *out_want_tls,
         fprintf(stderr, "slang: internal error: %d container element types "
                         "registered after the element table was emitted\n",
                 cg->n_elem_val - cg->elem_val_emitted);
+        exit(1);
+    }
+    if (cg->n_uw_drop != cg->uw_drop_emitted) {
+        fprintf(stderr, "slang: internal error: %d panic drop types "
+                        "registered after the drop table was emitted\n",
+                cg->n_uw_drop - cg->uw_drop_emitted);
         exit(1);
     }
     *out_want_tls = cg->want_tls;

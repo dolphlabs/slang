@@ -2221,6 +2221,16 @@ SL_API __attribute__((noreturn)) void sl_rt_panic_tmp(const char *msg, const cha
     sl_rt_fail(buf, at, "");
 }
 
+/* The program's drop functions for SL_UW_DROP_BASE kinds, set once by
+   main() before any task runs. */
+static void (*const *sl_uw_drops)(void *) = NULL;
+static uint32_t sl_uw_ndrops = 0;
+
+SL_API void sl_uw_register_drops(void (*const *table)(void *), uint32_t count) {
+    sl_uw_drops = table;
+    sl_uw_ndrops = count;
+}
+
 /* A panic leaving frames: every frame from the task's innermost down to
  * `stop` (a protected call's, or NULL for the whole task) drops what its
  * registered locals hold, innermost local first. The chain is cut first:
@@ -2243,6 +2253,10 @@ static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop) {
             } else if (s->kind == SL_UW_STACK_ARR) {
                 if (p)
                     sl_drop_arr(p);
+            } else if (s->kind <= SL_UW_DROP_BASE) {
+                uint32_t di = (uint32_t)(SL_UW_DROP_BASE - s->kind);
+                if (s->addr && di < sl_uw_ndrops)
+                    sl_uw_drops[di](s->addr);
             } else {
                 sl_slot_op(s->kind, s->size, s->addr, SL_SLOT_DROP);
             }
