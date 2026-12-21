@@ -5,7 +5,7 @@
 // <pid>` uses), and a real in-flight connection that must be allowed
 // to finish rather than get dropped.
 //
-// The mechanism (see pkg_proc/runtime.c and pkg_net/sl_net.c,
+// The mechanism (see runtime/sl_proc.c and runtime/sl_net.c,
 // Tier 11's sixth slice): SIGTERM/SIGINT are blocked on every OS
 // thread from the very start of main() -- pool workers, the timer
 // thread, the reactor thread, all of them -- and a single dedicated
