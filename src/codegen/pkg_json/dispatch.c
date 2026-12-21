@@ -1132,10 +1132,9 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
          * once-valid, already-freed string used to be. */
         StrBuf prelude;
         sb_init(&prelude);
-        int ambient_mark = cg->ambient_count;
         int seq_id = cg->tmp_id++;
-        char *name = sequence_one(cg, seq_id, 0, ctype_of(cg, at), at,
-                                  argexpr, e->as.call.args[0], &prelude);
+        char *name = sequence_one(seq_id, 0, ctype_of(cg, at),
+                                  argexpr, &prelude);
         char *data, *len;
         if (is_bytes(at)) {
             data = xasprintf("(const char *)(%s)->ptr", name);
@@ -1194,7 +1193,6 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
          * not leak into whatever safepoint-wrapped code gets emitted
          * next, which does not declare (and would not find in scope)
          * this call's own C temp. */
-        cg->ambient_count = ambient_mark;
         return result;
     }
     /* encode */

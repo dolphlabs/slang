@@ -90,10 +90,9 @@ char *pg_rows_gen(CG *cg, Expr *e) {
     PgRowsInst *it = pg_find(cg, t, rows);
     StrBuf pre;
     sb_init(&pre);
-    int mark = cg->ambient_count;
     int id = cg->tmp_id++;
     char *value = gen_expr(cg, e->as.call.args[0]);
-    char *arg = sequence_one(cg, id, 0, ctype_of(cg, rows), rows, value, e->as.call.args[0], &pre);
+    char *arg = sequence_one(id, 0, ctype_of(cg, rows), value, &pre);
     const char *res = res_cname(cg, list, error);
     const char *base = t;
     while (is_opt(base)) base = opt_inner(base);
@@ -106,7 +105,6 @@ char *pg_rows_gen(CG *cg, Expr *e) {
         "sl_rt_stack_reserve(_sl_pgs > (%s) ? _sl_pgs : (%s)); %s(%s); })",
         arg, arg, arg, arg, arg, arg, arg, depth_bytes, frame, frame, it->name, arg);
     char *out = wrap_safepoint(cg, e, res, pre.data, inner);
-    cg->ambient_count = mark;
     return out;
 }
 

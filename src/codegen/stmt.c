@@ -696,7 +696,7 @@ void defer_uw_emit_runner(CG *cg, const char *sym) {
     free(mb.data);
     int saved_indent = cg->indent;
     cg->indent = 1;
-    emit_defers_exit(cg, NULL, NULL);
+    emit_defers_exit(cg);
     cg->indent = saved_indent;
     StrBuf eb;
     sb_init(&eb);
@@ -706,60 +706,6 @@ void defer_uw_emit_runner(CG *cg, const char *sym) {
     if (!cg->dry_skip_emit)
         sb_append_n(cg->out, eb.data, eb.len);
     free(eb.data);
-}
-
-void push_defer_gc_roots(CG *cg, DeferInfo *d) {
-    char *act = xasprintf("_sl_def_act_%d", d->id);
-    if (d->has_recv && type_has_gc_roots(cg, d->recv_ty))
-        ambient_push_guarded_value_roots(
-            cg, act, xasprintf("_sl_def_%d_r", d->id), d->recv_ty);
-    for (int i = 0; i < d->nargs; i++) {
-        if (i == 0 && d->is_send_static)
-            continue;
-        if (type_has_gc_roots(cg, d->arg_tys[i]))
-            ambient_push_guarded_value_roots(
-                cg, act, xasprintf("_sl_def_%d_a%d", d->id, i), d->arg_tys[i]);
-    }
-    for (int i = 0; i < d->nborrows; i++) {
-        VarSym *bv = var_find(cg, d->borrow_vars[i]);
-        if (!bv)
-            continue;
-        char *cn = sanitize_ident(d->borrow_vars[i]);
-        char *bw_inner = NULL;
-        TypeWrap bw = type_wrap(d->borrow_tys[i], &bw_inner);
-        free(bw_inner);
-        const char *grd =
-            bv->drop ? xasprintf("%s && _sl_d_%s", act, cn) : act;
-        if (bv->stack && bw != TW_OWN) {
-            char *iw = NULL;
-            TypeWrap w = type_wrap(bv->slang, &iw);
-            const char *boxed = NULL;
-            if (w == TW_GC)
-                boxed = type_has_gc_roots(cg, iw) ? iw : NULL;
-            else if (w == TW_NONE && struct_type_is_gc(cg, bv->slang))
-                boxed = bv->slang;
-            if (boxed) {
-                StructDef *sd = struct_find_canon(cg, boxed);
-                if (sd && sd->is_gc) {
-                    for (int j = 0; j < sd->nfields; j++) {
-                        if (!type_has_gc_roots(cg, sd->ftypes[j]))
-                            continue;
-                        ambient_push_guarded_value_roots(
-                            cg, grd,
-                            xasprintf("(*%s).%s", cn,
-                                      sanitize_ident(sd->fields[j])),
-                            sd->ftypes[j]);
-                    }
-                } else {
-                    ambient_push_guarded_value_roots(
-                        cg, grd, xasprintf("(*%s)", cn), boxed);
-                }
-            }
-            free(iw);
-        } else {
-            ambient_push_guarded_value_roots(cg, grd, cn, d->borrow_tys[i]);
-        }
-    }
 }
 
 static Expr *defer_make_ident(const char *name, int line) {
@@ -887,19 +833,13 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
         var_scope_pop(cg);
 }
 
-void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
+void emit_defers_exit(CG *cg) {
     if (cg->fn_ndefers == 0)
         return;
-    int ambient_mark = cg->ambient_count;
-    if (ret_ty && ret_expr && type_has_gc_roots(cg, ret_ty))
-        ambient_push_value_roots(cg, ret_expr, ret_ty);
     int saved_cleanup = cg->in_defer_cleanup;
     cg->in_defer_cleanup = 1;
     for (int idx = cg->fn_ndefers - 1; idx >= 0; idx--) {
         DeferInfo *d = cg->fn_defers[idx];
-        int inner_mark = cg->ambient_count;
-        for (int j = 0; j <= idx; j++)
-            push_defer_gc_roots(cg, cg->fn_defers[j]);
         emit_line(cg, "if (_sl_def_act_%d) {", d->id);
         cg->indent++;
         /* 1: armed; 2: called, its saved arguments still held. Set to 2
@@ -918,10 +858,8 @@ void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
         emit_line(cg, "_sl_def_act_%d = 0;", d->id);
         cg->indent--;
         emit_line(cg, "}");
-        cg->ambient_count = inner_mark;
     }
     cg->in_defer_cleanup = saved_cleanup;
-    cg->ambient_count = ambient_mark;
 }
 
 /* A loop's back edge: the preemption sample, one check in
@@ -1856,22 +1794,17 @@ void gen_stmt(CG *cg, Stmt *s) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int lid = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     char *mb = gen_expr(cg, cur->as.index.base);
-                    mb = sequence_one(cg, lid, 0, ctype_of(cg, lt), lt, mb,
-                                      cur->as.index.base, &prelude);
+                    mb = sequence_one(lid, 0, ctype_of(cg, lt), mb, &prelude);
                     const char *ikt = infer_type(cg, cur->as.index.index);
                     char *key = maybe_cast(cg, mk, ikt,
                                            gen_expr(cg, cur->as.index.index));
-                    key = sequence_one(cg, lid, 1, kc, mk, key,
-                                       cur->as.index.index, &prelude);
+                    key = sequence_one(lid, 1, kc, key, &prelude);
                     const char *se8 = expect_push(cg, ft);
                     char *val = maybe_cast(cg, ft, vt,
                                            gen_expr(cg, s->as.assign.value));
                     cg->expect = se8;
-                    val = sequence_one(cg, lid, 2, ctype_of(cg, ft), ft, val,
-                                       s->as.assign.value, &prelude);
-                    cg->ambient_count = ambient_mark;
+                    val = sequence_one(lid, 2, ctype_of(cg, ft), val, &prelude);
                     move_consume(cg, s->as.assign.value);
                     int id = cg->tmp_id++;
                     char *kname = xasprintf("_sl_k%d", id);
@@ -1901,20 +1834,15 @@ void gen_stmt(CG *cg, Stmt *s) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int lid = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     char *lb = gen_expr(cg, cur->as.index.base);
-                    lb = sequence_one(cg, lid, 0, ctype_of(cg, lt), lt, lb,
-                                      cur->as.index.base, &prelude);
+                    lb = sequence_one(lid, 0, ctype_of(cg, lt), lb, &prelude);
                     char *li = gen_expr(cg, cur->as.index.index);
-                    li = sequence_one(cg, lid, 1, map_type("int"), "int", li,
-                                      cur->as.index.index, &prelude);
+                    li = sequence_one(lid, 1, map_type("int"), li, &prelude);
                     const char *se7 = expect_push(cg, ft);
                     char *val = maybe_cast(cg, ft, vt,
                                            gen_expr(cg, s->as.assign.value));
                     cg->expect = se7;
-                    val = sequence_one(cg, lid, 2, ctype_of(cg, ft), ft, val,
-                                       s->as.assign.value, &prelude);
-                    cg->ambient_count = ambient_mark;
+                    val = sequence_one(lid, 2, ctype_of(cg, ft), val, &prelude);
                     move_consume(cg, s->as.assign.value);
                     char *at = panic_at(cg, s->line);
                     char *aslot = xasprintf(
@@ -1990,9 +1918,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         StrBuf prelude;
         sb_init(&prelude);
         int bi_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *b = gen_expr(cg, tgt->as.index.base);
-        b = sequence_one(cg, bi_id, 0, bc, bt, b, tgt->as.index.base,
+        b = sequence_one(bi_id, 0, bc, b,
                          &prelude);
 
         if (is_map(bt)) {
@@ -2016,10 +1943,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                          vt, v);
             char *ix =
                 maybe_cast(cg, k, ikt, gen_expr(cg, tgt->as.index.index));
-            ix = sequence_one(cg, bi_id, 1, ctype_of(cg, k), k, ix,
-                              tgt->as.index.index, &prelude);
+            ix = sequence_one(bi_id, 1, ctype_of(cg, k), ix, &prelude);
             char *val = maybe_cast(cg, v, vt, gen_expr(cg, s->as.assign.value));
-            cg->ambient_count = ambient_mark;
             /* Keys hold a reference only when they are RC pointers:
                the map's drop releases only those (SL_ELEM_RC). */
             int rk = type_is_rc_managed(cg, k);
@@ -2041,17 +1966,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             break;
         }
         char *i = gen_expr(cg, tgt->as.index.index);
-        i = sequence_one(cg, bi_id, 1, map_type("int"), "int", i,
-                         tgt->as.index.index, &prelude);
+        i = sequence_one(bi_id, 1, map_type("int"), i, &prelude);
         if (is_bytes(bt)) {
             if (!is_int(vt))
                 cg_error(s->line,
                          "byte assignment requires an integer (got %s)",
                          vt);
             char *val = gen_expr(cg, s->as.assign.value);
-            val = sequence_one(cg, bi_id, 2, map_type("int"), "int", val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, map_type("int"), val, &prelude);
             emit_line(cg, "%ssl_bytes_set(%s, %s, (unsigned char)(%s));",
                       prelude.data, b, i, val);
             break;
@@ -2062,9 +1984,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                          "wire assignment requires an integer (got %s)",
                          vt);
             char *val = gen_expr(cg, s->as.assign.value);
-            val = sequence_one(cg, bi_id, 2, map_type("int"), "int", val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, map_type("int"), val, &prelude);
             emit_line(cg, "%ssl_wire_set(%s, %s, (unsigned char)(%s));",
                       prelude.data, b, i, val);
             break;
@@ -2078,9 +1998,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                          vt, elem);
             const char *ec = ctype_of(cg, elem);
             char *val = maybe_cast(cg, elem, vt, gen_expr(cg, s->as.assign.value));
-            val = sequence_one(cg, bi_id, 2, ec, elem, val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, ec, val, &prelude);
             char *at = panic_at(cg, s->line);
             const char *ret_s =
                 rc_store_retain(cg, elem, val,
@@ -2110,7 +2028,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                       prelude.data, ec, b, i, ec, at, ec, val);
             break;
         }
-        cg->ambient_count = ambient_mark;
         cg_error(s->line, "invalid assignment target");
         break;
     }
@@ -2522,7 +2439,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (!s->as.ret.value) {
             if (cg->cur_ret)
                 cg_error(s->line, "missing return value");
-            emit_defers_exit(cg, NULL, NULL);
+            emit_defers_exit(cg);
             emit_scope_drops(cg, 0);
             uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
@@ -2566,7 +2483,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
                 }
             }
-            emit_defers_exit(cg, cg->cur_ret, "_sl_rv");
+            emit_defers_exit(cg);
             emit_scope_drops(cg, 0);
             uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
@@ -2688,7 +2605,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         int id = cg->tmp_id++;
         int i;
         char **elems = (char **)xmalloc((size_t)n * sizeof(char *));
-        int ambient_mark = cg->ambient_count;
 
         emit_line(cg, "{");
         cg->indent++;
@@ -2735,8 +2651,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 }
                 char *ch = gen_expr(cg, sc->ch);
                 emit_line(cg, "_sl_selh%d_%d = %s;", id, i, ch);
-                ambient_push_value_roots(
-                    cg, xasprintf("_sl_selh%d_%d", id, i), ct);
                 if (sc->is_send) {
                     const char *saved = expect_push(cg, elems[i]);
                     char *v = gen_expr(cg, sc->val);
@@ -2757,9 +2671,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                     cg->indent--;
                     emit_line(cg, "}");
                 }
-                if (type_has_gc_roots(cg, elems[i]))
-                    ambient_push_value_roots(
-                        cg, xasprintf("_sl_selv%d_%d", id, i), elems[i]);
             } else {
                 const char *vt = infer_type(cg, sc->val);
                 if (sc->kind == 2) {
@@ -2800,7 +2711,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 }
             }
         }
-        cg->ambient_count = ambient_mark;
 
         emit_line(cg, "sl_sel_case _sl_selc%d[%d];", id, n);
         emit_line(cg, "sl_waiter _sl_seln%d[%d];", id, n);
@@ -3037,7 +2947,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                       call->as.call.callee
                           ? gen_expr(cg, call->as.call.callee)
                           : gen_ident_name(cg, name, s->line));
-        int ambient_mark = cg->ambient_count;
         for (int i = 0; i < nargs; i++) {
             const char *saved = expect_push(cg, sig->param_slang[i]);
             const char *at = infer_type(cg, call->as.call.args[i]);
@@ -3060,16 +2969,9 @@ void gen_stmt(CG *cg, Stmt *s) {
                 if (rc[0])
                     emit_line(cg, "%s", rc);
             }
-            ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
-                                     sig->param_slang[i]);
             /* the temp a later argument's safepoint roots this one by:
              * see the EX_SPAWN arguments in expr.c */
-            if (type_has_gc_roots(cg, sig->param_slang[i]))
-                expr_tmp_register(cg, call->as.call.args[i],
-                                  xasprintf("_sl_sa%d.a%d", id, i),
-                                  sig->param_slang[i]);
         }
-        cg->ambient_count = ambient_mark;
         move_consume(cg, call);
         char *spawn_loc = spawn_loc_literal(s->file, s->line,
                                             sft ? "<fn>" : name);
@@ -3099,7 +3001,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         defer_push_fn(cg, d);
 
         Expr *call = s->as.defer_stmt.call;
-        int ambient_mark = cg->ambient_count;
         const char *saved_exp = cg->expect;
         cg->expect = NULL;
 
@@ -3154,16 +3055,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->recv_ty), rn);
             }
-            if (type_has_gc_roots(cg, d->recv_ty)) {
-                ambient_push_value_roots(cg, rn, d->recv_ty);
-                if (d->is_method_expr)
-                    expr_tmp_register(cg, call->as.method.recv, rn, d->recv_ty);
-            } else if (d->is_method_expr && d->recv_by_addr && raw_rt &&
-                       type_has_gc_roots(cg, raw_rt)) {
-                char *deref = xasprintf("(*(%s))", rn);
-                ambient_push_value_roots(cg, deref, raw_rt);
-                expr_tmp_register(cg, call->as.method.recv, deref, raw_rt);
-            }
         }
 
         Expr **args = d->is_method_expr ? call->as.method.args
@@ -3182,13 +3073,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                 !expr_is_rc_fresh(args[i])) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->arg_tys[i]), an);
             }
-            if (type_has_gc_roots(cg, d->arg_tys[i])) {
-                ambient_push_value_roots(cg, an, d->arg_tys[i]);
-                expr_tmp_register(cg, args[i], an, d->arg_tys[i]);
-            }
         }
 
-        cg->ambient_count = ambient_mark;
         cg->expect = saved_exp;
         move_consume(cg, call);
         if (cg->uw_defer)
@@ -3823,7 +3709,7 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         return;
     }
     if (is_fn_epilogue && !cg->cur_ret && cg->fn_ndefers > 0)
-        emit_defers_exit(cg, NULL, NULL);
+        emit_defers_exit(cg);
 }
 
 void gen_stmts(CG *cg, Stmt **stmts, int count) {

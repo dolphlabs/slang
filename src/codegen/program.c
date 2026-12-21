@@ -2662,7 +2662,6 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->cur_continue_live_set = NULL;
     cg->fn_ndefers = 0;
     cg->in_defer_cleanup = 0;
-    cg->ambient_count = 0;
     var_scope_reset(cg);
 }
 

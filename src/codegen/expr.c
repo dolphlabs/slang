@@ -140,12 +140,10 @@ char *gen_string_concat(CG *cg, Expr *e, const char *lt,
     StrBuf prelude;
     sb_init(&prelude);
     int seq_id = cg->tmp_id++;
-    int ambient_mark = cg->ambient_count;
     char *a = conv_to_str(cg, lt, gen_expr(cg, e->as.binary.lhs));
-    a = sequence_one(cg, seq_id, 0, sc, "str", a, e->as.binary.lhs, &prelude);
+    a = sequence_one(seq_id, 0, sc, a, &prelude);
     char *b = conv_to_str(cg, rt, gen_expr(cg, e->as.binary.rhs));
-    b = sequence_one(cg, seq_id, 1, sc, "str", b, e->as.binary.rhs, &prelude);
-    cg->ambient_count = ambient_mark;
+    b = sequence_one(seq_id, 1, sc, b, &prelude);
     /* A string literal is a C literal in .rodata, never an RC block:
        releasing it is a runtime no-op, but under -O2 GCC inlines the
        header write and warns (-Wstringop-overflow) about rc at -8. */
@@ -268,7 +266,6 @@ char *gen_numeric_binary(CG *cg, Expr *e, const char *result_t) {
     char *b;
     StrBuf prelude;
     sb_init(&prelude);
-    int ambient_mark = cg->ambient_count;
     if (flat) {
         a = maybe_cast(cg, result_t, lt, gen_expr(cg, e->as.binary.lhs));
         a = lit_at_width(cg, e->as.binary.lhs, result_t, a);
@@ -279,14 +276,12 @@ char *gen_numeric_binary(CG *cg, Expr *e, const char *result_t) {
         int seq_id = cg->tmp_id++;
         a = maybe_cast(cg, result_t, lt, gen_expr(cg, e->as.binary.lhs));
         a = lit_at_width(cg, e->as.binary.lhs, result_t, a);
-        a = sequence_one(cg, seq_id, 0, rc, result_t, a, e->as.binary.lhs,
+        a = sequence_one(seq_id, 0, rc, a,
                          &prelude);
         b = maybe_cast(cg, bcast_t, rt, gen_expr(cg, e->as.binary.rhs));
         b = lit_at_width(cg, e->as.binary.rhs, bcast_t, b);
-        b = sequence_one(cg, seq_id, 1, ctype_of(cg, bcast_t), bcast_t, b,
-                         e->as.binary.rhs, &prelude);
+        b = sequence_one(seq_id, 1, ctype_of(cg, bcast_t), b, &prelude);
     }
-    cg->ambient_count = ambient_mark;
 
     /* Out-of-range shift counts are undefined behaviour in C. slang
      * already refuses to leave that kind of hole open (bounds-checked
@@ -377,7 +372,6 @@ char *gen_comparison(CG *cg, Expr *e, const char *lt, const char *rt) {
                expr_is_flat(cg, e->as.binary.rhs) && !tmp_l && !tmp_r;
     StrBuf prelude;
     sb_init(&prelude);
-    int ambient_mark = cg->ambient_count;
     char *a = gen_expr(cg, e->as.binary.lhs);
     if (widen)
         a = maybe_cast(cg, pt, lt, a);
@@ -388,15 +382,14 @@ char *gen_comparison(CG *cg, Expr *e, const char *lt, const char *rt) {
             b = maybe_cast(cg, pt, rt, b);
     } else {
         int seq_id = cg->tmp_id++;
-        a = sequence_one(cg, seq_id, 0, ct, seq_t, a, e->as.binary.lhs,
+        a = sequence_one(seq_id, 0, ct, a,
                          &prelude);
         b = gen_expr(cg, e->as.binary.rhs);
         if (widen)
             b = maybe_cast(cg, pt, rt, b);
-        b = sequence_one(cg, seq_id, 1, ct, seq_t, b, e->as.binary.rhs,
+        b = sequence_one(seq_id, 1, ct, b,
                          &prelude);
     }
-    cg->ambient_count = ambient_mark;
     char *cmp;
     if (is_str(lt) && is_str(rt))
         cmp = xasprintf("(strcmp(%s, %s) %s 0)", a, b, op);
@@ -469,13 +462,10 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         StrBuf prelude;
         sb_init(&prelude);
         int seq_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *xs = gen_expr(cg, e->as.call.args[0]);
-        xs = sequence_one(cg, seq_id, 0, ctype_of(cg, at), at, xs,
-                          e->as.call.args[0], &prelude);
+        xs = sequence_one(seq_id, 0, ctype_of(cg, at), xs, &prelude);
         char *v = maybe_cast(cg, elem, vt, gen_expr(cg, e->as.call.args[1]));
-        v = sequence_one(cg, seq_id, 1, ctype_of(cg, elem), elem, v,
-                         e->as.call.args[1], &prelude);
+        v = sequence_one(seq_id, 1, ctype_of(cg, elem), v, &prelude);
         const char *ec = ctype_of(cg, elem);
         /* An element with no GC reference in it ([int], [float], a
          * pointer-free struct) needs no write barrier, and while the list
@@ -499,7 +489,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                 "((%s *)(void *)_sl_a->data)[_sl_a->len++] = _sl_v; "
                 "else %s; _sl_a; })",
                 ec, v, xs, ec, slow);
-            cg->ambient_count = ambient_mark;
             if (prelude.data && prelude.data[0])
                 return xasprintf("({ %s%s; })", prelude.data, fast);
             return fast;
@@ -521,7 +510,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * checkin -- caught by a stress test forcing a real collection
          * exactly there. */
         char *result = wrap_safepoint(cg, e, ctype_of(cg, at), prelude.data, inner);
-        cg->ambient_count = ambient_mark;
         return result;
     }
     if (!strcmp(name, "pop")) {
@@ -615,17 +603,14 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         StrBuf prelude;
         sb_init(&prelude);
         int seq_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *ch = gen_expr(cg, e->as.call.args[0]);
-        ch = sequence_one(cg, seq_id, 0, ctype_of(cg, ct), ct, ch,
-                          e->as.call.args[0], &prelude);
+        ch = sequence_one(seq_id, 0, ctype_of(cg, ct), ch, &prelude);
         const char *saved = expect_push(cg, elem);
         const char *vt = infer_type(cg, e->as.call.args[1]);
         char *v = gen_expr(cg, e->as.call.args[1]);
         cg->expect = saved;
         v = maybe_cast(cg, elem, vt, v);
-        v = sequence_one(cg, seq_id, 1, ctype_of(cg, elem), elem, v,
-                         e->as.call.args[1], &prelude);
+        v = sequence_one(seq_id, 1, ctype_of(cg, elem), v, &prelude);
         int id = cg->tmp_id++;
         char *cv = xasprintf("_sl_cv%d", id);
         const char *rc_send = xasprintf(
@@ -639,7 +624,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * be ambiently registered when wrap_safepoint builds this
          * call's bracket below. */
         char *result = wrap_safepoint(cg, e, NULL, prelude.data, inner);
-        cg->ambient_count = ambient_mark;
         return result;
     }
     if (!strcmp(name, "chan_recv")) {
@@ -924,18 +908,14 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             StrBuf prelude;
             sb_init(&prelude);
             int seq_id = cg->tmp_id++;
-            int ambient_mark = cg->ambient_count;
             char *p = gen_expr(cg, e->as.call.args[0]);
-            p = sequence_one(cg, seq_id, 0, ctype_of(cg, "int"), "int", p,
-                             e->as.call.args[0], &prelude);
+            p = sequence_one(seq_id, 0, ctype_of(cg, "int"), p, &prelude);
             char *r = gen_expr(cg, e->as.call.args[1]);
-            r = sequence_one(cg, seq_id, 1, ctype_of(cg, "int"), "int", r,
-                             e->as.call.args[1], &prelude);
+            r = sequence_one(seq_id, 1, ctype_of(cg, "int"), r, &prelude);
             char *inner = xasprintf("sl_link_listen_reuse(%s, %s)", p, r);
             char *result = wrap_safepoint(
                 cg, e, ctype_of(cg, "result[link,fault]"), prelude.data,
                 inner);
-            cg->ambient_count = ambient_mark;
             return result;
         }
         char *a = gen_expr(cg, e->as.call.args[0]);
@@ -947,21 +927,16 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         StrBuf prelude;
         sb_init(&prelude);
         int seq_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *h = gen_expr(cg, e->as.call.args[0]);
-        h = sequence_one(cg, seq_id, 0, ctype_of(cg, "str"), "str", h,
-                         e->as.call.args[0], &prelude);
+        h = sequence_one(seq_id, 0, ctype_of(cg, "str"), h, &prelude);
         char *p = gen_expr(cg, e->as.call.args[1]);
-        p = sequence_one(cg, seq_id, 1, ctype_of(cg, "int"), "int", p,
-                         e->as.call.args[1], &prelude);
+        p = sequence_one(seq_id, 1, ctype_of(cg, "int"), p, &prelude);
         char *u = gen_expr(cg, e->as.call.args[2]);
-        u = sequence_one(cg, seq_id, 2, ctype_of(cg, "until"), "until", u,
-                         e->as.call.args[2], &prelude);
+        u = sequence_one(seq_id, 2, ctype_of(cg, "until"), u, &prelude);
         char *inner = xasprintf("sl_link_dial(%s, %s, %s)", h, p, u);
         char *result = wrap_safepoint(cg, e,
                                       ctype_of(cg, "result[link,fault]"),
                                       prelude.data, inner);
-        cg->ambient_count = ambient_mark;
         return result;
     }
     if (!strcmp(name, "panic")) {
@@ -999,13 +974,11 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         StrBuf prelude;
         sb_init(&prelude);
         int seq_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *m = gen_expr(cg, e->as.call.args[0]);
-        m = sequence_one(cg, seq_id, 0, ctype_of(cg, t), t, m,
-                         e->as.call.args[0], &prelude);
+        m = sequence_one(seq_id, 0, ctype_of(cg, t), m, &prelude);
         const char *ikt = infer_type(cg, e->as.call.args[1]);
         char *ix = maybe_cast(cg, k, ikt, gen_expr(cg, e->as.call.args[1]));
-        ix = sequence_one(cg, seq_id, 1, kc, k, ix, e->as.call.args[1],
+        ix = sequence_one(seq_id, 1, kc, ix,
                           &prelude);
         char *inner;
         const char *rc;
@@ -1022,7 +995,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * ambiently registered when wrap_safepoint builds this call's
          * bracket below. */
         char *result = wrap_safepoint(cg, e, rc, prelude.data, inner);
-        cg->ambient_count = ambient_mark;
         return result;
     }
     *handled = 0;
@@ -1149,7 +1121,6 @@ char *gen_call(CG *cg, Expr *e) {
         StrBuf prelude;
         sb_init(&prelude);
         int seq_id = nargs > 1 ? cg->tmp_id++ : -1;
-        int ambient_mark = cg->ambient_count;
         for (int i = 0; i < nargs; i++) {
             const char *pt = ed->v_types[v][i];
             const char *saved = expect_push(cg, pt);
@@ -1164,11 +1135,10 @@ char *gen_call(CG *cg, Expr *e) {
                 casted = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
                                    ctype_of(cg, pt), casted, rc_val_op_str(cg, "_sl_rcw", pt, 3));
             }
-            names[i] = sequence_one(cg, seq_id, i, ctype_of(cg, pt), pt,
-                                    casted, e->as.call.args[i], &prelude);
+            names[i] = sequence_one(seq_id, i, ctype_of(cg, pt),
+                                    casted, &prelude);
             move_consume(cg, e->as.call.args[i]);
         }
-        cg->ambient_count = ambient_mark;
         StrBuf call;
         sb_init(&call);
         sb_append(&call, xasprintf("%s_mk_v%d(", m, v));
@@ -1337,7 +1307,6 @@ char *gen_call(CG *cg, Expr *e) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int seq_id = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     const char *wt =
                         infer_type(cg, e->as.call.args[0]);
                     char *w = gen_expr(cg, e->as.call.args[0]);
@@ -1345,13 +1314,11 @@ char *gen_call(CG *cg, Expr *e) {
                     const char *op = right;
                     if (!strcmp(right, "send_bytes")) {
                         char *b = w;
-                        b = sequence_one(cg, seq_id, 0,
-                                         ctype_of(cg, "bytes"), "bytes", b,
-                                         e->as.call.args[0], &prelude);
+                        b = sequence_one(seq_id, 0,
+                                         ctype_of(cg, "bytes"), b, &prelude);
                         u = gen_expr(cg, e->as.call.args[1]);
-                        u = sequence_one(cg, seq_id, 1,
-                                         ctype_of(cg, "until"), "until", u,
-                                         e->as.call.args[1], &prelude);
+                        u = sequence_one(seq_id, 1,
+                                         ctype_of(cg, "until"), u, &prelude);
                         /* a temporary (send_bytes(serialize(r), ..)) is
                            released once sent; b is bound already, being
                            read twice */
@@ -1367,7 +1334,6 @@ char *gen_call(CG *cg, Expr *e) {
                         char *result = wrap_safepoint(
                             cg, e, ctype_of(cg, "result[int,fault]"),
                             prelude.data, inner);
-                        cg->ambient_count = ambient_mark;
                         (void)wt;
                         return result;
                     }
@@ -1378,9 +1344,8 @@ char *gen_call(CG *cg, Expr *e) {
                                      "link.send_static() expects a bytes literal (got %s)",
                                      wt);
                         char *u2 = gen_expr(cg, e->as.call.args[1]);
-                        u2 = sequence_one(cg, seq_id, 0,
-                                          ctype_of(cg, "until"), "until", u2,
-                                          e->as.call.args[1], &prelude);
+                        u2 = sequence_one(seq_id, 0,
+                                          ctype_of(cg, "until"), u2, &prelude);
                         char *inner = xasprintf(
                             "sl_link_send_static(%s, sl_bytes_static((const unsigned char *)%s, %lld), %s)",
                             self,
@@ -1390,17 +1355,14 @@ char *gen_call(CG *cg, Expr *e) {
                         char *result = wrap_safepoint(
                             cg, e, ctype_of(cg, "result[int,fault]"),
                             prelude.data, inner);
-                        cg->ambient_count = ambient_mark;
                         (void)wt;
                         (void)w;
                         return result;
                     }
-                    w = sequence_one(cg, seq_id, 0, ctype_of(cg, "wire"),
-                                     "wire", w, e->as.call.args[0],
+                    w = sequence_one(seq_id, 0, ctype_of(cg, "wire"), w,
                                      &prelude);
                     u = gen_expr(cg, e->as.call.args[1]);
-                    u = sequence_one(cg, seq_id, 1, ctype_of(cg, "until"),
-                                     "until", u, e->as.call.args[1],
+                    u = sequence_one(seq_id, 1, ctype_of(cg, "until"), u,
                                      &prelude);
                     (void)wt;
                     (void)op;
@@ -1409,7 +1371,6 @@ char *gen_call(CG *cg, Expr *e) {
                     char *result = wrap_safepoint(
                         cg, e, ctype_of(cg, "result[int,fault]"),
                         prelude.data, inner);
-                    cg->ambient_count = ambient_mark;
                     return result;
                 }
                 if (!strcmp(right, "split")) {
@@ -1422,21 +1383,17 @@ char *gen_call(CG *cg, Expr *e) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int seq_id = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     char *ctx = gen_expr(cg, e->as.call.args[0]);
-                    ctx = sequence_one(cg, seq_id, 0, ctype_of(cg, "rawptr"),
-                                       "rawptr", ctx, e->as.call.args[0],
+                    ctx = sequence_one(seq_id, 0, ctype_of(cg, "rawptr"), ctx,
                                        &prelude);
                     char *u = gen_expr(cg, e->as.call.args[1]);
-                    u = sequence_one(cg, seq_id, 1, ctype_of(cg, "until"),
-                                     "until", u, e->as.call.args[1],
+                    u = sequence_one(seq_id, 1, ctype_of(cg, "until"), u,
                                      &prelude);
                     char *inner = xasprintf("sl_link_tls_accept(%s, %s, %s)",
                                             self, ctx, u);
                     char *result = wrap_safepoint(
                         cg, e, ctype_of(cg, "result[int,fault]"),
                         prelude.data, inner);
-                    cg->ambient_count = ambient_mark;
                     return result;
                 }
                 if (!strcmp(right, "peer")) {
@@ -1559,9 +1516,9 @@ have_sig:;
     if (callee_expr_t) {
         /* a fn value is a plain C function pointer: no GC roots, so this
          * only fixes the order, and registers nothing */
-        callee = sequence_one(cg, cg->tmp_id++, 0,
-                              ctype_of(cg, callee_expr_t), callee_expr_t,
-                              callee, e->as.call.callee, &prelude);
+        callee = sequence_one(cg->tmp_id++, 0,
+                              ctype_of(cg, callee_expr_t),
+                              callee, &prelude);
     }
     int has_rc_tmp = 0;
     if (!sig->is_extern) {
@@ -1580,7 +1537,6 @@ have_sig:;
         }
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
-    int ambient_mark = cg->ambient_count;
     int uw_first = -1;
     for (int i = 0; i < nargs; i++) {
         const char *pt = sig->param_slang[argi + i];
@@ -1590,8 +1546,8 @@ have_sig:;
         cg->expect = saved;
         char *casted = maybe_cast(cg, pt, at, a);
         const char *ctype = ctype_of(cg, pt);
-        names[i] = sequence_one(cg, seq_id, i, ctype, pt,
-                                casted, e->as.call.args[i], &prelude);
+        names[i] = sequence_one(seq_id, i, ctype,
+                                casted, &prelude);
         if (!sig->is_extern &&
             e->as.call.args[i]->kind != EX_STRING &&
             expr_is_rc_fresh(e->as.call.args[i])) {
@@ -1678,7 +1634,6 @@ have_sig:;
      * generated (as outer's arg1), outer's own loop has already
      * pushed x, and combine's own bracket (just built above) needed
      * x too -- which is exactly what's left after this pop. */
-    cg->ambient_count = ambient_mark;
     return result;
 }
 
@@ -1716,7 +1671,6 @@ char *gen_method(CG *cg, Expr *e) {
 
     int nargs = e->as.method.nargs;
     int seq_id = cg->tmp_id++;
-    int ambient_mark = cg->ambient_count;
     StrBuf prelude;
     sb_init(&prelude);
     int uw_first = -1;
@@ -1729,8 +1683,8 @@ char *gen_method(CG *cg, Expr *e) {
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
     if (fld >= 0) {
-        char *rtmp = sequence_one(cg, seq_id, 0, ctype_of(cg, recv_t), recv_t,
-                                  gen_expr(cg, recv), recv, &prelude);
+        char *rtmp = sequence_one(seq_id, 0, ctype_of(cg, recv_t),
+                                  gen_expr(cg, recv), &prelude);
         callee = xasprintf("((%s)%s%s)", rtmp, struct_access(cg, recv_t),
                            sanitize_ident(name));
         sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
@@ -1764,15 +1718,9 @@ char *gen_method(CG *cg, Expr *e) {
                     (sw == TW_REFMUT) ? (char *)"&mut" : (char *)"&";
                 un.as.unary.operand = recv;
                 un.inf_ty = sig->param_slang[0];
-                selfexpr = sequence_one(cg, seq_id, 0,
+                selfexpr = sequence_one(seq_id, 0,
                                         ctype_of(cg, sig->param_slang[0]),
-                                        sig->param_slang[0],
-                                        gen_expr(cg, &un), NULL, &prelude);
-                if (type_has_gc_roots(cg, recv_t)) {
-                    char *deref = xasprintf("(*(%s))", selfexpr);
-                    expr_tmp_register(cg, recv, deref, recv_t);
-                    ambient_push_value_roots(cg, deref, recv_t);
-                }
+                                        gen_expr(cg, &un), &prelude);
             } else {
                 if (sw == TW_REFMUT && rw == TW_NONE) {
                     Expr *cur = recv;
@@ -1781,8 +1729,7 @@ char *gen_method(CG *cg, Expr *e) {
                     if (cur && cur->kind == EX_INDEX)
                         index_borrow_refused(cg, cur, 1, e->line);
                 }
-                char *rtmp = sequence_one(cg, seq_id, 0, ctype_of(cg, recv_t),
-                                          recv_t, gen_expr(cg, recv), recv,
+                char *rtmp = sequence_one(seq_id, 0, ctype_of(cg, recv_t), gen_expr(cg, recv),
                                           &prelude);
                 sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
                 uw_tmp_track(cg, &prelude, &uw_first, recv, recv_t, rtmp);
@@ -1793,8 +1740,7 @@ char *gen_method(CG *cg, Expr *e) {
                         maybe_cast(cg, sig->param_slang[0], recv_t, rtmp);
             }
         } else {
-            char *rtmp = sequence_one(cg, seq_id, 0, ctype_of(cg, recv_t),
-                                      recv_t, gen_expr(cg, recv), recv,
+            char *rtmp = sequence_one(seq_id, 0, ctype_of(cg, recv_t), gen_expr(cg, recv),
                                       &prelude);
             selfexpr = maybe_cast(cg, sig->param_slang[0], recv_t, rtmp);
             sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
@@ -1812,9 +1758,8 @@ char *gen_method(CG *cg, Expr *e) {
         const char *at = infer_type(cg, e->as.method.args[i]);
         char *a = gen_expr(cg, e->as.method.args[i]);
         cg->expect = saved;
-        names[i] = sequence_one(cg, seq_id, i + 1, ctype_of(cg, pt), pt,
-                                maybe_cast(cg, pt, at, a),
-                                e->as.method.args[i], &prelude);
+        names[i] = sequence_one(seq_id, i + 1, ctype_of(cg, pt),
+                                maybe_cast(cg, pt, at, a), &prelude);
         char *tw_in = NULL;
         TypeWrap tw = type_wrap(pt, &tw_in);
         free(tw_in);
@@ -1859,7 +1804,6 @@ char *gen_method(CG *cg, Expr *e) {
     char *result = wrap_safepoint(
         cg, e, sig->ret_slang ? ctype_of(cg, sig->ret_slang) : NULL,
         prelude.data, sb.data);
-    cg->ambient_count = ambient_mark;
     return result;
 }
 
@@ -1910,7 +1854,6 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
      * sequence_one's own comment). Registered/ambient-pushed
      * unconditionally (not just when >1 total slot, since sl_map_put
      * always needs an addressable &name regardless of pair count). */
-    int ambient_mark = cg->ambient_count;
     /* _sl_m itself is ALSO pushed onto ambient, right after
      * ambient_mark is captured -- it's under construction (sl_map_
      * new'd but not yet populated) for the entire loop below, so a
@@ -1922,19 +1865,16 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
      * own ({ ... }) block, so leaving it on ambient past this point
      * would dangle for whatever generates next, the same stale-scope
      * bug already fixed elsewhere in this file. */
-    ambient_root_push(cg, "_sl_m");
     int seq_id = cg->tmp_id++;
     for (int i = 0; i < e->as.maplit.npairs; i++) {
         cg->expect = ek;
         const char *kit = infer_type(cg, e->as.maplit.keys[i]);
         char *k = maybe_cast(cg, kt, kit, gen_expr(cg, e->as.maplit.keys[i]));
-        char *kname = sequence_one(cg, seq_id, i * 2, kc, kt, k,
-                                   e->as.maplit.keys[i], &sb);
+        char *kname = sequence_one(seq_id, i * 2, kc, k, &sb);
         cg->expect = ev;
         const char *vit = infer_type(cg, e->as.maplit.vals[i]);
         char *v = maybe_cast(cg, vt, vit, gen_expr(cg, e->as.maplit.vals[i]));
-        char *vname = sequence_one(cg, seq_id, i * 2 + 1, vc, vt, v,
-                                   e->as.maplit.vals[i], &sb);
+        char *vname = sequence_one(seq_id, i * 2 + 1, vc, v, &sb);
         if (type_is_rc_managed(cg, kt) &&
             !expr_is_rc_fresh(e->as.maplit.keys[i])) {
             sb_append(&sb, xasprintf("%s((void *)%s); ", rc_retain_fn(kt), kname));
@@ -1949,7 +1889,6 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
         sb_append(&sb,
                   xasprintf("sl_map_put(_sl_m, &%s, &%s); ", kname, vname));
     }
-    cg->ambient_count = ambient_mark;
     cg->expect = outer;
     sb_append(&sb, "_sl_m; })");
     return sb.data;
@@ -1984,7 +1923,6 @@ char *gen_structlit(CG *cg, Expr *e) {
     StrBuf stores;
     sb_init(&stores);
     sb_append(&sb, "({ ");
-    int ambient_mark = cg->ambient_count;
     int seq_id = cg->tmp_id++;
     for (int j = 0; j < e->as.structlit.nfields; j++) {
         int fi = -1;
@@ -1998,8 +1936,7 @@ char *gen_structlit(CG *cg, Expr *e) {
         cg->expect = saved;
         v = maybe_cast(cg, sd->ftypes[fi], vt, v);
         const char *fc = ctype_of(cg, sd->ftypes[fi]);
-        char *vname = sequence_one(cg, seq_id, j, fc, sd->ftypes[fi], v,
-                                   e->as.structlit.vals[j], &sb);
+        char *vname = sequence_one(seq_id, j, fc, v, &sb);
         if (type_is_rc_managed(cg, sd->ftypes[fi]) &&
             !expr_is_rc_fresh(e->as.structlit.vals[j])) {
             sb_append(&stores, xasprintf("%s((void *)%s); ", rc_retain_fn(sd->ftypes[fi]), vname));
@@ -2011,7 +1948,6 @@ char *gen_structlit(CG *cg, Expr *e) {
                   xasprintf("_sl_s%s%s = %s; ",
                             dot, sanitize_ident(sd->fields[fi]), vname));
     }
-    cg->ambient_count = ambient_mark;
     if (is_gc) {
         if (arena_here) {
             sb_append(&sb,
@@ -2069,9 +2005,8 @@ char *gen_index(CG *cg, Expr *e) {
     StrBuf prelude;
     sb_init(&prelude);
     int seq_id = cg->tmp_id++;
-    int ambient_mark = cg->ambient_count;
     char *b = gen_expr(cg, e->as.index.base);
-    b = sequence_one(cg, seq_id, 0, bc, bt, b, e->as.index.base, &prelude);
+    b = sequence_one(seq_id, 0, bc, b, &prelude);
 
     if (is_map(bt)) {
         /* the index sequences at the map's own KEY ctype, not a fixed
@@ -2086,9 +2021,8 @@ char *gen_index(CG *cg, Expr *e) {
         const char *vc = ctype_of(cg, v);
         const char *ikt = infer_type(cg, e->as.index.index);
         char *ix = maybe_cast(cg, k, ikt, gen_expr(cg, e->as.index.index));
-        ix = sequence_one(cg, seq_id, 1, kc, k, ix, e->as.index.index,
+        ix = sequence_one(seq_id, 1, kc, ix,
                           &prelude);
-        cg->ambient_count = ambient_mark;
         int id = cg->tmp_id++;
         char *at = panic_at(cg, e->line);
         char *miss = map_miss_call(cg, k, xasprintf("_sl_k%d", id), at);
@@ -2115,9 +2049,7 @@ char *gen_index(CG *cg, Expr *e) {
             prelude.data, kc, id, ix, id, b, id, id, miss, vc, id);
     }
     char *i = gen_expr(cg, e->as.index.index);
-    i = sequence_one(cg, seq_id, 1, map_type("int"), "int", i,
-                     e->as.index.index, &prelude);
-    cg->ambient_count = ambient_mark;
+    i = sequence_one(seq_id, 1, map_type("int"), i, &prelude);
     if (is_bytes(bt)) {
         char *at = panic_at(cg, e->line);
         return xasprintf("({ %ssl_bytes_at(%s, %s, %s); })",
@@ -2176,14 +2108,11 @@ char *gen_slice(CG *cg, Expr *e) {
      * protected across their own execution. */
     StrBuf prelude;
     sb_init(&prelude);
-    int ambient_mark = cg->ambient_count;
     int id = cg->tmp_id++;
     char *base_name = xasprintf("_sl_b%d", id);
     sb_append(&prelude,
               xasprintf("%s %s = %s; ", bc, base_name,
                         gen_expr(cg, e->as.slice.base)));
-    expr_tmp_register(cg, e->as.slice.base, base_name, bt);
-    ambient_root_push(cg, base_name);
 
     char *start = e->as.slice.start ? gen_expr(cg, e->as.slice.start)
                                     : xstrdup("0");
@@ -2194,11 +2123,8 @@ char *gen_slice(CG *cg, Expr *e) {
     if (e->as.slice.inclusive)
         end = xasprintf("(%s + 1)", end);
     int seq_id = cg->tmp_id++;
-    start = sequence_one(cg, seq_id, 0, map_type("int"), "int", start,
-                         e->as.slice.start, &prelude);
-    end = sequence_one(cg, seq_id, 1, map_type("int"), "int", end,
-                       e->as.slice.end, &prelude);
-    cg->ambient_count = ambient_mark;
+    start = sequence_one(seq_id, 0, map_type("int"), start, &prelude);
+    end = sequence_one(seq_id, 1, map_type("int"), end, &prelude);
     return xasprintf("({ %s%s(%s, %s, %s); })", prelude.data,
                      is_bytes(bt)  ? "sl_bytes_slice"
                      : is_wire(bt) ? "sl_wire_slice"
@@ -2237,7 +2163,6 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
     StrBuf prelude;
     sb_init(&prelude);
     int seq_id = n > 1 ? cg->tmp_id++ : -1;
-    int ambient_mark = cg->ambient_count;
     for (int i = 0; i < n; i++) {
         const char *ti = infer_type(cg, e->as.list.elems[i]);
         char *el = gen_expr(cg, e->as.list.elems[i]);
@@ -2245,10 +2170,9 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
         /* A constant has no evaluation order to keep: it goes straight
          * into the initializer, so a table of numbers is not one C
          * temporary per cell. */
-        names[i] = sequence_one(cg, is_const_literal(e->as.list.elems[i]) ? -1 : seq_id,
-                                i, ec, t0, el, e->as.list.elems[i], &prelude);
+        names[i] = sequence_one(is_const_literal(e->as.list.elems[i]) ? -1 : seq_id,
+                                i, ec, el, &prelude);
     }
-    cg->ambient_count = ambient_mark;
     cg->expect = outer;
 
     StrBuf sb;
@@ -2478,12 +2402,7 @@ char *gen_expr(CG *cg, Expr *e) {
              * returning: _sl_qN is scoped to this ({ ... }) block
              * alone, so leaving it on ambient past this point would
              * dangle for whatever generates next. */
-            int ambient_mark = cg->ambient_count;
             char *qname = xasprintf("_sl_q%d", id);
-            if (type_has_gc_roots(cg, lt)) {
-                expr_tmp_register(cg, e->as.binary.lhs, qname, lt);
-                ambient_push_value_roots(cg, qname, lt);
-            }
             if (is_opt(lt)) {
                 char *inner = opt_inner(lt);
                 const char *oc = ctype_of(cg, lt);
@@ -2493,7 +2412,6 @@ char *gen_expr(CG *cg, Expr *e) {
                 char *b = gen_expr(cg, e->as.binary.rhs);
                 cg->expect = saved;
                 b = maybe_cast(cg, inner, rt, b);
-                cg->ambient_count = ambient_mark;
                 if ((type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
                     char *lh_ret = "";
                     char *rh_ret = "";
@@ -2530,7 +2448,6 @@ char *gen_expr(CG *cg, Expr *e) {
             char *b = gen_expr(cg, e->as.binary.rhs);
             cg->expect = saved;
             b = maybe_cast(cg, tv, rt, b);
-            cg->ambient_count = ambient_mark;
             if ((type_is_rc_managed(cg, tv) || type_is_rc_value(cg, tv) ||
                  (expr_is_rc_fresh(e->as.binary.lhs) &&
                   (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))))) {
@@ -2605,14 +2522,10 @@ char *gen_expr(CG *cg, Expr *e) {
             StrBuf prelude;
             sb_init(&prelude);
             int seq_id = cg->tmp_id++;
-            int ambient_mark = cg->ambient_count;
             char *a = gen_expr(cg, e->as.binary.lhs);
-            a = sequence_one(cg, seq_id, 0, bc, "bytes", a,
-                             e->as.binary.lhs, &prelude);
+            a = sequence_one(seq_id, 0, bc, a, &prelude);
             char *b = gen_expr(cg, e->as.binary.rhs);
-            b = sequence_one(cg, seq_id, 1, bc, "bytes", b,
-                             e->as.binary.rhs, &prelude);
-            cg->ambient_count = ambient_mark;
+            b = sequence_one(seq_id, 1, bc, b, &prelude);
             /* A temporary operand (f() + b) is only read. */
             char *rel = xasprintf(
                 "%s%s", rc_tmp_release(cg, e->as.binary.lhs, "bytes", a),
@@ -2629,14 +2542,10 @@ char *gen_expr(CG *cg, Expr *e) {
             StrBuf prelude;
             sb_init(&prelude);
             int seq_id = cg->tmp_id++;
-            int ambient_mark = cg->ambient_count;
             char *a = gen_expr(cg, e->as.binary.lhs);
-            a = sequence_one(cg, seq_id, 0, ac, lt, a,
-                             e->as.binary.lhs, &prelude);
+            a = sequence_one(seq_id, 0, ac, a, &prelude);
             char *b = gen_expr(cg, e->as.binary.rhs);
-            b = sequence_one(cg, seq_id, 1, ac, lt, b,
-                             e->as.binary.rhs, &prelude);
-            cg->ambient_count = ambient_mark;
+            b = sequence_one(seq_id, 1, ac, b, &prelude);
             /* The result takes its own reference to every element
                (sl_arr_concat); a temporary operand (xs[1..3] + ys) is
                only read. */
@@ -2678,7 +2587,6 @@ char *gen_expr(CG *cg, Expr *e) {
         int id = cg->tmp_id++;
         StrBuf prelude;
         sb_init(&prelude);
-        int ambient_mark = cg->ambient_count;
         sb_append(&prelude, xasprintf(
             "%s _sl_sa%d; "
             "_sl_sa%d.join = %s(sizeof(%s), %d); ",
@@ -2693,7 +2601,6 @@ char *gen_expr(CG *cg, Expr *e) {
                                 call->as.call.callee
                                     ? gen_expr(cg, call->as.call.callee)
                                     : gen_ident_name(cg, name, e->line)));
-        ambient_root_push(cg, xasprintf("_sl_sa%d.join", id));
         for (int i = 0; i < nargs; i++) {
             const char *saved = expect_push(cg, sig->param_slang[i]);
             const char *at = infer_type(cg, call->as.call.args[i]);
@@ -2714,17 +2621,11 @@ char *gen_expr(CG *cg, Expr *e) {
                           rc_store_retain(cg, sig->param_slang[i], sa,
                                           expr_is_rc_fresh(call->as.call.args[i])));
             }
-            ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
-                                     sig->param_slang[i]);
             /* A later argument with a call has this one live across it
              * (liveness pends the argument expression); its value is in
              * the spawn-args field, so that is the temp to root. Without
              * it `spawn f(mk(), mk())` died on "liveness-pending value
              * has no registered temp". */
-            if (type_has_gc_roots(cg, sig->param_slang[i]))
-                expr_tmp_register(cg, call->as.call.args[i],
-                                  xasprintf("_sl_sa%d.a%d", id, i),
-                                  sig->param_slang[i]);
         }
         move_consume(cg, call);
         /* A joined spawn (the spawner's next act is join_wait on it) runs
@@ -2749,7 +2650,6 @@ char *gen_expr(CG *cg, Expr *e) {
                   "_sl_sa%d.join; })",
                   task_ref, shape->tname, id, id, spawn_loc, id);
         char *result = wrap_safepoint(cg, e, "sl_join *", prelude.data, inner);
-        cg->ambient_count = ambient_mark;
         return result;
     }
     case EX_SWITCH: {

@@ -165,29 +165,6 @@ typedef struct {
     int cap;
 } VarTable;
 
-/* Tier 10: maps an EX_CALL argument Expr* to the C temp name gen_call
- * assigned it, so a LATER sibling argument's own call-site safepoint
- * bracket can reference an EARLIER sibling's already-materialized
- * value (the liveness pass's "pending" tracking, made concrete).
- * Append-only, scanned backward like VarTable/var_find -- codegen_
- * program runs gen_whole_program twice (dry run then real run), and
- * a backward scan naturally prefers the current pass's registration
- * without needing any per-function or per-pass reset. */
-typedef struct {
-    Expr *key;
-    char *name;
-    /* the value's slang type as sequenced: a safepoint reads it rather
-     * than re-inferring `key`, whose type can depend on the cg->expect
-     * it was generated under, not the one current at the safepoint */
-    const char *type;
-} ExprTmp;
-
-typedef struct {
-    ExprTmp *items;
-    int count;
-    int cap;
-} ExprTmpTable;
-
 typedef struct {
     char *name;
     char *pkg;               /* owning package name */
@@ -460,28 +437,6 @@ struct CG {
     int *var_scopes;
     int var_scope_sp;
     int var_scope_cap;
-    ExprTmpTable expr_tmps;
-    /* Tier 10: a single global stack (shared across every nesting
-     * level, save/restored per gen_call the same way cg->expect is)
-     * of C temp names an EARLIER sibling argument of a call currently
-     * being generated has already materialized. Closes a gap
-     * liveness.c itself doesn't cover: its pending-value tracking
-     * (Expr.live_set) deliberately excludes bare-identifier arguments
-     * (a named local doesn't need an anonymous "pending" marker, only
-     * a stable slot -- see liveness.c's is_bare_ident), which is
-     * correct for the pass's own per-statement backward analysis but
-     * leaves nothing protecting that local across a *later sibling's*
-     * own nested call within the same argument list (`combine(xs,
-     * baz())` -- xs must survive baz()'s call, but baz()'s own
-     * live_set, seeded from process_children_reverse, doesn't know
-     * about xs at all). gen_call pushes every argument's temp name
-     * here unconditionally (not just bare idents) as it registers it,
-     * so any nested call generated for a later sibling can fold the
-     * current contents into its own safepoint bracket alongside its
-     * real live_set -- a strict superset, safe even where it's
-     * redundant with an already-pending-tracked entry. */
-    char **ambient_roots;
-    int ambient_count, ambient_cap;
     SigTable sigs;
     GlobTable globs;
     ImportTable imports;
@@ -874,11 +829,6 @@ void emit_elem_ops_decl(CG *cg);
 void emit_elem_ops_table(CG *cg);
 void emit_elem_ops_register(CG *cg);
 int struct_has_gc_fields(CG *cg, StructDef *sd);
-int count_gc_root_exprs(CG *cg, const char *slang_t);
-void append_gc_roots_of(CG *cg, StrBuf *sb, const char *c_expr,
-                        const char *slang_t, int *wrote);
-int count_named_gc_roots(CG *cg, const char *name);
-void append_named_gc_roots(CG *cg, StrBuf *sb, const char *name, int *wrote);
 int struct_type_is_gc(CG *cg, const char *t);
 const char *struct_access(CG *cg, const char *t);
 StructDef *struct_of_type(CG *cg, const char *t);
@@ -914,15 +864,8 @@ void var_scope_push(CG *cg);
 void var_scope_pop(CG *cg);
 void var_redecl_check(CG *cg, const char *name, int line);
 VarSym *var_find(CG *cg, const char *name);
-void expr_tmp_register(CG *cg, Expr *e, const char *name, const char *type);
-const char *expr_tmp_find(CG *cg, Expr *e);
-void ambient_root_push(CG *cg, const char *name);
-void ambient_push_value_roots(CG *cg, const char *expr, const char *t);
-void ambient_push_guarded_value_roots(CG *cg, const char *guard, const char *expr, const char *t);
-char *sequence_one(CG *cg, int seq_id, int idx, const char *ctype,
-                   const char *slang_type, char *text, Expr *expr_node,
+char *sequence_one(int seq_id, int idx, const char *ctype, char *text,
                    StrBuf *prelude);
-int safepoint_elidable(CG *cg, Expr *e);
 char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
                      const char *prelude, char *inner);
 FuncSig *sig_find_in(CG *cg, const char *pkg, const char *name);
@@ -1122,7 +1065,7 @@ void defer_emit_fn_decls_at(CG *cg, size_t decl_at);
 char *defer_uw_fn_decls(CG *cg, size_t decl_at, const char *sym);
 void defer_uw_emit_runner(CG *cg, const char *sym);
 void defer_collect_fn_defers(CG *cg, Block *b);
-void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr);
+void emit_defers_exit(CG *cg);
 void defer_add_borrow_var(CG *cg, DeferInfo *d, const char *rname, int line);
 int expr_lvalue_for_borrow(Expr *e);
 int block_leaves_scope(CG *cg, Block *b);

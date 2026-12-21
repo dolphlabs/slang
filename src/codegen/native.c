@@ -385,7 +385,6 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
     int uw_first = -1;
-    int ambient_mark = cg->ambient_count;
     for (int i = 0; i < nargs; i++) {
         if (i)
             sb_append(&sb, ", ");
@@ -428,8 +427,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
             cast_t = !strcmp(pkg, "time") ? "int" : "i32";
             a = maybe_cast(cg, cast_t, at, a);
         }
-        a = sequence_one(cg, seq_id, i, ctype_of(cg, cast_t), cast_t, a,
-                         e->as.call.args[i], &prelude);
+        a = sequence_one(seq_id, i, ctype_of(cg, cast_t), a, &prelude);
         if (e->as.call.args[i]->kind != EX_STRING &&
             (converted || expr_is_rc_fresh(e->as.call.args[i]))) {
             if (type_is_rc_managed(cg, cast_t))
@@ -472,7 +470,6 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                 ctype_of(cg, inner), id, id, call, rc, id, id, id, id, id, id,
                 id));
             char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
-            cg->ambient_count = ambient_mark;
             return result;
         }
     }
@@ -515,6 +512,5 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
      * a stress test forcing a real collection through push/chan_send/
      * has/del (expr.c). */
     char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
-    cg->ambient_count = ambient_mark;
     return result;
 }
