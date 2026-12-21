@@ -1,0 +1,10 @@
+spawned 2
+noisy 100000
+noisy 80000
+noisy 60000
+noisy 40000
+noisy 20000
+noisy 100000
+walked 200000
+chan 450007
+main 2

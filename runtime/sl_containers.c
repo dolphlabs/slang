@@ -185,7 +185,12 @@ static void sl_chan_take(sl_chan *c, void *out) {
 
 /* Wait-list helpers, shared by chan, mutex and select. All three park
  * their blocked tasks the same way. */
+/* A node is on its task's stack, so its task's stack is pinned while
+ * another thread can reach it: from the push until the waker is done
+ * with it (the end of sl_waiter_wake), or until its own task takes it
+ * back off (sl_wl_remove). */
 static void sl_wl_push(sl_waiter **head, sl_waiter **tail, sl_waiter *w) {
+    atomic_fetch_add_explicit(&w->task->stack_pinned, 1, memory_order_acq_rel);
     w->next = NULL;
     if (*tail) (*tail)->next = w; else *head = w;
     *tail = w;
@@ -208,6 +213,8 @@ static void sl_wl_remove(sl_waiter **head, sl_waiter **tail,
             *pp = w->next;
             if (*tail == w) *tail = prev;
             w->next = NULL;
+            atomic_fetch_sub_explicit(&w->task->stack_pinned, 1,
+                                      memory_order_acq_rel);
             return;
         }
         prev = *pp;
@@ -246,7 +253,7 @@ typedef struct sl_select {
  * and returns 1 anyway -- the claim is enough, because the selecting
  * task checks `woken` under this same lock before deciding to park, and
  * will skip the park and re-poll instead. */
-static int sl_waiter_wake(sl_waiter *w) {
+static int sl_waiter_wake_node(sl_waiter *w) {
     struct sl_select *s = w->sel;
     if (!s) {
         sl_task_resume(w->task);
@@ -265,6 +272,15 @@ static int sl_waiter_wake(sl_waiter *w) {
     pthread_mutex_unlock(&s->mu);
     sl_task_resume(s->task);
     return 1;
+}
+
+/* The node, and a select's bookkeeping, are read before the pin is let
+   go: once it is, the task's stack may move. */
+static int sl_waiter_wake(sl_waiter *w) {
+    sl_task *owner = w->task;
+    int r = sl_waiter_wake_node(w);
+    atomic_fetch_sub_explicit(&owner->stack_pinned, 1, memory_order_acq_rel);
+    return r;
 }
 
 /* Hand the value to the first waiter that can actually take it. A
