@@ -48,17 +48,16 @@ consume the shim exactly like any other C library above.
 
 **Safety notes:**
 
-- The collector is precise for slang values rooted at safepoints. A
-  slang value whose *only* remaining reference lives in memory the GC
-  cannot scan (possible with some C libraries) can be collected while
-  C still holds it. Keep a live slang-side reference for the duration
-  of any call that retains a pointer beyond that call.
+- A pointer handed to C is not counted. A slang value whose *only*
+  remaining reference lives in C memory is freed when its last slang
+  reference goes, while C still holds it. Keep a live slang-side
+  reference for as long as C may use any pointer it retains beyond the
+  call.
 - Callback function pointers — C calling back into slang — aren't
   supported yet.
-- **Safe OS-stack switching for `extern fn`.** A task's stack starts at
-  8KB and grows only at slang checkpoints, which C code has none of. To
-  keep deep C recursion or large C stack frames from overflowing into
-  the guard page or corrupting the heap, every `extern fn` call
+- **Safe OS-stack switching for `extern fn`.** A task's stack is moved
+  when it grows, which C code holding pointers into it cannot survive. To
+  keep deep C recursion or large C stack frames off it, every `extern fn` call
   automatically switches onto the current OS worker thread's native
   stack (`SL_RT_OS_STACK` on workers, or `main`'s stack) inside a
   preemption-disabled bracket and switches back on return. The task's
