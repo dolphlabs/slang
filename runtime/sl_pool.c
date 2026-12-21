@@ -1260,7 +1260,15 @@ static uintptr_t sl_fatal_image_base = 0;
 static uintptr_t sl_fatal_text_lo = 0;
 static uintptr_t sl_fatal_text_hi = 0;
 
+static int sl_stack_fault_grow(sl_task *t, ucontext_t *uc, uintptr_t addr);
+
 static void sl_fatal_handler(int sig, siginfo_t *si, void *uctx_raw) {
+    /* A task running into its stack's guard page: grow the stack and run
+       the faulting instruction again. Bare TLS read, as below. */
+    if ((sig == SIGSEGV || sig == SIGBUS) &&
+        sl_stack_fault_grow(sl_rt_current_task, (ucontext_t *)uctx_raw,
+                            (uintptr_t)si->si_addr))
+        return;
     char buf[320];
     size_t n = 0, cap = sizeof(buf);
     uintptr_t addr = (uintptr_t)si->si_addr;
@@ -1409,6 +1417,124 @@ static int sl_uctx_pc_sp(ucontext_t *uctx, uintptr_t *out_pc,
     *out_sp = 0;
     return 0;
 #endif
+}
+
+/* A task's stack grown from the fault its guard page raised (the fatal
+ * handler): what sl_task_grower_entry does at a checkpoint, done in the
+ * handler instead, so a function needs no check of its own on entry and
+ * a recursion grows its stack like a loop does. The handler runs on the
+ * thread's alternate stack, with the task stopped at the faulting
+ * instruction: the stack is copied to the top of a bigger mapping, every
+ * word on it and every saved register that points into the old one is
+ * translated, and returning re-runs the instruction on the new stack.
+ * Only mmap, munmap and plain memory operations, all safe in a signal
+ * handler: the interrupted code may hold any lock, malloc's included.
+ *
+ * It refuses -- and the fault is fatal, as it always was -- when the
+ * fault is not in the current task's guard page, when the task is not
+ * running on its own stack, or when another thread can reach into this
+ * stack right now (stack_pinned: a channel, mutex or select waiter).
+ * Vector registers are not translated: a stack address held only in one
+ * would go stale. Not used under ASan or TSan, which install their own
+ * handlers (SL_STACK_ENTRY_CHECK checks on entry there instead). */
+static uintptr_t sl_sfg_xlate(uintptr_t p, uintptr_t lo, uintptr_t top,
+                              uintptr_t ntop) {
+    if (p < lo || p >= top)
+        return p;
+    return ntop - (top - p);
+}
+
+static int sl_stack_fault_grow(sl_task *t, ucontext_t *uc, uintptr_t addr) {
+    if (!t || !t->raw_base || !t->stack_base)
+        return 0;
+    uintptr_t raw = (uintptr_t)t->raw_base;
+    uintptr_t base = (uintptr_t)t->stack_base;
+    size_t old_size = t->stack_size;
+    uintptr_t top = base + old_size;
+    if (addr < raw || addr >= base)
+        return 0;
+    uintptr_t pc, sp;
+    if (!sl_uctx_pc_sp(uc, &pc, &sp))
+        return 0;
+    (void)pc;
+    if (sp < raw || sp >= top)
+        return 0;
+    if (atomic_load_explicit(&t->stack_pinned, memory_order_acquire) != 0)
+        return 0;
+    uintptr_t low = sp < addr ? sp : addr;
+    size_t need = (size_t)(top - low) + 2 * (size_t)SL_TASK_GUARD_MARGIN + 65536;
+    size_t new_size = old_size * 2;
+    while (new_size < need)
+        new_size *= 2;
+    void *nraw = sl_stack_map(&new_size);
+    if (!nraw)
+        return 0;
+    uintptr_t ntop = (uintptr_t)nraw + sl_stack_page() + new_size;
+    uintptr_t ncopy = ntop - old_size;
+    memcpy((void *)ncopy, (void *)base, old_size);
+    /* From the translated sp, less x86_64's 128-byte red zone, which a
+       leaf may be using below it; below the copy is fresh memory. */
+    uintptr_t lo = sl_sfg_xlate(sp, raw, top, ntop);
+    lo = (lo - 128) & ~(uintptr_t)(sizeof(void *) - 1);
+    if (lo < ncopy)
+        lo = ncopy;
+    for (uintptr_t a = lo; a + sizeof(void *) <= ntop; a += sizeof(void *)) {
+        uintptr_t v;
+        memcpy(&v, (void *)a, sizeof v);
+        uintptr_t nv = sl_sfg_xlate(v, raw, top, ntop);
+        if (nv != v)
+            memcpy((void *)a, &nv, sizeof nv);
+    }
+#define SL_SFG(r) ((r) = sl_sfg_xlate((uintptr_t)(r), raw, top, ntop))
+#if defined(__APPLE__) && defined(__x86_64__)
+    {
+        _STRUCT_X86_THREAD_STATE64 *ss = &uc->uc_mcontext->__ss;
+        SL_SFG(ss->__rax); SL_SFG(ss->__rbx); SL_SFG(ss->__rcx);
+        SL_SFG(ss->__rdx); SL_SFG(ss->__rdi); SL_SFG(ss->__rsi);
+        SL_SFG(ss->__rbp); SL_SFG(ss->__rsp); SL_SFG(ss->__r8);
+        SL_SFG(ss->__r9); SL_SFG(ss->__r10); SL_SFG(ss->__r11);
+        SL_SFG(ss->__r12); SL_SFG(ss->__r13); SL_SFG(ss->__r14);
+        SL_SFG(ss->__r15);
+    }
+#elif defined(__APPLE__) && defined(__aarch64__)
+    {
+        for (int i = 0; i < 29; i++)
+            SL_SFG(uc->uc_mcontext->__ss.__x[i]);
+        uintptr_t fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(
+            uc->uc_mcontext->__ss);
+        uintptr_t nsp = sl_sfg_xlate(sp, raw, top, ntop);
+        __darwin_arm_thread_state64_set_fp(uc->uc_mcontext->__ss,
+                                           sl_sfg_xlate(fp, raw, top, ntop));
+        __darwin_arm_thread_state64_set_sp(uc->uc_mcontext->__ss, nsp);
+    }
+#elif defined(__linux__) && defined(__x86_64__)
+    {
+        const int regs[] = { REG_R8, REG_R9, REG_R10, REG_R11, REG_R12,
+                             REG_R13, REG_R14, REG_R15, REG_RDI, REG_RSI,
+                             REG_RBP, REG_RBX, REG_RDX, REG_RAX, REG_RCX,
+                             REG_RSP };
+        for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+            SL_SFG(uc->uc_mcontext.gregs[regs[i]]);
+    }
+#elif defined(__linux__) && defined(__aarch64__)
+    {
+        for (int i = 0; i < 31; i++)
+            SL_SFG(uc->uc_mcontext.regs[i]);
+        SL_SFG(uc->uc_mcontext.sp);
+    }
+#else
+    sl_stack_unmap(nraw, new_size);
+    return 0;
+#endif
+#undef SL_SFG
+    t->recover = (sl_recover *)sl_sfg_xlate((uintptr_t)t->recover, raw, top, ntop);
+    t->uw_top = (sl_uw_frame *)sl_sfg_xlate((uintptr_t)t->uw_top, raw, top, ntop);
+    sl_stack_unmap(t->raw_base, old_size);
+    t->raw_base = nraw;
+    t->stack_base = (void *)(ntop - new_size);
+    t->stack_size = new_size;
+    t->grows_seen++;
+    return 1;
 }
 
 static void sl_preempt_text_range_init(void) {

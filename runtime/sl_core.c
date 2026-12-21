@@ -262,6 +262,10 @@ typedef struct sl_task {
                                 (runtime_net.c), so a ready task leaves it
                                 in O(1); `next` is its forward link */
     int on_wq;               /* on a reactor waiter list now */
+    _Atomic int stack_pinned; /* waiters on this stack that another thread
+                                 can reach (sl_wl_push to the end of
+                                 sl_waiter_wake): its stack must not move
+                                 under them (sl_stack_fault_grow) */
     sl_t2_arena t2_arena;    /* Tier 2 per-task bump-pointer arena */
     int wait_fd;             /* the (fd, direction) of its reactor wait, */
     int wait_rw;             /* so leaving by deadline frees its slot */
@@ -1809,6 +1813,12 @@ SL_API_INLINE void sl_rt_checkpoint(void) {
     sl_rt_maybe_yield_t(sl_rt_cur());
 }
 
+/* A slang function's entry under ASan or TSan (SL_STACK_ENTRY_CHECK): the
+ * stack check alone, no yield. */
+SL_API_INLINE void sl_rt_stack_check(sl_task *t) {
+    sl_rt_stack_and_gc(t);
+}
+
 /* The current task of a generated slang function, read through
  * sl_rt_cur() at most once per call and kept in the function's own
  * `_sl_self` (codegen declares it NULL at entry). Every bracket used to
@@ -1821,6 +1831,23 @@ SL_API_INLINE void sl_rt_checkpoint(void) {
  * no bracket -- a fast path, an early return -- pays no read at all. */
 /* SL_DEV_DECL_BEGIN */
 #define SL_SELF() (_sl_self ? _sl_self : (_sl_self = sl_rt_cur()))
+/* A task's stack grows when it runs into its guard page (sl_stack_fault_grow,
+ * sl_pool.c), so a slang function needs no check on entry -- except under
+ * ASan and TSan, which install their own fault handlers in place of the
+ * runtime's: there every function but a leaf checks on entry
+ * (sl_rt_stack_check), which costs a task lookup a call. */
+#if defined(__SANITIZE_ADDRESS__) || defined(SL_TSAN)
+#define SL_STACK_ENTRY_CHECKS 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SL_STACK_ENTRY_CHECKS 1
+#endif
+#endif
+#ifdef SL_STACK_ENTRY_CHECKS
+#define SL_STACK_ENTRY_CHECK() sl_rt_stack_check(SL_SELF())
+#else
+#define SL_STACK_ENTRY_CHECK() ((void)0)
+#endif
 /* SL_DEV_DECL_END */
 
 /* Tier 11 third slice: a panicking spawned task no longer ends its
