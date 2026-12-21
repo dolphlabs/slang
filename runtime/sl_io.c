@@ -34,10 +34,9 @@
  *     one read and the next call reads again, as in a shell.
  *
  * Concurrency: the buffer is guarded by a mutex held only for short,
- * allocation-free critical sections -- never across a wait or a GC
- * allocation (a collector waiting for this thread to reach a safepoint
- * while another thread holds the mutex and waits for the collector would
- * deadlock). Two tasks reading stdin at once are memory-safe but get
+ * allocation-free critical sections -- never across a wait or a
+ * runtime allocation, whose checkpoint can switch the task out (another
+ * task on this thread taking the mutex would then deadlock). Two tasks reading stdin at once are memory-safe but get
  * interleaved chunks; give stdin to one task.
  *
  * The buffer is malloc'd and capped, so unbounded input cannot exhaust
@@ -58,9 +57,8 @@ static size_t sl_io_scanned = 0;
 /* ---- result construction ---- */
 
 static sl_res_opt_str__str *sl_io_res_line(char *s, bool present) {
-    /* s (GC memory) is live across the result's allocation, so it is
-     * rooted for it. The opt is held by value inside the result, so this
-     * is the only allocation. */
+    /* The opt is held by value inside the result, so this is the only
+     * allocation; the result takes over s's reference. */
     sl_res_opt_str__str *r;
     {
         sl_rt_checkpoint();
@@ -129,8 +127,8 @@ static int sl_io_append_locked(const unsigned char *p, size_t n) {
     return 0;
 }
 
-/* Take the next line out of the buffer into a malloc'd copy (GC memory
- * cannot be allocated under the mutex -- see the header). `final` also
+/* Take the next line out of the buffer into a malloc'd copy (runtime
+ * memory is not allocated under the mutex -- see the header). `final` also
  * accepts unterminated data as the last line.
  * Returns 1 with the line and its length set, 0 when there is no complete line, -1 on
  * out of memory. */
@@ -597,8 +595,7 @@ static int sl_io_winsize(struct winsize *ws) {
 }
 
 static sl_opt_int *sl_io_opt_int(bool has, long long v) {
-    /* no tracer: an opt of a scalar holds no GC pointers, so the compiler
-       emits none for it */
+    /* an opt of a scalar holds no counted pointers: nothing to drop */
     sl_opt_int *o = (sl_opt_int *)sl_alloc(sizeof(sl_opt_int));
     o->has = has;
     o->v = has ? v : 0;

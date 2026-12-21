@@ -16,7 +16,7 @@
  * Shape follows sl_sql.c: compile returns an opaque rawptr handle in
  * a result[rawptr, str], every compile failure carries a descriptive
  * message ("missing )", "nothing to repeat at offset 3"), and the
- * handle is malloc'd, never GC-owned -- released by regex.free.
+ * handle is malloc'd, never reference-counted -- released by regex.free.
  * Subjects are always matched with an explicit length, so a `bytes`
  * containing NUL matches correctly rather than being cut short.
  *

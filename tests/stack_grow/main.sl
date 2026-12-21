@@ -3,9 +3,9 @@
 // GC pointer) that must stay live ACROSS the recursive call (used again
 // after it returns), so wrap_safepoint (core.c) actually brackets every
 // level with sl_rt_safepoint_enter/exit -- that's the only place the
-// guard-margin check (runtime_core.c) and sl_task_stack_grow
-// (runtime_sched.c) get exercised. The default initial task stack is
-// 65536 bytes (SL_TASK_INITIAL_STACK_SIZE, runtime_sched.c); this
+// guard-margin check (sl_core.c) and sl_task_stack_grow
+// (sl_sched.c) get exercised. The default initial task stack is
+// 65536 bytes (SL_TASK_INITIAL_STACK_SIZE, sl_sched.c); this
 // recurses far deeper than that could possibly hold unrelocated, so
 // growth here is certain, not probabilistic, and deep enough to cross
 // several doublings, not just one -- the same "more than once" case the

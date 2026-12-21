@@ -2,7 +2,7 @@
  * net.tls_*) -- see native.c's native_check/native_gen for the
  * table-driven dispatch these plug into, and internal.h for the
  * NatSig/NatArgKind types. is_tls entries gate TLS_RUNTIME
- * (runtime_tls.c) plus the -lssl/-lcrypto link flags. */
+ * (sl_tls.c) plus the -lssl/-lcrypto link flags. */
 
 #include "../internal.h"
 

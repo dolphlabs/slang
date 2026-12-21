@@ -19,10 +19,10 @@
  * bad input rather than repair it calls valid() first.
  *
  * Structure. The algorithms run over uint32 code-point buffers
- * (sl_uc_buf), with no GC involvement, which is what lets the C
+ * (sl_uc_buf), with no runtime allocation, which is what lets the C
  * conformance test (tests/runtime/test_unicode.c) drive them with the
  * full NormalizationTest.txt. The sl_unicode_* entry points at the end
- * decode, run a pipeline, and make one GC allocation for the result.
+ * decode, run a pipeline, and make one runtime allocation for the result.
  * Scratch buffers start on the C stack (a few dozen bytes each) and
  * move to malloc for anything longer; malloc and free are preempt-bracketed (AGENTS.md: a task
  * preempted inside the allocator abandons its lock).
@@ -190,7 +190,7 @@ static void sl_uc_buf_free(sl_uc_buf *b) {
 }
 
 /* Make room for `extra` more code points. Out of memory is fatal, the
- * same as for a GC allocation: there is no partial answer to return. */
+ * same as for a runtime allocation: there is no partial answer to return. */
 static void sl_uc_buf_reserve(sl_uc_buf *b, size_t extra) {
     if (b->len + extra <= b->cap) return;
     size_t cap = b->cap;
@@ -422,7 +422,7 @@ static bool sl_uc_same(const sl_uc_buf *b, const unsigned char *p, size_t n) {
 
 /* ---- results -------------------------------------------------------------- */
 
-/* One GC allocation: the str for b's code points. */
+/* One allocation: the str for b's code points. */
 static char *sl_uc_to_str(const sl_uc_buf *b) {
     size_t n = 0;
     for (size_t i = 0; i < b->len; i++) n += sl_uc_utf8_len(b->p[i]);
@@ -486,8 +486,7 @@ SL_API long long sl_unicode_count(const char *s) {
 /* The code points of s, invalid subparts as U+FFFD (65533). */
 SL_API sl_arr *sl_unicode_runes(const char *s) {
     size_t n = s ? strlen(s) : 0;
-    /* numbers only: pointer-free, so the collector never scans the
-       elements; sized once from the count */
+    /* numbers only, nothing to retain; sized once from the count */
     sl_arr *out = sl_arr_new(sizeof(long long), SL_ELEM_NOPTR);
     sl_arr_reserve(out, sl_unicode_count(s) + 1);
     const unsigned char *p = (const unsigned char *)s;

@@ -4,9 +4,8 @@
  * All of it is pure computation over memory slang already owns -- no
  * syscalls, no libc call that allocates or takes a lock -- so like
  * sl_strings.c and unlike sl_os.c / sl_sql.c none of it needs a preempt
- * bracket. The one exception is sl_encoding_query_keys, which builds a
- * list through sl_arr_push and is bracketed with a safepoint where it
- * allocates, exactly as sl_strings_split is.
+ * bracket. sl_encoding_query_keys, which builds a list through
+ * sl_arr_push, takes a checkpoint on entry, as sl_strings_split does.
  *
  * ---- str vs bytes, and why %00 is an error -------------------------
  *
@@ -62,8 +61,7 @@ static const char SL_ENC_B64_URL[] =
 /* ---- result/opt constructors ---------------------------------------
  *
  * Same shape as sl_os.c's and sl_crypto.c's: allocate through
- * sl_alloc with the matching tracer so the value is collected like
- * any other, and copy the message with sl_strdup so a caller may keep
+ * sl_alloc, and copy the message with sl_strdup so a caller may keep
  * it after the frame that produced it is gone. */
 
 static sl_res_bytes_str *sl_enc_ok_bytes(sl_bytes *b) {
@@ -516,9 +514,8 @@ SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
     return o;
 }
 
-/* Bracketed for the same reason sl_strings_split is: sl_arr_push
-   allocates and can grow the backing store, and the partially-built
-   list is reachable only from this C frame. */
+/* A checkpoint on entry, as sl_strings_split takes: it allocates per
+   key. */
 SL_API sl_arr *sl_encoding_query_keys(const char *url) {
     sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     if (!url) return out;

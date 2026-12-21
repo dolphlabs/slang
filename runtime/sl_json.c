@@ -34,13 +34,12 @@ typedef struct {
 } sl_jparser;
 /* SL_DEV_DECL_END */
 
-/* Tier 11 eighth slice: bracketed entry-to-return -- vsnprintf/
- * snprintf's own libc implementation touches locale state behind an
- * internal, thread-affine lock, same vulnerability class as malloc/
- * free (see sl_alloc's own comment, runtime_gc.c, for the
- * concrete failure this closes: an async-preempted, migrated task
- * abandoning a libSystem lock mid-hold). sl_alloc's own call is
- * separately, transitively covered by its own bracket. */
+/* Bracketed entry-to-return -- vsnprintf/snprintf's own libc
+ * implementation touches locale state behind an internal, thread-affine
+ * lock, same vulnerability class as malloc/free (see sl_str_from_int,
+ * sl_containers.c, for the concrete failure this closes: an
+ * async-preempted, migrated task abandoning a libSystem lock mid-hold).
+ * sl_alloc's own call is separately covered by its own bracket. */
 static void sl_jerr(sl_jparser *p, const char *fmt, ...) {
     if (p->err) return;
     sl_rt_preempt_disable();
@@ -271,8 +270,8 @@ static int sl_jmatch_lit(sl_jparser *p, const char *lit) {
  *
  * The parse descends into arrays and objects with an explicit heap
  * stack, never C recursion, so nesting depth costs heap, not the
- * calling task's stack. Task stacks start at 8KB and grow only at slang
- * safepoints, which a C recursion never reaches, so a recursive descent
+ * calling task's stack. When task stacks started at 8 KB and grew only
+ * at checkpoints, which a C recursion never reaches, a recursive descent
  * here ran out of stack at a nesting of about 80, far below
  * SL_JSON_MAX_DEPTH.
  *
@@ -281,25 +280,18 @@ static int sl_jmatch_lit(sl_jparser *p, const char *lit) {
  * (tests/json_parity pins them), and a successful parse makes the same
  * allocations.
  *
- * GC. A collection cannot start inside this function on its own --
- * there is no safepoint in it, and sl_alloc only arms a pending flag
- * -- but an async preemption can suspend the task here while another
- * thread collects. That collection finds this task's live values only
- * by scanning its stack conservatively. So the frame stack below, which
- * is malloc'd and never scanned, must never be the only thing holding a
- * node: every container is linked into its parent the moment it opens
- * (an object reserves its member's slot, value NULL, when the key is
- * read), so everything parsed so far is reachable from `root`, a local.
- * A container can therefore be promoted mid-parse, and each later store
- * into it is followed by the write barrier (sl_jstore). */
+ * Ownership. The frame stack below never owns a node: every container
+ * is linked into its parent the moment it opens (an object reserves its
+ * member's slot, value NULL, when the key is read), so everything parsed
+ * so far is reachable from `root`, and a failure frees the partial tree
+ * with one sl_json_tree_free(root). */
 typedef struct {
     sl_json_val *v;   /* the array or object being filled */
     long long cap;    /* its items, or keys/vals, capacity */
 } sl_jframe;
 
-/* Make room for one more element or member of f->v. The owned buffers
- * take v's generation, and the bracket keeps that generation fixed from
- * the allocation to the store into v (sl_arr_reserve). */
+/* Make room for one more element or member of f->v. The buffers are
+ * realloc'd, so the call is bracketed like any libc allocation. */
 static void sl_jreserve(sl_jframe *f) {
     sl_json_val *v = f->v;
     long long len = v->kind == SL_JV_OBJ ? v->as.obj.len : v->as.arr.len;
@@ -562,8 +554,8 @@ SL_API const char *sl_json_kind_name(sl_json_val *v) {
 
 /* ---- json: error message helpers ---- */
 
-/* Tier 11 eighth slice: bracketed -- see sl_jerr's own comment above
- * for why (vsnprintf/snprintf's internal locale locking). */
+/* Bracketed -- see sl_jerr's own comment above for why
+ * (vsnprintf/snprintf's internal locale locking). */
 SL_API char *sl_json_errf(const char *fmt, ...) {
     sl_rt_preempt_disable();
     char buf[256];
@@ -627,9 +619,8 @@ SL_API bool sl_json_dec_str(sl_json_val *v, const char **out, char **err) {
  * trailing zeros; on input an optional fraction of up to 9 digits and a
  * "Z" or "+hh:mm"/"-hh:mm" offset (applied: the instant is stored in
  * UTC), "t"/"z"/a space accepted, a missing offset refused. In C rather
- * than a call into timez: a decoder holds what it has built so far only
- * in C locals, and a slang call is a safepoint where a collection would
- * not see them. The codegen wraps these per program in the struct's own
+ * than a call into timez, so a decoder calls no slang code while it
+ * holds what it has built so far in C locals. The codegen wraps these per program in the struct's own
  * C type (pkg_json/dispatch.c), since the runtime is emitted before it. */
 
 static long long sl_jt_days_from_civil(long long y, long long m, long long d) {
@@ -1446,8 +1437,8 @@ SL_API bool sl_jd_end(sl_jparser *p) {
  * A target type that contains itself (a struct holding opt[Self], [Self]
  * or map[str]Self, directly or through other types) is decoded by C
  * functions that recurse once per level of the data -- that is what
- * decoding a tree means -- and C recursion never reaches a safepoint, so
- * it never grows the task's stack. For those types only, codegen measures
+ * decoding a tree means -- and C recursion never reaches a checkpoint, so
+ * it never grows the task's stack there. For those types only, codegen measures
  * the input's nesting with sl_json_depth before decoding and passes it
  * here with `per_level`, the stack one level can cost (its derivation is
  * at json_level_bytes, src/codegen/pkg_json/dispatch.c). The stack grows
@@ -1974,7 +1965,7 @@ static void sl_json_enc_str_esc(const char *s, long long n, long long i,
     out->len += w - dst;
 }
 
-/* Tier 11 eighth slice: bracketed -- see sl_jerr's own comment
+/* Bracketed -- see sl_jerr's own comment
  * above for why (snprintf's internal locale locking). i64/u64 bypass it
  * entirely below with a digit loop: snprintf's locale lock is the reason
  * the bracket existed at all, and %lld pays a full format parse per

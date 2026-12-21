@@ -33,9 +33,8 @@ static sl_res_rawptr_str *sl_net_err_rawptr_take(char *msg) {
     return r;
 }
 
-/* Tier 11 eighth slice: the snprintf branch bracketed for the same
- * reason as sl_alloc's own comment (runtime_gc.c) -- locale-
- * internal locking. ERR_error_string_n itself not separately
+/* The snprintf branch is bracketed for libc's locale-internal
+ * locking (see sl_str_from_int, sl_containers.c). ERR_error_string_n itself not separately
  * addressed here: OpenSSL 1.1.0+'s error queue is thread-local, not
  * behind a shared lock, so it doesn't share the same crash-class
  * risk -- an async-preempted task migrating mid-call could still, in
@@ -1498,7 +1497,7 @@ static void sl_link_tls_unlock(sl_link_tls *t) {
     sl_rt_preempt_enable();
 }
 
-/* A fault's detail is not traced by the collector, so it must be static:
+/* A fault's detail is never retained or released, so it must be static:
  * OpenSSL's reason strings are (its own tables). Taking one drains the
  * error queue -- thread-local, so this runs on the thread that failed,
  * under the lock -- and the next failure then reports its own reason. */

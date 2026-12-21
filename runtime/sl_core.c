@@ -118,11 +118,11 @@ static int sl_rt_thread_spawn(pthread_t *th, void *(*fn)(void *), void *arg) {
     return rc;
 }
 
-/* Tier 11 sixth slice: set by the dedicated signal thread
+/* Set by the dedicated signal thread
  * (pkg_proc/runtime.c, only exists if 'proc' is imported) once a
  * real SIGTERM/SIGINT arrives via sigwait(); read by
  * proc.shutdown_requested() and by the reactor's own park loop
- * (pkg_net/runtime_net.c) to abort accept/recv/dial waits. Defined
+ * (runtime/sl_net.c) to abort accept/recv/dial waits. Defined
  * here, unconditionally, rather than in pkg_proc/runtime.c where it
  * conceptually belongs, for the same ordering reason as everything
  * else in this array: pkg_net's own runtime is emitted BEFORE
@@ -138,10 +138,10 @@ static int sl_rt_thread_spawn(pthread_t *th, void *(*fn)(void *), void *arg) {
  * async-signal-safety constraint applies here anymore. */
 static _Atomic int sl_rt_shutdown_flag = 0;
 
-/* Tier 11 sixth slice: a single, always-defined hook the signal
+/* A single, always-defined hook the signal
  * thread calls unconditionally (checking for NULL) on shutdown, so
  * it can nudge whichever parking primitives need an early wake --
- * today only the reactor (pkg_net/runtime_net.c, which sets this to
+ * today only the reactor (runtime/sl_net.c, which sets this to
  * its own nudge function in sl_reactor_start if 'net' is imported).
  * A program can import 'proc' without 'net' at all, in which case
  * pkg_net's own symbols are never emitted -- the signal thread
@@ -225,18 +225,12 @@ typedef struct sl_uw_frame {
  * address is NULL while the local is moved out. */
 #define SL_UW_DROP_BASE    (-16)
 
-/* Tier 11 first slice: the struct that will eventually be a real
- * scheduled task (src/codegen/runtime_sched.c has the rest of that
- * machinery -- context switch, growable stack, grow-and-relocate).
- * Defined here rather than there because sl_rt_safepoint_enter/exit
- * just below need sl_task's COMPLETE type at their own definition
- * site (they dereference ->safepoint_top), and runtime_sched.c is
- * emitted much later (after RUNTIME_GC and RUNTIME_CONTAINERS) --
- * a plain ordering requirement, not a change of ownership. For this
- * slice every OS thread (main, each spawned pthread) still gets
- * exactly one sl_task, created and torn down with the thread itself
- * (see sl_rt_register_thread, runtime_gc.c) -- no scheduler, no
- * second task, nothing behaviorally different from before. */
+/* A scheduled task (runtime/sl_sched.c has the rest of that
+ * machinery -- context switch, growable stack, grow-and-relocate;
+ * runtime/sl_pool.c the scheduler). Defined here rather than there
+ * because the inline checkpoint helpers below need sl_task's COMPLETE
+ * type at their own definition site, and sl_sched.c is emitted much
+ * later -- a plain ordering requirement, not a change of ownership. */
 typedef struct sl_task {
     void *stack_base;   /* 16-byte-aligned usable base -- may NOT be
                            what malloc() actually returned; see
@@ -244,7 +238,7 @@ typedef struct sl_task {
     void *raw_base;     /* the mmap() base for the current stack --
                            sl_stack_unmap() THIS, never stack_base
                            directly. stack_base sits ONE GUARD PAGE
-                           above it (sl_stack_map, runtime_sched.c), so
+                           above it (sl_stack_map, sl_sched.c), so
                            an overflow faults instead of silently
                            overwriting the next heap block. Historically
                            this was a malloc() return value, and the
@@ -257,9 +251,9 @@ typedef struct sl_task {
     size_t stack_size;
     void *rsp;
     int grows_seen;
-    struct sl_task *next;    /* primitive wait-list link, runtime_pool.c */
+    struct sl_task *next;    /* primitive wait-list link, sl_pool.c */
     struct sl_task *wq_prev; /* the reactor's waiter list is doubly linked
-                                (runtime_net.c), so a ready task leaves it
+                                (sl_net.c), so a ready task leaves it
                                 in O(1); `next` is its forward link */
     int on_wq;               /* on a reactor waiter list now */
     _Atomic int stack_pinned; /* waiters on this stack that another thread
@@ -275,7 +269,7 @@ typedef struct sl_task {
     void *entry_arg;
     unsigned char entry_arg_store[64];
     int entry_arg_owned;
-    int is_main;             /* Tier 11 fourth slice: task-scoped (not
+    int is_main;             /* Task-scoped (not
                                 thread-scoped) replacement for the old
                                 sl_rt_is_main_thread -- set once, only
                                 for main()'s own top-level task. A
@@ -286,7 +280,7 @@ typedef struct sl_task {
                                 joins the worker pool afterward, that
                                 stopped being true -- sl_rt_error
                                 below reads this per-TASK instead. */
-    int parked;              /* set by sl_task_park (runtime_pool.c)
+    int parked;              /* set by sl_task_park (sl_pool.c)
                                 right before switching out; read and
                                 cleared by sl_worker_after_switch
                                 right after switching back in. */
@@ -299,16 +293,17 @@ typedef struct sl_task {
                                 parked task is on BOTH a primitive-
                                 specific wait list (via `next`, e.g.
                                 a channel's own send/recv_waiters) AND
-                                this global GC registry (via this
-                                field) at the same time. */
+                                the parked registry (via this field)
+                                at the same time. */
     struct sl_task *parked_prev; /* the other half of parked_next, so a
                                 resume unlinks in O(1): the walk it
-                                replaced ran under sl_gc_mu, the lock
-                                every park takes, once per resume over
-                                every parked task -- at 512 connections
-                                that walk halved point's throughput. */
+                                replaced ran under the one registry
+                                lock every park took, once per resume
+                                over every parked task -- at 512
+                                connections that walk halved point's
+                                throughput. */
     int on_parked;              /* on sl_parked now */
-    long long sleep_deadline_ns; /* Tier 11 fifth slice: monotonic-ns
+    long long sleep_deadline_ns; /* Monotonic-ns
                                 absolute wake time -- meaningful only
                                 while this task is linked into
                                 sl_time_sleepers (pkg_time/runtime.c)
@@ -317,8 +312,7 @@ typedef struct sl_task {
     long long io_deadline_ns; /* absolute mono-ns; 0 means none.
                                 meaningful while parked on the net
                                 reactor wait list. */
-    long long run_start_ns;  /* Tier 11 seventh slice (cooperative)
-                                preemption): monotonic time this task's
+    long long run_start_ns;  /* (preemption) monotonic time this task's
                                 CURRENT stint on an OS thread began --
                                 set fresh by whoever switches INTO this
                                 task (sl_worker_run_loop's normal
@@ -330,7 +324,7 @@ typedef struct sl_task {
                                 sl_rt_maybe_yield -- see there. Per-task,
                                 not per-thread, so it travels correctly
                                 with a task that migrates OS threads. */
-    int preempted;           /* set by sl_task_yield_now (runtime_pool.c)
+    int preempted;           /* set by sl_task_yield_now (sl_pool.c)
                                 right before switching out; read and
                                 cleared by sl_worker_after_switch right
                                 after switching back in -- same shape as
@@ -342,21 +336,18 @@ typedef struct sl_task {
                                 only ever execute as the one currently-
                                 running task's own code, on its own
                                 OS thread, one at a time). */
-    _Atomic int preempt_disable_depth; /* Tier 11 eighth slice (async
-                                preemption): 0 = safe to async-preempt
+    _Atomic int preempt_disable_depth; /* 0 = safe to async-preempt
                                 this task right now. Incremented by
                                 sl_preempt_handler as part of a
                                 successful PC rewrite (before it
                                 returns) and decremented by the
                                 trampoline's own tail, as the LAST
                                 register-safe instant before its final
-                                jmp -- not any earlier, which the
-                                standalone spike's own review found
-                                still leaves a real, if narrow, re-
-                                entrancy window (see the Tier 11 plan's
-                                'Spike findings' section, Bug 1).
-                                Bracketed by every existing runtime
-                                function enumerated there (sl_alloc,
+                                jmp -- not any earlier, which still
+                                leaves a real, if narrow, re-entrancy
+                                window (see sl_preempt_trampoline_end,
+                                sl_sched.c). Bracketed by every runtime
+                                function that needs it (sl_alloc,
                                 sl_task_park/resume/yield_now,
                                 sl_task_stack_grow, sl_runq_push/
                                 pop_blocking, chan/reactor/time's own
@@ -367,7 +358,8 @@ typedef struct sl_task {
                                 sl_task_stack_init -- a task's virgin,
                                 never-yet-dispatched first stint has a
                                 real, empirically-reproduced vulnerable
-                                window of its own (Bug 2), closed the
+                                window of its own (see
+                                sl_task_stack_init), closed the
                                 same way a resumed task's window
                                 already is: held elevated until the
                                 task's own first real instruction
@@ -378,21 +370,12 @@ typedef struct sl_task {
                                 as the handler's first action so a
                                 vetoed attempt doesn't permanently
                                 starve this task of future ticks. */
-    int async_preempted;      /* distinct from `preempted` above --
-                                tells sl_gc_collect's run-queue walk
-                                this task also needs the conservative
-                                register+stack scan (a signal can land
-                                anywhere, including inside an alloc-to-
-                                store gap no safepoint bracket covers),
-                                not just the precise safepoint-chain
-                                walk a cooperative yield/park already
-                                gets. */
     void *async_orig_pc;      /* stashed by sl_preempt_handler before
                                 rewriting the interrupted PC; read back
                                 by the trampoline on resume, via a
                                 %rsp-relative effective address, never
                                 through a register (see
-                                runtime_sched.c). */
+                                sl_sched.c). */
     void *async_resume_frame; /* arm64 only: the trampoline's register
                                 save block, set just before it raises
                                 SIGUSR2 to have the kernel restore every
@@ -403,9 +386,9 @@ typedef struct sl_task {
                                 instant. */
     void *join;
     /* The innermost protected call this task is inside (sl_protect_run,
-     * runtime_containers.c), or NULL: where a panic returns to instead of
+     * sl_containers.c), or NULL: where a panic returns to instead of
      * ending the task. It points into this task's own stack, so
-     * sl_task_grower_entry translates it with the safepoint chain. */
+     * sl_task_grower_entry translates it when the stack moves. */
     struct sl_recover *recover;
     unsigned long long task_id; /* monotonic ID assigned in sl_task_stack_init */
     const char *spawn_at;       /* static literal "file.sl:line (fn)" or "main" */
@@ -438,7 +421,7 @@ typedef struct sl_recover {
     sl_uw_frame *uw_top; /* where a panic's unwinding stops */
 } sl_recover;
 
-/* runtime_sched.c's asm: save returns 0, and returns 1 a second time
+/* sl_sched.c's asm: save returns 0, and returns 1 a second time
  * when sl_recover_jump(regs) is called. */
 __attribute__((returns_twice)) int sl_recover_save(void **regs);
 __attribute__((noreturn)) void sl_recover_jump(void **regs);
@@ -449,14 +432,10 @@ static void sl_join_fail(void *j, const char *msg);
 static void sl_join_task_done(void *j);
 static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop, int run_defers); /* sl_containers.c */
 
-/* Tier 11 second slice: the scheduler's own run queue. Defined here,
- * not in runtime_pool.c where the rest of the pool machinery lives,
- * for the same ordering reason as sl_task itself above --
- * sl_gc_collect's own run-queue walk (runtime_gc.c, rooting every
- * queued task's entry_arg) needs the complete type and the
- * sl_global_runq variable both visible at its own definition site,
- * well before RUNTIME_POOL is emitted. runtime_pool.c's own content
- * just uses these, it doesn't redefine them. */
+/* The scheduler's own run queue: the doorbell idle workers sleep on
+ * (the tasks themselves are on the stripes). Defined here, where the
+ * removed collector's run-queue walk needed it; only sl_pool.c uses it
+ * now. */
 typedef struct sl_runq {
     sl_task *head, *tail;
     pthread_mutex_t mu;
@@ -512,12 +491,9 @@ static inline unsigned sl_runq_stripe_for(const sl_task *t) {
     cooperative yield and async preemption still see it waiting.
 
     Index = the worker's pool slot; the last entry is main's own OS
-    thread, which runs tasks too. A slot is one of the collector's root
-    sources, walked wherever the stripes are (sl_gc.c). Written only by
-    running workers (a task waking or spawning, a worker taking its own)
-    and by idle workers stealing before they sleep -- none of which can
-    overlap a collection's mark, which waits for every worker to ack or
-    block. */
+    thread, which runs tasks too. Written only by running workers (a
+    task waking or spawning, a worker taking its own) and by idle
+    workers stealing before they sleep. */
 #define SL_RUNNEXT_SLOTS (256 + 1)
 static _Atomic(sl_task *) sl_runnext[SL_RUNNEXT_SLOTS];
 /* How many pool workers exist (set once by sl_pool_start); slots past it
@@ -599,7 +575,7 @@ static void sl_sched_stat_dump(void) {
 __attribute__((destructor))
 static void sl_sched_stat_atexit(void) { sl_sched_stat_dump(); }
 
-/* Tier 11 seventh slice: a relaxed, heuristic-only count of tasks
+/* A relaxed, heuristic-only count of tasks
  * currently sitting on sl_global_runq -- NOT used for any correctness
  * decision, only to answer 'is anyone else waiting for a worker right
  * now' from sl_rt_maybe_yield without taking q->mu on every checkpoint.
@@ -607,7 +583,7 @@ static void sl_sched_stat_atexit(void) { sl_sched_stat_dump(); }
  * flagged data race (concurrent unlocked read vs. locked writes); this
  * sidesteps that with a properly-synchronized atomic instead. Updated,
  * under q->mu (already held at both call sites), by sl_runq_push/
- * sl_runq_pop_blocking (runtime_pool.c) -- exhaustive: those two
+ * sl_runq_pop_blocking (sl_pool.c) -- exhaustive: those two
  * functions are the only places a task ever enters or leaves this
  * queue (sl_runq_shutdown does not drain it). A stale read here is
  * harmless either way -- worst case, a spurious skipped or attempted
@@ -615,27 +591,21 @@ static void sl_sched_stat_atexit(void) { sl_sched_stat_dump(); }
  * appropriate; nothing else is synchronized through this variable. */
 static _Atomic int sl_global_runq_count = 0;
 
-/* Tier 11 fourth slice: the parked-task GC registry. A parked
- * task (chan_send/recv, this slice; net/time, later) is reachable
- * from neither a registered thread's task_slot (the worker that
- * parked it reassigns that back to its own idle sentinel) nor the
- * run queue (it's on some primitive's own wait list instead, e.g. a
- * channel's send/recv_waiters) -- without this, its roots are simply
- * never marked. Declared here, not in runtime_pool.c where the rest
- * of the park/resume machinery lives, for the same ordering reason
- * as sl_global_runq itself just above: sl_gc_collect needs the
- * complete picture at its own definition site, well before
- * RUNTIME_POOL is emitted.
+/* The parked-task registry: every task parked on a channel, a join,
+ * a sleep or the reactor, so the task dump (SIGQUIT,
+ * sl_rt_format_tasks) can list it -- a parked task is on no run queue
+ * and no worker's slot. It was the tracing collector's way to reach a
+ * parked task's roots, which is why it is declared here, ahead of
+ * sl_pool.c where the rest of the park/resume machinery lives.
  *
  * Sharded by task address, each shard guarded by its own mutex. It was
- * one list guarded by sl_gc_mu, which every park and every resume took:
- * under request/response load that is two acquisitions of one global
- * lock per request, from every worker and the network poller, and they
- * were ~13% of a 4-worker server's futex calls. A park or a resume needs
- * exclusion only from the collector, never from another park or resume,
- * so each takes its task's shard alone, and a collection takes every
- * shard (sl_parked_lock_all) for as long as it holds sl_gc_mu. Lock
- * order: sl_gc_mu, then shards in index order, then the run queues. */
+ * one list under one global lock, which every park and every resume
+ * took: under request/response load that is two acquisitions per
+ * request, from every worker and the network poller, and they were
+ * ~13% of a 4-worker server's futex calls. A park or a resume needs
+ * exclusion only from the dump, never from another park or resume,
+ * so each takes its task's shard alone. Lock order: a shard, then the
+ * run queues. */
 #define SL_PARKED_SHARDS 64
 typedef struct sl_parked_shard {
     pthread_mutex_t mu;
@@ -653,31 +623,15 @@ static inline sl_parked_shard *sl_parked_for(const sl_task *t) {
     return &sl_parked[h % (uintptr_t)SL_PARKED_SHARDS];
 }
 
-/* The collector's side: after sl_gc_mu, before the root walks, held
- * until the collection releases the world. */
-static void sl_parked_lock_all(void) {
-    for (int i = 0; i < SL_PARKED_SHARDS; i++)
-        pthread_mutex_lock(&sl_parked[i].mu);
-}
-
-static void sl_parked_unlock_all(void) {
-    for (int i = SL_PARKED_SHARDS - 1; i >= 0; i--)
-        pthread_mutex_unlock(&sl_parked[i].mu);
-}
-
-/* sl_rt_current_task->safepoint_top is now the one live chain (it
- * replaces what used to be a bare _Thread_local sl_safepoint*
- * variable) -- sl_rt_task_storage is that thread's own sl_task,
- * zeroed and pointed to by sl_rt_current_task inside
- * sl_rt_register_thread() before any safepoint bracket can run.
- * Both are _Thread_local for exactly the reason the old variable
- * was: every OS thread (main, the worker pool, any spawn
- * trampoline) gets its own independent, correctly zero-initialized
- * copy for free. */
+/* sl_rt_task_storage is each thread's own placeholder sl_task, zeroed
+ * and pointed to by sl_rt_current_task inside sl_rt_register_thread()
+ * before any task runs there, and again between tasks. Both are
+ * _Thread_local, so every OS thread (main, the worker pool) gets its
+ * own independent, zero-initialized copy for free. */
 static _Thread_local _Alignas(16) sl_task sl_rt_task_storage;
 SL_API _Thread_local sl_task *sl_rt_current_task = NULL;
 
-/* Tier 11 eighth slice: the async-preemption generation counter, and
+/* The async-preemption generation counter, and
  * the reason sl_rt_cur() below exists at all rather than every caller
  * just reading sl_rt_current_task directly the way they all used to.
  *
@@ -705,17 +659,13 @@ SL_API _Thread_local sl_task *sl_rt_current_task = NULL;
  *     preempt_disable_depth drifts NEGATIVE, its next legitimate
  *     bracket reads 0 instead of 1, and sl_preempt_handler (whose
  *     entire veto is 'depth != 0') async-preempts it in the middle of
- *     a critical section. Caught red-handed: a task suspended inside
- *     sl_gc_collect's own sweep, mid-free(), taking the whole process
- *     down with it (every worker spinning in sl_gc_ack_and_wait for a
- *     collection whose collector was sitting on the run queue).
- *   - sl_rt_safepoint_exit, which reads the TLS variable TWICE (once
- *     to load ->safepoint_top->prev, once to store it back), writes
- *     this task's ->prev into a DIFFERENT task's safepoint_top --
- *     silently over-popping a chain that belongs to someone else.
- *     That is the sl_rt_safepoint_exit-with-safepoint_top==NULL crash,
- *     and equally the collector walking a queued task's chain through
- *     a dangling sl_safepoint*.
+ *     a critical section. Caught red-handed (under the removed
+ *     collector): a task suspended mid-free(), taking the whole process
+ *     down with it.
+ *   - Anything that reads the TLS variable TWICE to update a per-task
+ *     chain (the removed safepoint chain's exit did: load ->prev,
+ *     store it back) writes this task's link into a DIFFERENT task --
+ *     silently corrupting a chain that belongs to someone else.
  *
  * Forcing a single-instruction TLS model would fix it at the root, but
  * does not work here: clang on Darwin accepts
@@ -728,7 +678,7 @@ SL_API _Thread_local sl_task *sl_rt_current_task = NULL;
  *
  * So instead of preventing the migration, sl_rt_cur() DETECTS it and
  * redoes the read. This counter is bumped by sl_preempt_yield
- * (runtime_sched.c) on the far side of every async suspension, i.e.
+ * (sl_sched.c) on the far side of every async suspension, i.e.
  * after the task has been resumed and before it returns to the
  * instruction it was interrupted at. A read that observes the same
  * value before and after therefore provably did not straddle an async
@@ -790,8 +740,8 @@ static _Atomic unsigned long sl_rt_async_epoch = 0;
  * i.e. it re-read the GUARD on every iteration and never re-read the
  * thing being guarded, so it could not detect anything. The result
  * was a hard SIGSEGV in ~35% of runs of tests/spawn at -O2, faulting
- * on t->safepoint_top->prev with safepoint_top NULL -- precisely the
- * symptom sl_rt_safepoint_exit's own comment predicts.
+ * in the removed safepoint chain's exit on a link read through the
+ * wrong task -- the second symptom sl_rt_async_epoch's comment lists.
  *
  * The hoist is entirely legal, and the reason is worth stating
  * plainly because it invalidates the obvious fix: sl_rt_current_task
@@ -818,13 +768,12 @@ static _Atomic unsigned long sl_rt_async_epoch = 0;
  * rather than a micro-optimization. The hazard IS the optimizer: at
  * -O0 the compiler emits the _tlv_get_addr call and the load afresh
  * on every iteration already, so the plain read is correct there and
- * the barrier would buy nothing. It is not free, either -- sl_rt_cur
- * runs at every safepoint enter and exit, and forcing an
- * un-inlinable call there measured 10-15% slower on
- * stress_test/programs/worker_fanout at -O0, which is the
- * configuration slangc actually ships today (src/main.c passes no -O
- * flag). Paying that at -O0 to fix a bug that cannot occur at -O0
- * would be a straight loss, so the plain read stays there and the
+ * the barrier would buy nothing. It is not free, either -- when
+ * sl_rt_cur ran at every (since removed) safepoint enter and exit,
+ * forcing an un-inlinable call there measured 10-15% slower on
+ * stress_test/programs/worker_fanout at -O0, which is what --dev
+ * builds compile at. Paying that at -O0 to fix a bug that cannot occur
+ * at -O0 would be a straight loss, so the plain read stays there and the
  * barrier appears only where the hoist it defeats is possible. */
 /* SL_DEV_DECL_BEGIN */
 #if defined(__OPTIMIZE__) || defined(SL_TSAN)
@@ -846,8 +795,7 @@ static void sl_rt_tls_set_current_task(sl_task *t) {
 #else
 /* A macro, not a static inline wrapper: at -O0 clang does not inline
  * anything, so a wrapper function would still cost a real call per
- * safepoint enter and exit -- the very overhead this gate exists to
- * avoid. Expanding to the bare read makes the -O0 path byte-for-byte
+ * read -- the very overhead this gate exists to avoid. Expanding to the bare read makes the -O0 path byte-for-byte
  * what it was before this accessor existed. */
 #define SL_RT_TLS_CUR() (sl_rt_current_task)
 #define SL_RT_TLS_SET_CUR(t) (sl_rt_current_task = (t))
@@ -903,18 +851,14 @@ SL_API_INLINE sl_task *sl_rt_cur(void) {
     }
 }
 
-/* Tier 11 eighth slice (async preemption): the enumerable-function-
- * list guard from the plan's own §6 -- every existing runtime
- * function that holds one of the runtime's own internal locks or is
- * mid-transition brackets itself with these, so sl_preempt_handler
- * (not yet landed -- these calls are no-ops in every sense until it
- * exists, since nothing reads preempt_disable_depth yet) can never
- * decide to async-preempt a task while it holds sl_gc_mu, a channel's
- * own lock, the reactor's, the timer's, or is mid-sl_ctx_switch-
- * adjacent bookkeeping -- exactly the hazard finding 2/6 of the
- * design review names (freezing a held lock while queued deadlocks a
- * later, unrelated collection attempt on a different thread, not
- * just corrupts state). A plain nesting counter, not a boolean --
+/* The preempt bracket. Every runtime function that holds one of the
+ * runtime's own internal locks, calls into libc's allocator or locale
+ * code, or is mid-transition brackets itself with these, so
+ * sl_preempt_handler can never async-preempt a task while it holds a
+ * channel's own lock, the reactor's, the timer's, a libc lock, or is
+ * mid-sl_ctx_switch-adjacent bookkeeping (freezing a held lock while
+ * queued deadlocks whichever thread needs it next, not just corrupts
+ * state). A plain nesting counter, not a boolean --
  * these compose correctly when one guarded function calls another
  * (e.g. sl_task_resume calling sl_runq_push while already inside its
  * own bracket). acq_rel on both operations: the corresponding
@@ -929,7 +873,7 @@ SL_API_INLINE void sl_rt_preempt_disable(void) {
      * unregistered caller), so sl_rt_current_task is genuinely NULL
      * on those threads, not just theoretically. This bracket only
      * means anything for a POOL WORKER thread anyway -- the ticker
-     * (runtime_pool.c) only ever targets sl_pool_workers[], so a
+     * (sl_pool.c) only ever targets sl_pool_workers[], so a
      * thread with no current task is never an async-preemption
      * target and this is correctly a no-op for it, not a crash.
      *
@@ -953,11 +897,11 @@ SL_API_INLINE void sl_rt_preempt_enable(void) {
                                    1, memory_order_acq_rel);
 }
 
-/* Where main()/each worker (runtime_pool.c) saves its own
+/* Where main()/each worker (sl_pool.c) saves its own
  * OS-provided-stack context before switching onto a task's buffer --
  * one shared slot per OS thread, since only ever one such switch-in
  * is in flight per thread at a time. Defined here (moved up from
- * runtime_sched.c, Tier 11 third slice) because sl_rt_error below
+ * sl_sched.c) because sl_rt_error below
  * needs it at its own definition site, well before RUNTIME_SCHED is
  * emitted -- same ordering reason as sl_task itself above. */
 SL_API _Thread_local void *sl_rt_native_rsp;
@@ -1056,21 +1000,21 @@ static void sl_rt_tls_set_native_fiber(void *p) {
                                     SL_ASAN_TO_NATIVE(t); } while (0)
 /* SL_DEV_DECL_END */
 
-static void sl_task_stack_grow(sl_task *t); /* runtime_sched.c, forward here */
+static void sl_task_stack_grow(sl_task *t); /* sl_sched.c, forward here */
 /* SL_DEV_DECL_BEGIN */
 void sl_ctx_switch(void **old_rsp_slot, void *new_rsp);
-/* SL_DEV_DECL_END */ /* runtime_sched.c,
+/* SL_DEV_DECL_END */ /* sl_sched.c,
     forward here for the same reason -- sl_rt_error below needs it at
     its own definition site; defined for real, in assembly, still in
     RUNTIME_SCHED. */
-void sl_rt_call_on_stack(void (*fn)(void *), void *arg, void *top); /* runtime_sched.c,
+void sl_rt_call_on_stack(void (*fn)(void *), void *arg, void *top); /* sl_sched.c,
     assembly; see sl_rt_native_stack_top for the one stack it is used
     with. */
-static void sl_task_park(pthread_mutex_t *held_mu); /* runtime_pool.c,
+static void sl_task_park(pthread_mutex_t *held_mu); /* sl_pool.c,
     forward here -- sl_chan_send/recv (RUNTIME_CONTAINERS, emitted
     right after this file) call it directly, but it's defined for
     real in RUNTIME_POOL, emitted last. */
-static void sl_task_resume(sl_task *t); /* runtime_pool.c, forward here,
+static void sl_task_resume(sl_task *t); /* sl_pool.c, forward here,
     same reason. */
 static inline void sl_task_set_wait(sl_task *t, const char *reason) {
     if (t)
@@ -1082,7 +1026,7 @@ static inline const char *sl_task_get_wait(sl_task *t) {
              : NULL;
 }
 
-static void sl_task_resume_local(sl_task *t); /* runtime_pool.c, the same */
+static void sl_task_resume_local(sl_task *t); /* sl_pool.c, the same */
 
 /* Profiling symbol table populated once by main() in generated C. Uses a
  * generic function pointer type in the static table so PIC/PIE relocations
@@ -1269,8 +1213,8 @@ static void sl_rt_wait_idle(void) {
     pthread_mutex_unlock(&sl_rt_idle_mu);
     sl_rt_preempt_enable();
 }
-static void sl_task_yield_now(void); /* runtime_pool.c, forward here --
-    Tier 11 seventh slice (cooperative preemption): sl_rt_maybe_yield
+static void sl_task_yield_now(void); /* sl_pool.c, forward here --
+    Sl_rt_maybe_yield
     below calls it directly, but it's defined for real in RUNTIME_POOL,
     same reason as sl_task_park/sl_task_resume just above. */
 
@@ -1285,12 +1229,12 @@ static void sl_task_yield_now(void); /* runtime_pool.c, forward here --
  *      codebase's own established risk, present since growable
  *      stacks first landed -- the original tuning here found 2048
  *      insufficient and 8192 robust, against the OLD 65536-byte
- *      stack, across 150+ runs of the standalone growable-stack
- *      spike -- notably BEFORE cooperative preemption v1 added a
+ *      stack, across 150+ runs of a standalone growable-stack
+ *      test -- notably BEFORE cooperative preemption v1 added a
  *      checkpoint to every loop back-edge, so today's checkpoints
  *      are considerably denser than what that number was tuned
  *      against).
- *   2. Tier 11 eighth slice, new: the async trampoline's own worst-
+ *   2. The async trampoline's own worst-
  *      case footprint. A signal can land anywhere, including right
  *      after a checkpoint has just barely cleared the margin -- if
  *      it lands deeper still (more un-checkpointed work) with
@@ -1320,7 +1264,7 @@ static void sl_task_yield_now(void); /* runtime_pool.c, forward here --
  * is this codebase's own most direct exercise of exactly the
  * checkpoint-to-checkpoint window this margin exists to cover.
  * Defined here (not next to sl_task_stack_grow's own definition in
- * runtime_sched.c) because sl_rt_safepoint_enter needs it at its
+ * sl_sched.c) because the inline checkpoint below needs it at its
  * own definition site, same ordering reason as sl_task itself
  * above. */
 /* Does this CPU -- and this OS -- support AVX, i.e. are the upper
@@ -1425,7 +1369,7 @@ static void sl_cpu_detect(void) {
  * so this only pays off under the concurrency slang is built for. */
 #define SL_TASK_SQL_STACK_SIZE 65536
 
-/* Tier 11 seventh slice (cooperative preemption v1): tunable, not yet
+/* Tunable, not yet
  * empirically tuned beyond a reasonable starting guess (matching Go's
  * own ~10ms pre-1.14 preemption granularity, halved for a smaller,
  * more latency-sensitive pool). SL_PREEMPT_SAMPLE_MASK bounds the
@@ -1449,10 +1393,8 @@ static void (*sl_rt_tick_hook)(void) = NULL;
 #define SL_PREEMPT_SAMPLE_MASK 1023UL
 
 /* 1 where sl_preempt_handler (sl_pool.c) can redirect a running task:
- * there a collection that a thread has not acked stops it by signal
- * (sl_gc_stw_sync), the way the ticker preempts, so a leaf loop that
- * cannot allocate needs no per-iteration poll (codegen's
- * emit_leaf_poll). Elsewhere the handler does nothing and those loops
+ * there the ticker preempts a long-running loop by signal, so a leaf
+ * loop needs no per-iteration poll (codegen's emit_leaf_poll). Elsewhere the handler does nothing and those loops
  * keep polling. Keep in step with the handler's own #if chain. */
 #if (defined(__APPLE__) || defined(__linux__)) && \
     (defined(__x86_64__) || defined(__aarch64__))
@@ -1526,28 +1468,17 @@ SL_API_INLINE long long sl_rt_monotonic_ns(void) {
 #endif
 }
 
-/* Tier 11 seventh slice (cooperative preemption v1): the one shared
- * checkpoint every safepoint of any kind now funnels through -- a
- * call-site or back-edge bracket that has at least one live GC root
- * (via sl_rt_safepoint_enter below, in the SAME relative position its
- * guard-margin-check-then-checkin tail always occupied), AND a loop
- * back-edge with NO live GC roots, which never opens a bracket at all
- * (stmt.c's emit_backedge_enter calls this directly, unconditionally,
- * for ST_WHILE/ST_FOR specifically -- see that file's own comment for
- * why ST_FOR_IN is deliberately excluded from that direct call).
- * Ordering within this function is load-bearing exactly the way it
- * was before extraction: the guard-margin probe must run after sp is
- * already linked into the chain (when called from safepoint_enter --
- * see the comment there), and sl_rt_gc_checkin() must run after the
- * guard-margin probe, so a collection never lands mid-grow. The new
- * preemption sample-check runs last, after both -- a task must never
- * be mid-grow or mid-collection-checkin when it decides to yield. */
+/* The stack half of every checkpoint (sl_rt_checkpoint, the leaf-loop
+ * poll, a loop back-edge's sample): grow the stack if it is within
+ * SL_TASK_GUARD_MARGIN of its base. The preemption sample runs after
+ * it, so a task is never mid-grow when it decides to yield. (The name
+ * is from the removed collector, whose check-in followed the probe.) */
 /* Takes the task rather than resolving it, so a caller that has
  * already paid for the lookup does not pay again. That matters more
  * than it reads: on Darwin every _Thread_local access is a call
- * through its own TLV descriptor into dyld, and a bracketed
- * safepoint used to make TWO of them -- one in
- * sl_rt_safepoint_enter, one here -- for the same task. A profile of
+ * through its own TLV descriptor into dyld, and the removed safepoint
+ * bracket used to make TWO of them -- one on entry, one here -- for
+ * the same task. A profile of
  * the demo server put sl_rt_maybe_yield at ~72% of the request path
  * with that redundant resolve inside it.
  *
@@ -1588,20 +1519,21 @@ SL_API void sl_rt_need_stack(size_t want) {
         sl_task_stack_grow(t);
 }
 
-/* Room for the native work a safepoint can start, which a task's stack
- * does not have. A safepoint promises SL_TASK_GUARD_MARGIN (2KB) below
- * it, and a collection that begins there runs the whole collector,
- * free() included, on what is left. On macOS x86_64 free() of a block
+/* Room for native work that a task's stack does not have. A
+ * checkpoint promises only SL_TASK_GUARD_MARGIN below it, and deep
+ * native code -- a C library's recursion, or libc's allocator -- can
+ * need far more. (The removed collector ran from any checkpoint, free()
+ * included, on what was left.) On macOS x86_64 free() of a block
  * in the small zone (roughly 1KB to 32KB) can need 4.4KB by itself:
  * when a magazine passes its free-space limit, free_small moves a
  * region to the depot and small_free_scan_madvise_free puts a
  * 4KB-per-region array on the stack (1KB on arm64, with 16KB pages).
  * Measured on macOS 15: 4440 bytes deep for one free, against 200-500
  * for every other path. A program that dropped many decoded buffers at
- * once died in the guard page, from a safepoint anywhere.
+ * once died in the guard page, from a checkpoint anywhere.
  *
  * Growing the task's stack first would fix the depth and cost every
- * task that ever collects a doubled stack for the rest of its life.
+ * task that ever needs it a doubled stack for the rest of its life.
  * Instead the work runs where a worker has room to spare: its own OS
  * thread stack (SL_RT_OS_STACK, or main's), idle below the
  * sl_rt_native_rsp it switched away from while one of its tasks runs.
@@ -1632,16 +1564,6 @@ static void *sl_rt_native_stack_top(void) {
     return (void *)((n - 256) & ~(uintptr_t)15);
 }
 
-/* malloc (align 0) or aligned_alloc for the collector's own memory --
- * fresh pages, large objects -- run on the worker's stack when called
- * from a task's. Allocating reaches the same deep path freeing does:
- * small_memalign trims its slack through free_small, which can take
- * small_free_scan_madvise_free's 4KB frame (sl_rt_native_stack_top).
- * The kafka client's zstd decoder died there, in sl_gc_page_new, from
- * a task that had 2KB left. One switch per 16KB page or per large
- * block, small next to the call it wraps. The caller holds the preempt
- * bracket, as sl_rt_native_stack_top requires;
- * the request lives on the task's stack, which does not move. */
 /* sl_rt_call_on_stack for a task, with AddressSanitizer told of the trip to
  * the worker's native stack and back (SL_ASAN_* above). */
 #ifdef SL_ASAN
@@ -1672,28 +1594,8 @@ static void sl_rt_call_on_native(void (*fn)(void *), void *arg, void *top) {
 #endif
 }
 
-typedef struct {
-    size_t align, size;
-    void *out;
-} sl_rt_sysalloc_req;
-
-static void sl_rt_sysalloc_run(void *p) {
-    sl_rt_sysalloc_req *r = (sl_rt_sysalloc_req *)p;
-    r->out = r->align ? aligned_alloc(r->align, r->size) : malloc(r->size);
-}
-
-static void *sl_rt_sysalloc(size_t align, size_t size) {
-    sl_rt_sysalloc_req r = {align, size, NULL};
-    void *top = sl_rt_native_stack_top();
-    if (top)
-        sl_rt_call_on_native(sl_rt_sysalloc_run, &r, top);
-    else
-        sl_rt_sysalloc_run(&r);
-    return r.out;
-}
-
 /* Run an extern fn trampoline on the current OS worker thread's stack
- * (SL_RT_OS_STACK, or main's) instead of the task's 8 KB stack so C
+ * (SL_RT_OS_STACK, or main's) instead of the task's stack so C
  * libraries with deep recursion or large stack frames cannot overflow
  * the task guard page or corrupt the heap. The task stack stays unmoved
  * (so ptr[T] arguments pointing into a task frame remain valid), and the
@@ -1713,12 +1615,12 @@ SL_API void sl_rt_extern_call(void (*fn)(void *), void *arg) {
  * that calls this first (see the frame guards in codegen and main.c).
  *
  * The check has to come BEFORE the function's frame exists. Growth is only
- * triggered from inside a safepoint (sl_rt_stack_and_gc), which runs after
+ * triggered from inside a checkpoint (sl_rt_stack_and_gc), which runs after
  * the frame has been allocated, and a frame bigger than the headroom
- * overflows into the guard page before any safepoint gets there: SIGBUS.
+ * overflows into the guard page before any checkpoint gets there: SIGBUS.
  *
  * How much headroom is enough is not just `frame`. Two more terms:
- *   - SL_TASK_GUARD_MARGIN, so the first safepoint inside the function still
+ *   - SL_TASK_GUARD_MARGIN, so the first checkpoint inside the function still
  *     finds the margin the rest of the runtime assumes;
  *   - the probe. On macOS a frame over 4KB is allocated through
  *     ___chkstk_darwin, which probes BELOW the frame's lowest address. Off
@@ -1731,8 +1633,9 @@ SL_API void sl_rt_extern_call(void (*fn)(void *), void *arg) {
  *     on a stack a flat frame + 4096 had grown to 16KB. So the reserve
  *     adds the frame rounded up to whole pages (sl_rt_frame_probe), which
  *     covers every step the loop can take.
- * Growth relocates the stack (frame pointers, the safepoint chain and every
- * live word that looks like an old-stack address are translated), and this
+ * Growth relocates the stack (frame pointers, the recover and unwind
+ * chains and every live word that looks like an old-stack address are
+ * translated), and this
  * runs from the same kind of place the existing growth points do -- a call
  * site in generated code -- so it is as safe as they are. */
 #define SL_TASK_FRAME_PROBE 4096
@@ -1786,12 +1689,9 @@ SL_API __attribute__((noinline)) void sl_rt_maybe_yield(void) {
     sl_rt_preempt_if_due(t);
 }
 
-/* Tier 12 (leaf-loop poll): sampled-yield half of the per-iteration
- * poll. The generated poll calls this on the 1-in-1024 sample when no
- * collection is requested: it runs only the stack-probe + check-in +
- * preemption sample (via sl_rt_maybe_yield_t), NOT a nested
- * enter/exit. Takes the task the hoisted bracket already resolved, so
- * no second TLS read. */
+/* The leaf-loop poll's sampled-yield half: the stack probe, then the
+ * preemption sample once in SL_PREEMPT_SAMPLE_MASK + 1. Takes the task
+ * the function already resolved (SL_SELF), so no second TLS read. */
 SL_API_INLINE void sl_rt_poll_yield(sl_task *t) {
     sl_rt_stack_and_gc(t);
     if ((++t->yield_check_counter & SL_PREEMPT_SAMPLE_MASK) != 0)
@@ -1821,14 +1721,15 @@ SL_API_INLINE void sl_rt_stack_check(sl_task *t) {
 
 /* The current task of a generated slang function, read through
  * sl_rt_cur() at most once per call and kept in the function's own
- * `_sl_self` (codegen declares it NULL at entry). Every bracket used to
- * read it again, twice -- enter and exit -- and on Darwin each read is a
- * call into dyld: about a quarter of a small GraphQL request's time on
+ * `_sl_self` (codegen declares it NULL at entry). The removed safepoint
+ * brackets used to read it again, twice -- enter and exit -- and on
+ * Darwin each read is a call into dyld: about a quarter of a small GraphQL request's time on
  * an Intel Mac, a fifth to a third of a protobuf codec's. A function
  * runs start to finish on one task, whatever worker resumes it, and the
  * sl_task is malloc'd apart from the stack it may grow, so the pointer
- * read once stays right for the whole call. Lazy, so a function whose path takes
- * no bracket -- a fast path, an early return -- pays no read at all. */
+ * read once stays right for the whole call. Lazy, so a function whose path
+ * takes no checkpoint -- a fast path, an early return -- pays no read at
+ * all. */
 /* SL_DEV_DECL_BEGIN */
 #define SL_SELF() (_sl_self ? _sl_self : (_sl_self = sl_rt_cur()))
 /* A task's stack grows when it runs into its guard page (sl_stack_fault_grow,
@@ -1850,20 +1751,19 @@ SL_API_INLINE void sl_rt_stack_check(sl_task *t) {
 #endif
 /* SL_DEV_DECL_END */
 
-/* Tier 11 third slice: a panicking spawned task no longer ends its
+/* A panicking spawned task no longer ends its
  * OS thread (pthread_exit) -- under the worker pool, that thread is
  * meant to keep running future queued tasks. Instead the panic path
  * abandons this task exactly the way a normal completion already
  * does: switch back to whatever sl_rt_native_rsp holds (the worker
- * loop, runtime_pool.c), same argument order as every other
+ * loop, sl_pool.c), same argument order as every other
  * 'switch out of the current task' call already in the codebase
  * (%s_entry's own normal-completion switch, sl_task_stack_grow's
- * switch back into a relocated task). Safe from a call-stack-
- * unwinding standpoint for the same reason pthread_exit already
- * was: no runtime-internal lock is ever held across a point where a
- * user-triggered panic can fire -- abandoning the intervening C
- * frames without running any cleanup for them is exactly what
- * already happened before, just via a different mechanism. */
+ * switch back into a relocated task). Before it switches, the panic
+ * unwinds the task's frames (sl_uw_unwind: drops and defers); the C
+ * frames themselves are then abandoned, which is safe because no
+ * runtime-internal lock is ever held across a point where a
+ * user-triggered panic can fire. */
 /* The one way a task (or the program) dies of an error: report it, and
  * either hand the message to whoever joins this task or end the process.
  * `detail` is appended verbatim when non-empty -- the bounds-check family
@@ -1987,8 +1887,8 @@ SL_API __attribute__((noreturn, unused)) void sl_rt_map_miss_int(long long k, in
 
 SL_API __attribute__((noreturn, unused)) void sl_rt_map_miss(const char *at) { sl_rt_map_miss_detail(NULL, at); }
 
-/* panic("...") and a failed assert(cond, "..."). Noreturn: liveness treats
- * a panic call like exit(), so `guard let x = r else { panic("..."); }`
+/* panic("...") and a failed assert(cond, "..."). Noreturn: codegen treats
+ * a panic call like exit() (stmt.c), so `guard let x = r else { panic("..."); }`
  * leaves scope the way the guard requires. */
 SL_API __attribute__((noreturn)) void sl_rt_panic(const char *msg, const char *at) {
     sl_rt_fail(msg ? msg : "panic", at, "");

@@ -1937,7 +1937,7 @@ void emit_native_runtime(CG *cg) {
  * unregistered on the way out -- one real OS thread per spawned task,
  * created fresh by ST_SPAWN's own pthread_create call (stmt.c). Under
  * the worker pool, a task's entry function is submitted to
- * sl_task_submit (runtime_pool.c) instead, which already owns exactly
+ * sl_task_submit (sl_pool.c) instead, which already owns exactly
  * that registration/switch/unregistration lifecycle for whichever
  * pooled OS thread ends up running it -- the outer trampoline became
  * genuinely dead code, not merely unused, and was deleted along with
@@ -1982,7 +1982,7 @@ void emit_spawn_trampolines(CG *cg) {
         /* Tier 11: the spawned function's own body runs on a task-owned
          * buffer (sl_task_stack_init) instead of directly on a pthread's
          * OS-provided stack -- %s_entry is the sl_ctx_make entry point,
-         * switched into by whichever pooled worker (runtime_pool.c)
+         * switched into by whichever pooled worker (sl_pool.c)
          * dequeues this task, and switched back out of once the user
          * function returns, mirroring main()/sl_main_task_entry
          * exactly. */
@@ -2059,7 +2059,7 @@ void emit_spawn_trampolines(CG *cg) {
         emit_line(cg, "sl_orc_task_done();");
         emit_line(cg, "sl_rt_active_spawns_dec();");
         /* Tier 11 eighth slice: bracketed -- see sl_rt_error's own
-         * identical bracket and comment (runtime_core.c) for the exact
+         * identical bracket and comment (sl_core.c) for the exact
          * hazard this closes, sharpened for this specific call site: an
          * async signal landing mid-sl_ctx_switch, AFTER some but not all
          * of its own callee-saved-register pushes but BEFORE its
@@ -2765,7 +2765,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
 
     /* top-level statements of the main package become sl_main_task_entry,
      * run on its own task-owned stack (sl_task_stack_init,
-     * runtime_sched.c) instead of directly on main()'s OS-provided one --
+     * sl_sched.c) instead of directly on main()'s OS-provided one --
      * this is what gives a checkpoint's stack-growth check something
      * safe to relocate. cg->in_function is deliberately left at 0 here,
      * not set to 1 the way a real gen_function call would: top-level
@@ -2960,7 +2960,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     /* Tier 11 sixth slice: the reactor, same gating reasoning as the
      * timer thread just above -- must start BEFORE
      * sl_proc_install_signal_handlers() below, so sl_rt_shutdown_hook
-     * (runtime_core.c) is guaranteed set before the signal thread could
+     * (sl_core.c) is guaranteed set before the signal thread could
      * ever consume a signal and try to call through it. */
     if (needs_reactor(cg))
         emit_line(cg, "    sl_reactor_start();");
@@ -2991,7 +2991,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_line(cg, "    SL_RT_TLS_SET_CUR(sl_rt_main_task);");
     emit_line(cg, "    sl_task_stack_init(sl_rt_main_task, sl_main_task_entry, NULL);");
     /* Tier 11 seventh slice: same run_start_ns reset sl_worker_run_loop
-     * gives every OTHER dispatch (runtime_pool.c) -- this is the one
+     * gives every OTHER dispatch (sl_pool.c) -- this is the one
      * switch-in that bypasses that loop, so it needs its own copy.
      * Without it, main's very first loop back-edge would compare
      * against 0 (the memset'd default) instead of a real timestamp. */
@@ -3004,7 +3004,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
      * exit(0) directly from sl_main_task_entry and never switches back
      * at all. Falls into the SAME shared post-switch dispatch the real
      * pool workers use (sl_worker_after_switch/sl_worker_run_loop,
-     * runtime_pool.c): from here on this OS thread simply joins the
+     * sl_pool.c): from here on this OS thread simply joins the
      * pool, indistinguishable from any other worker -- safe because the
      * only way the process ever legitimately exits is a direct exit()
      * call from somewhere, regardless of which thread is inside
@@ -3014,7 +3014,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
      * is main's own original OS thread, not one of sl_pool_workers[],
      * and the async-preemption ticker's own scope note excludes it
      * (only real pool workers are ever preemption targets in v1). See
-     * sl_worker_run_loop's own comment (runtime_pool.c). */
+     * sl_worker_run_loop's own comment (sl_pool.c). */
     emit_line(cg, "    sl_worker_run_loop(-1);");
     emit_line(cg, "    return 0; /* unreachable: sl_worker_run_loop only returns on shutdown */");
     emit_line(cg, "}");
