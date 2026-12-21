@@ -229,6 +229,11 @@ typedef struct sl_uw_frame {
 } sl_uw_frame;
 #define SL_UW_STACK_STRUCT (-1) /* a gc struct or gc T box on this frame */
 #define SL_UW_STACK_ARR    (-2) /* a list on this frame (sl_drop_arr) */
+/* A function's pending defers: the slot's address is its defer state, whose
+ * first word is the generated function running every defer still armed in
+ * it (sl_dfr_<fn>, src/codegen/program.c). Run before the frame's locals
+ * are dropped, since a deferred call may borrow them. */
+#define SL_UW_DEFER        (-3)
 /* -16 - i: drop function i of the program's table (sl_uw_register_drops):
  * an own box, an arena, a link, or a value struct holding one. Its slot's
  * address is NULL while the local is moved out. */
@@ -456,7 +461,7 @@ __attribute__((noreturn)) void sl_recover_jump(void **regs);
 
 static void sl_join_fail(void *j, const char *msg);
 static void sl_join_task_done(void *j);
-static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop); /* sl_containers.c */
+static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop, int run_defers); /* sl_containers.c */
 
 /* Tier 11 second slice: the scheduler's own run queue. Defined here,
  * not in runtime_pool.c where the rest of the pool machinery lives,
@@ -1954,12 +1959,20 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
         int quiet_r = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
         if (!(quiet_r && t->join))
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
+        /* the frames the jump abandons run their defers and drop what
+           they own -- before the failure is recorded, as a task's are
+           below; a defer's own panic ends here instead, with its message */
+        sl_uw_unwind(t, t->recover->uw_top, 1);
         if (t->join)
             sl_join_fail(t->join, loc);
-        /* the frames the jump abandons drop what they own */
-        sl_uw_unwind(t, t->recover->uw_top);
         sl_recover_jump(t->recover->regs);
     }
+    /* Off the task's own stack (the grower's, or a worker's), a frame's
+       defers are not run: user code there has no stack to grow into.
+       Its locals are still dropped. */
+    int own_stack =
+        (uintptr_t)&sl_fail_here >= (uintptr_t)t->stack_base &&
+        (uintptr_t)&sl_fail_here < (uintptr_t)t->stack_base + t->stack_size;
     if (!t->is_main) {
         /* Under `slangc test` a joined task's panic is the test's failure
            report, and the runner prints it; saying it here too would print
@@ -1968,14 +1981,18 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
         int quiet = getenv("SLANG_TEST_RUNNER") ? 1 : 0;
         if (!(quiet && t->join))
             fprintf(stderr, "slang: task panicked: %s%s%s\n", loc, sep, detail);
+        /* every frame of the task runs its defers and drops what it
+           owns, its spawn trampoline's arguments included -- before the
+           joiner is woken, which may read what those defers wrote. A
+           defer that panics in turn ends the task from inside this call,
+           and its message is the one the joiner gets: the latest, as Go
+           reports. */
+        sl_uw_unwind(t, NULL, own_stack);
         if (t->join) {
             sl_join_fail(t->join, loc);
             sl_join_task_done(t->join);
             t->join = NULL;
         }
-        /* every frame of the task drops what it owns, its spawn
-           trampoline's arguments included */
-        sl_uw_unwind(t, NULL);
         sl_rt_active_spawns_dec();
         SL_SWITCH_TO_NATIVE(t);
         sl_ctx_switch(&t->rsp, SL_RT_TLS_NATIVE_RSP());
@@ -1985,6 +2002,10 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
         abort();
     }
     fprintf(stderr, "slang runtime error: %s%s%s\n", loc, sep, detail);
+    /* the program ends, but its pending defers run first, as a spawned
+       task's do (a file flushed, a lock file removed) */
+    if (own_stack)
+        sl_uw_unwind(t, NULL, 1);
     exit(1);
 }
 

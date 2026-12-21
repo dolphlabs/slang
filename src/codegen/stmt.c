@@ -590,6 +590,124 @@ void defer_emit_fn_decls_at(CG *cg, size_t decl_at) {
     cg->out->len += db.len;
 }
 
+/* The fields of d's state, in declaration order: names[i] of C type
+   types[i]. The act flag first. */
+static int defer_fields(CG *cg, DeferInfo *d, char ***names,
+                        const char ***types) {
+    int cap = d->nargs + 3, n = 0;
+    *names = (char **)xmalloc((size_t)cap * sizeof(char *));
+    *types = (const char **)xmalloc((size_t)cap * sizeof(char *));
+    (*names)[n] = xasprintf("_sl_def_act_%d", d->id);
+    (*types)[n++] = "unsigned char";
+    if (d->has_cal) {
+        (*names)[n] = xasprintf("_sl_def_%d_cal", d->id);
+        (*types)[n++] = ctype_defer_slot(cg, d->cal_ty);
+    }
+    if (d->has_recv) {
+        (*names)[n] = xasprintf("_sl_def_%d_r", d->id);
+        (*types)[n++] = ctype_defer_slot(cg, d->recv_ty);
+    }
+    for (int i = 0; i < d->nargs; i++) {
+        if (i == 0 && d->is_send_static)
+            continue;
+        (*names)[n] = xasprintf("_sl_def_%d_a%d", d->id, i);
+        (*types)[n++] = ctype_defer_slot(cg, d->arg_tys[i]);
+    }
+    return n;
+}
+
+static void out_insert(CG *cg, size_t at, const char *text, size_t len) {
+    if (cg->out->len + len + 1 > cg->out->cap) {
+        while (cg->out->len + len + 1 > cg->out->cap)
+            cg->out->cap *= 2;
+        cg->out->data = (char *)xrealloc(cg->out->data, cg->out->cap);
+    }
+    memmove(cg->out->data + at + len, cg->out->data + at,
+            cg->out->len - at + 1);
+    memcpy(cg->out->data + at, text, len);
+    cg->out->len += len;
+}
+
+/* Every field of the function's defer state, as `#define F <prefix>F`
+   (`undef`: the #undef of each instead). */
+static void defer_field_macros(CG *cg, StrBuf *sb, const char *prefix,
+                               int undef) {
+    for (int k = 0; k < cg->fn_ndefers; k++) {
+        char **names;
+        const char **types;
+        int n = defer_fields(cg, cg->fn_defers[k], &names, &types);
+        for (int i = 0; i < n; i++)
+            sb_append(sb, undef ? xasprintf("#undef %s\n", names[i])
+                                : xasprintf("#define %s (%s%s)\n", names[i],
+                                            prefix, names[i]));
+    }
+}
+
+/* A function whose defers a panic must run keeps them in one struct,
+   sl_dfs_<sym>, whose first word is the runner (sl_dfr_<sym>) and whose
+   address is the frame's slot 0 (SL_UW_DEFER, runtime/sl_core.c). The
+   body names the fields as before, through #defines. */
+char *defer_uw_fn_decls(CG *cg, size_t decl_at, const char *sym) {
+    if (cg->dry_skip_emit) {
+        defer_emit_fn_decls_at(cg, decl_at);
+        return xstrdup("");
+    }
+    StrBuf def;
+    sb_init(&def);
+    sb_append(&def, xasprintf("struct sl_dfs_%s {\n    void (*_sl_run)(void *);\n",
+                              sym));
+    for (int k = 0; k < cg->fn_ndefers; k++) {
+        char **names;
+        const char **types;
+        int n = defer_fields(cg, cg->fn_defers[k], &names, &types);
+        for (int i = 0; i < n; i++)
+            sb_append(&def, xasprintf("    %s %s;\n", types[i], names[i]));
+    }
+    sb_append(&def, xasprintf("};\nstatic void sl_dfr_%s(void *_sl_p);\n", sym));
+    StrBuf db;
+    sb_init(&db);
+    defer_field_macros(cg, &db, "_sl_dfs.", 0);
+    /* Only the flags start zeroed: a defer's saved values are read once it
+       is armed. The frame is linked by the first defer that runs (ST_DEFER)
+       or local that registers, whichever comes first. */
+    sb_append(&db, xasprintf("    struct sl_dfs_%s _sl_dfs; "
+                             "_sl_dfs._sl_run = sl_dfr_%s;",
+                             sym, sym));
+    for (int k = 0; k < cg->fn_ndefers; k++)
+        sb_append(&db, xasprintf(" _sl_def_act_%d = 0;", cg->fn_defers[k]->id));
+    sb_append(&db, "\n    _sl_uws[0] = (sl_uw_slot){ (void *)&_sl_dfs, -3, 0 }; "
+                   "_sl_uw.n = 1;\n");
+    out_insert(cg, decl_at, db.data, db.len);
+    free(db.data);
+    return def.data;
+}
+
+void defer_uw_emit_runner(CG *cg, const char *sym) {
+    StrBuf mb;
+    sb_init(&mb);
+    defer_field_macros(cg, &mb, "_sl_dfs.", 1);
+    defer_field_macros(cg, &mb,
+                       xasprintf("((struct sl_dfs_%s *)_sl_p)->", sym), 0);
+    sb_append(&mb, xasprintf("static void sl_dfr_%s(void *_sl_p) {\n"
+                             "    sl_task *_sl_self = NULL; (void)_sl_self;\n",
+                             sym));
+    if (!cg->dry_skip_emit)
+        sb_append_n(cg->out, mb.data, mb.len);
+    free(mb.data);
+    int saved_indent = cg->indent;
+    cg->indent = 1;
+    emit_defers_exit(cg, NULL, NULL);
+    cg->indent = saved_indent;
+    StrBuf eb;
+    sb_init(&eb);
+    sb_append(&eb, "}\n");
+    defer_field_macros(cg, &eb, "", 1);
+    sb_append(&eb, "\n");
+    if (!cg->dry_skip_emit)
+        sb_append_n(cg->out, eb.data, eb.len);
+    free(eb.data);
+}
+
 void push_defer_gc_roots(CG *cg, DeferInfo *d) {
     char *act = xasprintf("_sl_def_act_%d", d->id);
     if (d->has_recv && type_has_gc_roots(cg, d->recv_ty))
@@ -651,6 +769,20 @@ static Expr *defer_make_ident(const char *name, int line) {
     e->line = line;
     e->as.ident.name = xstrdup(name);
     return e;
+}
+
+static void defer_emit_release(CG *cg, DeferInfo *d) {
+    if (d->is_print)
+        return;
+    if (d->has_recv && !d->recv_by_addr &&
+        type_is_rc_managed(cg, d->recv_ty))
+        emit_line(cg, "%s((void *)_sl_def_%d_r);", rc_release_fn(d->recv_ty), d->id);
+    for (int i = 0; i < d->nargs; i++) {
+        if (i == 0 && d->is_send_static)
+            continue;
+        if (type_is_rc_managed(cg, d->arg_tys[i]))
+            emit_line(cg, "%s((void *)_sl_def_%d_a%d);", rc_release_fn(d->arg_tys[i]), d->id, i);
+    }
 }
 
 static void defer_emit_call(CG *cg, DeferInfo *d) {
@@ -750,15 +882,6 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
     } else {
         emit_line(cg, "(void)(%s);", code);
     }
-    if (d->has_recv && !d->recv_by_addr &&
-        type_is_rc_managed(cg, d->recv_ty))
-        emit_line(cg, "%s((void *)_sl_def_%d_r);", rc_release_fn(d->recv_ty), d->id);
-    for (int i = 0; i < d->nargs; i++) {
-        if (i == 0 && d->is_send_static)
-            continue;
-        if (type_is_rc_managed(cg, d->arg_tys[i]))
-            emit_line(cg, "%s((void *)_sl_def_%d_a%d);", rc_release_fn(d->arg_tys[i]), d->id, i);
-    }
 
     if (pushed_tmp_scope)
         var_scope_pop(cg);
@@ -779,7 +902,17 @@ void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
             push_defer_gc_roots(cg, cg->fn_defers[j]);
         emit_line(cg, "if (_sl_def_act_%d) {", d->id);
         cg->indent++;
+        /* 1: armed; 2: called, its saved arguments still held. Set to 2
+           before the call, so a panic inside it runs the function's other
+           defers (sl_uw_unwind) and only releases this one's arguments,
+           never calling it again. */
+        emit_line(cg, "if (_sl_def_act_%d == 1) {", d->id);
+        cg->indent++;
+        emit_line(cg, "_sl_def_act_%d = 2;", d->id);
         defer_emit_call(cg, d);
+        cg->indent--;
+        emit_line(cg, "}");
+        defer_emit_release(cg, d);
         if (d->recv_drop_after)
             emit_drop_ty(cg, xasprintf("_sl_def_%d_r", d->id), d->recv_ty, 0);
         emit_line(cg, "_sl_def_act_%d = 0;", d->id);
@@ -3343,6 +3476,9 @@ void gen_stmt(CG *cg, Stmt *s) {
         cg->ambient_count = ambient_mark;
         cg->expect = saved_exp;
         move_consume(cg, call);
+        if (cg->uw_defer)
+            emit_line(cg, "if (!_sl_uw.on) { _sl_uw.prev = SL_SELF()->uw_top; "
+                          "SL_SELF()->uw_top = &_sl_uw; _sl_uw.on = 1; }");
         emit_line(cg, "_sl_def_act_%d = 1;", d->id);
         break;
     }

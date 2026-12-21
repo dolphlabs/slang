@@ -2442,6 +2442,17 @@ static int block_assigns_name(Block *b, const char *name) {
     return 0;
 }
 
+static void out_insert_at(CG *cg, size_t at, const char *text) {
+    size_t len = strlen(text);
+    StrBuf nb;
+    sb_init(&nb);
+    sb_append_n(&nb, cg->out->data, at);
+    sb_append_n(&nb, text, len);
+    sb_append(&nb, cg->out->data + at);
+    free(cg->out->data);
+    *cg->out = nb;
+}
+
 /* The function just generated from `at`: declare its panic-unwind frame
  * there if uw_register gave it any slot, and turn each UW_LEAVE_MARK into
  * the unlink a return makes -- or drop the marks if it has no frame. */
@@ -2509,6 +2520,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     int guard = frame_guard_of(sym);
     const char *rett = sig->ret_slang ? ctype_of(cg, sig->ret_slang) : "void";
     const char *vis = cg->split_emit_mode == 3 ? "" : "static ";
+    size_t fn_at = cg->out->len;
     if (guard)
         /* The body keeps its own frame; a wrapper of the original name goes
          * in front of it, so every caller (direct, spawned, through a
@@ -2526,6 +2538,16 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     cg->uw_on = 1;
     cg->uw_max = 0;
     cg->uw_tmp_top = 0;
+    /* Its defers, which a panic runs from slot 0 (defer_uw_fn_decls):
+       every other slot starts at 1. */
+    cg->fn_ndefers = 0;
+    cg->in_defer_cleanup = 0;
+    defer_collect_fn_defers(cg, f->body);
+    cg->uw_defer = cg->fn_ndefers > 0;
+    if (cg->uw_defer) {
+        cg->uw_tmp_top = 1;
+        cg->uw_max = 1;
+    }
     /* A parameter is borrowed from the caller. One the body reassigns
        (buf = buf + b"x") holds, after that, a value nothing else owns:
        it takes its own reference on entry and is an owned local from then
@@ -2563,9 +2585,6 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         emit_drop_flag(cg, f->params[j]);
         uw_register_drop(cg, f->params[j]);
     }
-    cg->fn_ndefers = 0;
-    cg->in_defer_cleanup = 0;
-    defer_collect_fn_defers(cg, f->body);
     size_t body_at = cg->out->len;
     gen_fn_body(cg, f->body);
     emit_scope_drops(cg, 0);
@@ -2575,7 +2594,11 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
                   cg->cur_fn_arena_mark);
     }
     cg->cur_fn_arena_mark = -1;
-    defer_emit_fn_decls_at(cg, body_at);
+    char *dfs_def = NULL;
+    if (cg->uw_defer)
+        dfs_def = defer_uw_fn_decls(cg, uw_at, sym);
+    else
+        defer_emit_fn_decls_at(cg, body_at);
     uw_finish_fn(cg, uw_at);
     /* A collection point in a leaf body runs while every caller's live
      * values sit unrooted: heap corruption far from here. Fail the
@@ -2606,6 +2629,13 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         free(args.data);
     }
     free(params.data);
+    if (cg->uw_defer) {
+        defer_uw_emit_runner(cg, sym);
+        if (!cg->dry_skip_emit)
+            out_insert_at(cg, fn_at, dfs_def);
+    }
+    free(dfs_def);
+    cg->uw_defer = 0;
 
     cg->in_function = 0;
     cg->in_leaf_fn = 0;
@@ -2627,6 +2657,7 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->uw_on = 0;
     cg->uw_max = 0;
     cg->uw_tmp_top = 0;
+    cg->uw_defer = 0;
     cg->loop_depth = 0;
     cg->cur_loop_has_bp = 0;
     cg->break_len = 0;

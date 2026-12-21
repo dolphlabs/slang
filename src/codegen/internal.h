@@ -643,6 +643,7 @@ struct CG {
     int uw_on;                 /* the function being generated registers owned locals (uw_register) */
     int uw_max;                /* slots its panic-unwind frame needs */
     int uw_tmp_top;            /* slots open temporaries hold (uw_tmp_open) */
+    int uw_defer;              /* its defers live in a struct a panic runs them from (slot 0) */
     int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
     DeferInfo **fn_defers;
@@ -1132,6 +1133,12 @@ DeferInfo *defer_build_info(CG *cg, Stmt *s, int id);
 void defer_push_fn(CG *cg, DeferInfo *d);
 void defer_register_fn_slots(CG *cg, DeferInfo *d);
 void defer_emit_fn_decls_at(CG *cg, size_t decl_at);
+/* A function's defers, when it keeps them for a panic (cg->uw_defer): the
+   state struct declared at `decl_at` with the #defines naming its fields,
+   its definition and the runner's prototype for before the function
+   (returned), and the runner itself, emitted at the current position. */
+char *defer_uw_fn_decls(CG *cg, size_t decl_at, const char *sym);
+void defer_uw_emit_runner(CG *cg, const char *sym);
 void defer_collect_fn_defers(CG *cg, Block *b);
 void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr);
 void defer_add_borrow_var(CG *cg, DeferInfo *d, const char *rname, int line);

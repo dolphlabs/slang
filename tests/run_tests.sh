@@ -858,7 +858,7 @@ echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
 for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
             rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles \
-            rc_leak_paths rc_gc_box rc_defer_deref rc_orc_shared_root rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp; do
+            rc_leak_paths rc_gc_box rc_defer_deref rc_orc_shared_root rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
         echo "FAIL tritier --mem-verify $name"
