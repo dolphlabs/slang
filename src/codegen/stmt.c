@@ -6,38 +6,6 @@
 
 #include <string.h>
 
-/* Tier 10: emits the root-array + sl_safepoint + enter statements for
- * a loop's back-edge, from its already-computed backedge_live_set
- * (named entries only -- liveness.c's solve_loop_fixpoint unions live
- * sets via ls_union_named_into, which never touches the "pending"
- * (anonymous, intra-expression) side of a LiveSet at all, so unlike
- * gen_call's own bracket there's no temp to materialize here: every
- * entry is already a real, stably-addressable, already-declared
- * local). Called right after the loop's own C `{`, wrapping the
- * per-iteration body (and, for ST_FOR_IN, the per-iteration bound-
- * variable statements too) so it re-executes every iteration --
- * protects a loop-carried GC pointer even when nothing inside the
- * loop body happens to go through gen_call's own bracket (a tight
- * loop with no calls at all, or a call to a builtin/native function,
- * neither of which get one -- see todo.md's Tier 10 notes). Returns
- * 1 (bracket opened; caller must emit "sl_rt_safepoint_exit_s(SL_SELF());"
- * after the body) or 0 (empty set, nothing emitted but for the direct
- * yield-check call below, nothing to close) -- matching every other
- * bracket built so far, skipped entirely when there's nothing to
- * protect (the common case for a purely numeric loop).
- *
- * Tier 11 seventh slice (cooperative preemption v1): when n == 0, no
- * bracket opens and (before this slice) NOTHING was emitted at all --
- * meaning a purely-scalar tight loop (e.g. demo/stress/stress.sl's
- * count_primes_range, the exact motivating case) had zero checkpoints
- * of any kind, GC or preemption. `direct_yield_ok` lets most such
- * loops get one anyway: call sl_rt_maybe_yield() directly, unbracketed,
- * right at loop-body entry. ST_FOR_IN hoists one bracket around the
- * whole C for-loop and roots the iterable alias there, so it does not
- * use this per-iteration enter. ST_WHILE/ST_FOR have no hidden alias
- * -- a numeric range loop's bounds are plain `long long`s -- so they
- * pass 1. */
-
 static const char *defer_root_ident(CG *cg, Expr *e) {
     if (!e)
         return NULL;
@@ -872,13 +840,12 @@ static void emit_backedge_sample(CG *cg, int direct_yield_ok, int edge_id) {
 }
 
 /* A loop whose condition and body are leaves that allocate nothing
- * ("quiet") needs no per-iteration poll where the runtime stops threads by
- * signal (SL_ASYNC_STOP, sl_core.c): nothing in it can request a
- * collection, a collection another thread requests preempts it
- * (sl_gc_stw_sync), and so does the ticker when others are waiting to
- * run. The poll was a counter and a branch per iteration, 20-35% of a
- * sort's partition loop. Its code stays, under #if, for platforms where
- * the handler cannot redirect a task. These bracket that code. */
+ * ("quiet") needs no per-iteration poll where the runtime preempts by
+ * signal (SL_ASYNC_STOP, sl_core.c): the ticker preempts it when others
+ * are waiting to run. The poll was a counter and a branch per iteration,
+ * 20-35% of a sort's partition loop. Its code stays, under #if, for
+ * platforms where the handler cannot redirect a task. These two wrap
+ * that code in the #if. */
 static void emit_poll_if(CG *cg, int quiet) {
     if (quiet)
         emit_line(cg, "#if !SL_ASYNC_STOP");
@@ -991,10 +958,9 @@ static void break_pop(CG *cg) { cg->break_len--; }
 static void check_guard_else_leaves(CG *cg, Block *body, int line);
 static void gen_if_let(CG *cg, Stmt *s);
 
-/* Tier 12 (leaf-loop poll): whether an expression can run without any
- * call, allocation, or park. Conservative: anything unrecognized
- * returns 0 (full safepoint, today's behavior). Every EX_CALL returns
- * 0 — even len(), which lowers to a bracketed expression. */
+/* Leaf-loop poll: whether an expression can run without any call,
+ * allocation, or park. Conservative: anything unrecognized returns 0.
+ * Every EX_CALL returns 0 but len() and calls to leaves (below). */
 static int expr_is_leaf(CG *cg, Expr *e);
 static int block_is_leaf(CG *cg, Block *b);
 static int stmt_is_leaf(CG *cg, Stmt *s);
@@ -1128,15 +1094,15 @@ static int expr_is_leaf(CG *cg, Expr *e) {
         return expr_is_leaf(cg, e->as.field.base);
     case EX_INDEX: {
         /* Bounds-checked but non-allocating, non-parking: the check
-         * panics (never returns) on failure, so no safepoint is needed
-         * on that path. FIELD-INDEXING (hd.cl_lo etc. — the parser
+         * panics (never returns) on failure, so that path needs no
+         * checkpoint. FIELD-INDEXING (hd.cl_lo etc. — the parser
          * folds `p.x` into EX_IDENT, resolved via var_find) is NOT
          * covered here; this is only container indexing.
          * NOTE: no infer_type here (scope reason — see EX_BINARY):
          * every index form codegen lowers without a call (bytes,
          * list, str, wire) is leaf-eligible; map indexing contains a
          * call to the miss reporter on the failure path — but that
-         * path never returns, so it needs no safepoint; treat ALL
+         * path never returns, so it needs no checkpoint; treat ALL
          * indexing as leaf iff base and index are. */
         return expr_is_leaf(cg, e->as.index.base) &&
                expr_is_leaf(cg, e->as.index.index);
@@ -1149,28 +1115,24 @@ static int expr_is_leaf(CG *cg, Expr *e) {
     case EX_CALL:
     case EX_METHOD:
     case EX_SPAWN: {
-        /* Every call lowers to code with its own bracket or a park —
-         * never a leaf. One exception: len(x) is a pure read of an
-         * already-live value (a field load: ->len), bracketed only
-         * because every builtin is uniformly wrapped. Treating it as
-         * a leaf is sound: it allocates nothing, parks nothing, and
-         * its argument was already evaluated. All other calls —
-         * user, native, method, ctor, print — return 0. */
+        /* A call may allocate, park or reach a checkpoint -- never a
+         * leaf. One exception: len(x) is a pure read of an already-live
+         * value (a field load: ->len). It allocates nothing, parks
+         * nothing, and its argument was already evaluated. All other
+         * calls -- user, native, method, ctor, print -- return 0, but
+         * for calls to leaves (below). */
         if (e->kind == EX_CALL && e->as.call.name &&
             !strcmp(e->as.call.name, "len") && e->as.call.nargs == 1 &&
             !e->as.call.callee)
             return expr_is_leaf(cg, e->as.call.args[0]);
         /* A call to a leaf -- a slang function compute_leaf_fns proved
-         * cannot collect (no loop, allocation, park, index or slang call),
-         * or a leaf native (math.sqrt, strings.find) -- is already emitted
-         * with no bracket, so it is as much a leaf as the arithmetic
-         * around it. Refusing it put every loop that called one on the
-         * per-iteration bracket: sort's partition loop (lt_f per
-         * comparison) and any loop of math, about 2x per element.
-         * The name is looked up from the loop head, where a local
-         * function value bound inside the body is not yet in scope; such
-         * a call is generated as a function-value call with its own
-         * bracket anyway, a safepoint inside the hoisted one. */
+         * has no checkpoint (no loop, allocation, park, index or slang
+         * call), or a leaf native (math.sqrt, strings.find) -- is as much
+         * a leaf as the arithmetic around it. Refusing it put a poll in
+         * every loop that called one: sort's partition loop (lt_f per
+         * comparison) and any loop of math, about 2x per element. The
+         * name is looked up from the loop head, where a local function
+         * value bound inside the body is not yet in scope. */
         if (e->kind == EX_CALL &&
             (user_leaf_call(cg, e) || native_leaf_call(cg, e))) {
             for (int i = 0; i < e->as.call.nargs; i++)
@@ -1222,37 +1184,21 @@ static int stmt_is_leaf(CG *cg, Stmt *s) {
     case ST_WHILE:
     case ST_FOR:
     case ST_FOR_IN:
-        /* Nested loops contain an inner back-edge safepoint (their own
-         * bracket or poll): the outer loop is NOT a leaf. Without this
-         * the outer would hoist its bracket across the inner loop's
-         * own enter/exit — sound but the inner's per-iteration
-         * enter/exit already pays the full cost, so the outer poll
-         * saves nothing and doubles bracket traffic. More importantly
-         * the inner loop's own bracket management (has_bp,
-         * open_backedge_brackets) composes correctly only when the
-         * outer uses the standard path. Revisit if profiles show
-         * doubly-nested scan loops matter. (ST_FOR_IN as an OUTER
-         * loop keeps the standard hoisted-iterable bracket below —
-         * this only governs the leaf-poll path.) */
+        /* Nested loops contain an inner back-edge poll of their own:
+         * the outer loop is NOT a leaf. The rule dates from when a leaf
+         * loop hoisted one safepoint bracket around itself, which the
+         * inner loop's brackets did not compose with; it is kept as it
+         * was. */
         return 0;
     case ST_RETURN:
         return s->as.ret.value ? expr_is_leaf(cg, s->as.ret.value) : 1;
     case ST_BREAK:
     case ST_CONTINUE:
-        /* break/continue THEMSELVES emit no call/alloc/park — but inside
-         * a leaf loop they close the HOISTED bracket (cur_loop_has_bp
-         * is set, ST_BREAK emits sl_rt_safepoint_exit). A leaf loop
-         * whose body can break/continue would then double-exit: once
-         * at the break/continue, once at the loop-end exit. The
-         * per-iteration bracket has the same shape (break closes that
-         * iteration's bracket, loop-end exit closes... no — for the
-         * per-iteration bracket the loop-end exit is INSIDE the loop,
-         * so break's exit + loop-end exit are DIFFERENT brackets).
-         * For the hoisted bracket they are the SAME bracket → a body
-         * containing break/continue disqualifies the loop. The common
-         * scan loops (batch parser, http header scan... except the
-         * router's sp2 loop, which breaks) don't break; the router
-         * loop correctly falls back (verified below). */
+        /* break/continue themselves emit no call/alloc/park, but a body
+         * containing one disqualifies the loop: under the tracing
+         * collector they closed a leaf loop's hoisted safepoint bracket,
+         * which the loop's end closed again. The rule is kept as it
+         * was. */
         return 0;
     case ST_EXPR: {
         Expr *e = s->as.expr_stmt.expr;
@@ -1273,11 +1219,8 @@ static int stmt_is_leaf(CG *cg, Stmt *s) {
          * split) vs the loop body's actual generation (inside the
          * split) disagree about block structure. The common byte-scan
          * loops don't use guard-let; the lt2 linked-list walk does,
-         * and it correctly falls back to the per-iteration bracket
-         * (verified: lt2 prints 6 under verifier + forced preemption).
-         * NOTE: this is about codegen SHAPE, not soundness — a guard
-         * whose else body is break/continue/return would unwind the
-         * hoisted bracket exactly like the per-iteration one. */
+         * and it correctly falls back to the per-iteration poll. This is
+         * about codegen SHAPE, not soundness. */
         return 0;
     case ST_IF_LET:
         return expr_is_leaf(cg, s->as.if_let.expr) &&
@@ -1338,9 +1281,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_redecl_check(cg, s->as.let.name, s->line);
             var_push(cg, s->as.let.name, ann);
             emit_drop_flag(cg, s->as.let.name);
-            /* Same elem_is_ptr fix as gen_list (see expr.c): use
-             * type_has_gc_roots so [ValueStruct] empties trace interior
-             * pointers on minor collections. */
+            /* the element kind is gen_list's (expr.c) */
             emit_line(cg, "%s %s = sl_arr_new(sizeof(%s), %d);",
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, elem), elem_trace_flag(cg, elem));
@@ -1492,8 +1433,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                 (sd_hdr->is_gc || w == TW_GC)) {
                 /* A gc struct on this frame still gets the header every RC
                    block has, flagged SL_HDR_ARENA, so whatever reaches it
-                   through the pointer -- a callee's store barrier reading
-                   the parent's flags, a retain, a release -- reads a real
+                   through the pointer -- a store reading the parent's
+                   flags, a retain, a release -- reads a real
                    header and does nothing. Without one, `r.buf = v` in a
                    function given a stack struct read the caller's stack
                    just below it (ASan: stack-buffer-underflow in
@@ -1644,7 +1585,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
-                    /* Same barrier as the EX_FIELD case. */
                 }
                 break;
             }
@@ -1766,8 +1706,7 @@ void gen_stmt(CG *cg, Stmt *s) {
              * to, so store through its address instead. Base, index and
              * value are sequenced first, in that order; the address is
              * taken only then, since the value may grow the list and move
-             * its buffer. The store is into the list's buffer, so it takes
-             * the list's barrier. */
+             * its buffer. */
             if (!strcmp(struct_access(cg, bt), ".")) {
                 Expr *cur = tgt->as.field.base;
                 char *mid = xstrdup("");
@@ -1782,8 +1721,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 /* m[k].f = v: the same store through the value's slot.
                  * The address is taken after the value is evaluated, since
                  * the value may insert into the map and grow it. A missing
-                 * key fails as reading m[k] does. The store takes the
-                 * barrier an update through sl_map_put takes. */
+                 * key fails as reading m[k] does. */
                 if (lt && is_map(lt)) {
                     char *mk, *mv;
                     map_kv(lt, &mk, &mv);
@@ -2115,14 +2053,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "long long %s = %s;", endvar, end);
         int scalar = 1;
         /* ST_FOR bounds are evaluated once into C locals (sl_end_N)
-         * BEFORE the loop — under the caller's bracket, not the
-         * hoisted one. A call in bounds runs before the hoisted enter
-         * and nests its own bracket fine, so bounds calls are SOUND
-         * either way; but the range-loop shape that matters (len(t),
-         * plain ints) is always leaf. Conservative: bounds must be
-         * leaf (rules out calls in bounds; rare and not worth the
-         * audit). The per-iteration condition reads sl_end_N (an
-         * int, needs no root) plus the induction var (an int). */
+         * before the loop. Conservative: bounds must be leaf for the
+         * loop to be (rules out calls in bounds; rare). */
         /* Bounds are evaluated before the loop variable exists, so
          * only the body sees it as the range's int. */
         int body_leaf = expr_is_leaf(cg, s->as.for_stmt.start) &&
@@ -2410,31 +2342,6 @@ void gen_stmt(CG *cg, Stmt *s) {
     case ST_RETURN: {
         if (!cg->in_function)
             cg_error(s->line, "'return' outside of a function");
-        /* Tier 10: a return from inside one or more loop bodies (this
-         * language has no break/continue, so guard-let's "else {
-         * return; }" -- extremely common -- is the normal way to
-         * leave a loop early) exits past every loop back-edge
-         * bracket's own closing sl_rt_safepoint_exit() (emitted at
-         * the BOTTOM of the loop body, see emit_backedge_enter's call
-         * sites below), skipping it entirely. Left unclosed, that
-         * bracket's own stack-allocated sl_safepoint dangles the
-         * instant this function's C frame is popped -- and on a
-         * long-lived worker-pool thread (Tier 9) that never resets
-         * this thread-local chain between requests, the *next*
-         * safepoint operation on the SAME thread walks straight into
-         * it. Caught the hard way: demo/main.sl's http_worker (a
-         * `while true { ... guard let cfd = v else { return; } ... }`
-         * loop) crashed on a request *after* the one whose guard
-         * fired, deep inside an unrelated sl_rt_safepoint_exit() call,
-         * exactly this dangling-chain shape. Closing every currently-
-         * open bracket right before the actual "return" (after the
-         * return value, if any, is fully evaluated below -- its own
-         * evaluation may still need those brackets' protection), in
-         * the correct (LIFO) order via a plain count, restores the
-         * invariant before control actually leaves the function --
-         * sl_rt_safepoint_exit() itself takes no argument (just pops
-         * one level), so N calls correctly unwind N levels regardless
-         * of which loops they belonged to. */
         if (!s->as.ret.value) {
             if (cg->cur_ret)
                 cg_error(s->line, "missing return value");
@@ -2497,9 +2404,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg_error(s->line, "'break' outside a loop or switch");
         int top = cg->break_len - 1;
         if (cg->break_kind[top] == 1) {
-            /* Inside a `switch` arm: no loop bracket to close
-             * (switches open none), just drop arm locals and jump to
-             * the switch end. The label itself is only emitted when
+            /* Inside a `switch` arm: drop arm locals and jump to the
+             * switch end. The label itself is only emitted when
              * some break used it (see ST_SWITCH). */
             cg->break_used[top] = 1;
             emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
@@ -2508,14 +2414,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         if (cg->loop_depth == 0)
             cg_error(s->line, "'break' outside a loop or switch");
-        /* Only the INNERMOST enclosing loop's own bracket, never an
-         * outer one -- cur_loop_has_bp (unlike open_backedge_brackets,
-         * which ST_RETURN uses above) tracks exactly that, save/
-         * restored around each loop's own body by the 5 call sites
-         * above. Same reasoning as ST_RETURN's own unwind: each
-         * iteration's bracket is a fresh stack-allocated sl_safepoint,
-         * so leaving it open across a jump out of the loop dangles it
-         * the moment this C block's stack space is reused. */
         /* Every local declared in the loop body, not only the innermost
            block's: `let p = m[k]; if c { break; }` leaked p. */
         emit_scope_drops(cg, cg->break_var_base[top]);
@@ -2569,7 +2467,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             break;
         }
         /* Cast to void: a statement call whose value is discarded is
-           usually a GC-bracketed statement expression -- ({ ...; x; })
+           usually a statement expression -- ({ ...; x; })
            -- and clang's default -Wunused-value fires on every one of
            them. The cast says "discarding is intended", which it is:
            the slang program wrote the call as a statement. */
@@ -2588,18 +2486,9 @@ void gen_stmt(CG *cg, Stmt *s) {
          * ONCE here, before anything can block. Evaluating them lazily
          * per arm would mean re-running side effects on every trip round
          * sl_select_run's internal retry loop, and would make "which
-         * channel did this arm mean" depend on when it fired.
-         *
-         * One safepoint covers sl_select_run AND the opt allocation for
-         * whichever arm fires. It has to: the received value lands in an
-         * ordinary C temp, and allocating the opt is exactly the thing
-         * that can trigger a collection while that temp is the only
-         * reference to it. Allocating all n opts up front instead would
-         * be simpler but would produce n-1 pieces of garbage per pass
-         * through a select loop. Only the arm that fired allocates, so
-         * at most one allocation happens inside the bracket and nothing
-         * is unrooted across it. This is the same hazard chan_recv's own
-         * codegen documents, in the same shape. */
+         * channel did this arm mean" depend on when it fired. A
+         * checkpoint comes before sl_select_run, which may block; the
+         * fired arm's opt is a value built from its slot afterwards. */
         int n = s->as.select_stmt.ncases;
         int id = cg->tmp_id++;
         int i;
@@ -2808,11 +2697,7 @@ void gen_stmt(CG *cg, Stmt *s) {
          * with !strcmp. A single ladder keeps one obviously-correct
          * path instead of two; clang builds the jump table itself at
          * -O2 for dense integer arms. The scrutinee runs once into a
-         * temp. Deliberately NOT ambient-rooted (unlike ??'s _sl_qN):
-         * every read of it sits in the if-ladder conditions, which
-         * are pure comparisons with no calls, and the last one runs
-         * before any arm body does -- by the time an allocating call
-         * executes, the temp is dead. No fallthrough: every arm ends
+         * temp. No fallthrough: every arm ends
          * its own block. `break` in an arm jumps to the end label
          * (see ST_BREAK); `continue` still targets the enclosing
          * loop. */
@@ -2968,8 +2853,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 if (rc[0])
                     emit_line(cg, "%s", rc);
             }
-            /* the temp a later argument's safepoint roots this one by:
-             * see the EX_SPAWN arguments in expr.c */
         }
         move_consume(cg, call);
         char *spawn_loc = spawn_loc_literal(s->file, s->line,

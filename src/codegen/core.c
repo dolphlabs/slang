@@ -338,8 +338,8 @@ const char *strip_outer_parens(const char *s) {
         return s; /* a GCC statement expression, ({ ...; v; }) -- the
                      parens are part of the construct, not redundant
                      grouping, and removing them leaves a bare block
-                     that is not an expression at all. Safepoint
-                     brackets are emitted in exactly this form, so
+                     that is not an expression at all. A call with a
+                     prelude is emitted in exactly this form, so
                      nearly every non-trivial condition hits this. */
     size_t n = strlen(s);
     if (n < 2 || s[n - 1] != ')')
@@ -689,7 +689,7 @@ const char *fn_var_type(CG *cg, const char *name) {
 
 /* A throwaway FuncSig describing a value of fn type, so that a call
  * THROUGH a variable reuses every arity check, assignability check,
- * argument-sequencing step and safepoint the existing named-call path
+ * argument-sequencing step and release the existing named-call path
  * already performs -- rather than growing a second, subtly different
  * copy of all of it. */
 FuncSig *fn_sig_of_type(CG *cg, const char *t, const char *name, int line) {
@@ -796,7 +796,7 @@ void check_extern_type(const char *t, int line, const char *what) {
  * their bytes as ints; with two names those three bind the index first
  * (`for i, b in s`). A map binds key and value. 0 when `it` cannot be
  * iterated. Every pass that declares the loop's names (escape, MIR, move,
- * liveness, codegen) asks here, so they cannot disagree. */
+ * codegen) asks here, so they cannot disagree. */
 int for_in_types(const char *it, int two, const char **t1, const char **t2) {
     *t1 = NULL;
     *t2 = NULL;
@@ -1066,9 +1066,9 @@ static const char *wrap_prefix(TypeWrap w, const char *inner) {
 
 static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
                        TypeWrap w, char *expr) {
-    /* The value first, then the box: see gen_ctor for why an
-     * allocation must never be held in an unregistered C local while
-     * an expression that can reach a safepoint runs. */
+    /* The value first, then the box, as a struct literal's fields come
+     * before its allocation (gen_structlit): a panic while the value is
+     * built leaves no half-built box behind. */
     if (w == TW_GC) {
         /* An RC block of T's type id: its type-table row drops and shares
            the fields, so releasing the last reference frees what the box
@@ -1102,12 +1102,10 @@ static int type_is_gc_ptr_uncached(CG *cg, const char *t) {
         is_peer(t) || is_trip(t) || is_link(t) || !strcmp(t, "arena"))
         return 0;
     if (is_fn(t))
-        return 0; /* names code, never the heap -- nothing to trace */
-    /* A result is always held by value: a C struct { ok, v, e }. It was
-     * a heap object whenever a side held a GC pointer, so every ok()/
-     * err() of a result[T, str] -- one per fallible call -- allocated.
-     * Its pointers are rooted and traced through it instead, as a value
-     * struct's fields are (type_has_gc_roots, gc_value_parts). */
+        return 0; /* names code, never the heap */
+    /* A result is always held by value: a C struct { ok, v, e }, whose
+     * references are retained and dropped through it, as a value
+     * struct's fields are (type_has_gc_roots). */
     if (is_result(t) || is_opt(t))
         return 0;   /* an opt is held by value too: { has, v } */
     if (is_arr(t) || is_map(t) ||
@@ -1128,13 +1126,8 @@ int type_is_gc_ptr(CG *cg, const char *t) {
     return r;
 }
 
-/* Does this struct type have at least one GC-pointer field? Every
- * GC-tracked slang type is represented as exactly one C pointer (see
- * ctype_of), so this is exactly "does this struct need a trace
- * function, or can its allocation sites pass a NULL tracer." Shared
- * between emit_struct_tracers (which only emits a tracer when this is
- * true) and every struct allocation call site (which needs the same
- * answer to know whether to reference that tracer or pass NULL). */
+/* Is this a `gc struct` -- a reference-counted heap struct, held through
+ * a pointer -- rather than a value struct? */
 int struct_type_is_gc(CG *cg, const char *t) {
     StructDef *sd = struct_find_canon(cg, t);
     return sd && sd->is_gc;
@@ -1186,11 +1179,9 @@ static int type_has_gc_roots_rec(CG *cg, const char *t, const void **visiting,
         return 0;
     }
     char *inner = NULL;
-    /* An `own` box is malloc'd, but what it HOLDS may be live heap
-     * (a str, a list in an `own Rec`): without this, an own-typed
-     * local gets no LiveVar at all and is invisible to liveness, so
-     * no safepoint ever roots it. Only value structs can sit in an
-     * own box (type_is_boxable refuses the rest). */
+    /* An `own` box is malloc'd, but what it HOLDS may be references (a
+     * str, a list in an `own Rec`). Only value structs can sit in an own
+     * box (type_is_boxable refuses the rest). */
     if (type_wrap(t, &inner) == TW_OWN) {
         StructDef *sd = struct_find_canon(cg, inner);
         return sd && !sd->is_gc && struct_has_gc_fields(cg, sd);
@@ -1222,12 +1213,11 @@ int type_has_gc_roots(CG *cg, const char *t) {
     return r;
 }
 
-/* Can a value of this type hold no GC pointer, by construction? Numbers,
+/* Can a value of this type hold no pointer, by construction? Numbers,
  * bool, unit enums (an int32 ordinal), tagged enums whose payloads are all
- * pointer-free, and value structs made only of those.
- * A positive list on purpose: anything not named here, including types
- * type_has_gc_roots answers 0 for without proving it (a result of a value
- * struct, a runtime handle), keeps the word-by-word scan. */
+ * pointer-free, and value structs made only of those. A positive list on
+ * purpose: anything not named here gets element kind 0, not
+ * SL_ELEM_NOPTR (elem_trace_flag). */
 static int type_is_pointer_free_rec(CG *cg, const char *t,
                                     const void **visiting, int nvisiting) {
     if (is_num(t) || !strcmp(t, "bool"))
@@ -1269,10 +1259,6 @@ int type_is_pointer_free(CG *cg, const char *t) {
     return type_is_pointer_free_rec(cg, t, visiting, 0);
 }
 
-/* The flag a list, map, chan or join is built with for its elements
- * (runtime/sl_containers.c, sl_gc_mark_slot): 1 when they hold GC
- * pointers, SL_ELEM_NOPTR (2) when they provably hold none and are never
- * scanned, 0 when neither is known and every word is a candidate. */
 
 /* The element kind for an RC value (type_is_rc_value): SL_ELEM_VAL plus
  * the type's index in the program's element table, which is emitted once
@@ -1307,6 +1293,13 @@ char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
                      sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
 }
 
+/* The element kind a list, map, chan or join is built with for its slots
+ * (runtime/sl_containers.c, sl_slot_op): SL_ELEM_RC (3) for an RC pointer,
+ * SL_ELEM_VAL + i for an RC value, which the program's element table
+ * drops and shares. Every other slot holds nothing to retain or drop: 1
+ * (a type type_has_gc_roots names), SL_ELEM_NOPTR (2) when provably
+ * pointer-free, 0 otherwise -- three kinds the runtime treats alike, kept
+ * apart from when the tracing collector scanned them differently. */
 int elem_trace_flag(CG *cg, const char *t) {
     if (type_is_rc_managed(cg, t))
         return 3; /* SL_ELEM_RC */
@@ -1820,54 +1813,18 @@ VarSym *var_find(CG *cg, const char *name) {
 }
 
 /* Evaluates one already-generated C expression (`text`, of C type
- * `ctype`) into its own named temporary via a real, ordered C
- * statement appended to *prelude -- guaranteeing left-to-right
- * evaluation among a group of `seq_id` siblings, unlike embedding raw
- * expression text directly into one fused C expression, where C
- * leaves the relative order between sub-expressions of a function
- * call, an aggregate initializer, or a binary operator unspecified
- * (Tier 10's liveness pass assumes left-to-right order; this is what
- * makes that assumption actually true of the generated C, not just of
- * the analysis).
+ * `ctype`) into its own named temporary via a real, ordered C statement
+ * appended to *prelude -- guaranteeing left-to-right evaluation among a
+ * group of `seq_id` siblings, unlike embedding raw expression text
+ * directly into one fused C expression, where C leaves the relative
+ * order between sub-expressions of a function call, an aggregate
+ * initializer, or a binary operator unspecified.
  *
- * Called once per sibling, in source (left-to-right) order, as each
- * is generated -- not once in a batch after all siblings already
- * exist. That ordering is load-bearing, not stylistic: Tier 10's
- * liveness pass (process_children_reverse, shared by EX_BINARY/
- * EX_INDEX/EX_SLICE/EX_LIST/EX_MAPLIT/EX_STRUCTLIT/EX_CALL alike --
- * see liveness.c) can mark any earlier sibling as a "pending" value a
- * LATER sibling's own nested call-site safepoint bracket must protect
- * (`[mk_a(), mk_b()]`: mk_b()'s own bracket needs mk_a()'s temp), and
- * a bare-identifier sibling needs the same protection via
- * ambient_root_push even though liveness.c itself doesn't pending-
- * track it (`combine(xs, baz())`: baz() needs xs's temp too -- see
- * gen_call's own comment on this). Both only work if the earlier
- * sibling's temp already exists and is registered by the time the
- * later sibling is generated, which requires the caller to interleave
- * generation with calls to this function, one sibling at a time.
- *
- * `expr_node` is the source Expr this temp materializes (registered
- * via expr_tmp_register and pushed onto cg->ambient_roots so a nested
- * call can find it), or NULL for a synthesized, non-source slot (e.g.
- * gen_slice's implicit end) -- never pending-tracked by liveness.c,
- * so never looked up either way. `slang_type` is this value's own
- * slang type (as sequenced, i.e. after any cast the caller already
- * applied) -- registration/ambient-push only happens when it's
- * type_is_gc_ptr-true, matching exactly what liveness.c itself would
- * ever track or a nested call's root list would ever need: a scalar
- * (int/float/bool/...) sibling gets sequenced for evaluation-order
- * (Risk 1 applies to every type, not just GC pointers) but never
- * registered -- registering it anyway would silently cast a plain
- * integer to (void*) into some later sibling's root array, wrong
- * regardless of whether anything reads it yet (caught by -Wint-to-
- * void-pointer-cast on a struct literal with scalar+GC-pointer
- * fields mixed, e.g. demo/main.sl's RollResult). The caller must
- * snapshot cg->ambient_count before the first sibling and restore it
- * after the last, exactly like cg->expect's own save/restore (see
- * every call site). A no-op (returns `text` unchanged, *prelude*
- * untouched, no registration) when `seq_id < 0` -- the caller's
- * signal that there's only one sibling, with no one to be unsequenced
- * relative to. */
+ * Called once per sibling, in source (left-to-right) order, as each is
+ * generated, so an earlier sibling's temp exists before a later one is
+ * generated. Returns the temp's name; a no-op (returns `text`
+ * unchanged, *prelude untouched) when `seq_id < 0` -- the caller's
+ * signal that there is only one sibling. */
 char *sequence_one(int seq_id, int idx, const char *ctype, char *text,
                    StrBuf *prelude) {
     if (seq_id < 0)
@@ -1991,10 +1948,8 @@ static int expr_can_alloc_or_park(CG *cg, Expr *e) {
     case EX_SPAWN:
         return 1;
     case EX_SWITCH:
-        /* An arm value may allocate or park; the arms carry their
-         * own safepoint brackets, so the switch itself needs none --
-         * but callers asking "can this park" get the conservative
-         * answer. */
+        /* An arm value may allocate or park: callers asking "can this
+         * park" get the conservative answer. */
         return 1;
     case EX_METHOD:
         /* a user method: like the dotted-call case below, it may allocate
