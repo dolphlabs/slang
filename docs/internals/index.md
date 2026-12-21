@@ -18,12 +18,12 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    AST (`src/ast.h`).
 4. **Code generator** (`src/codegen/`) — walks the ASTs, performs type
    inference and semantic checks (including `pub` enforcement), and
-   emits readable C. The runtime in `runtime/` (GC, scheduler, pool,
-   containers, native packages) is real C, spliced into every
-   generated file so the binary stays self-contained. Split by
-   concern: `core.c`, `infer.c`, `expr.c`/`stmt.c`, `program.c`,
-   `liveness.c` (GC safepoint roots), and `native.c` (`NatSig`
-   dispatch). `internal.h` holds the shared `CG` struct.
+   emits readable C. The runtime in `runtime/` (reference counting,
+   scheduler, pool, containers, native packages) is real C, spliced
+   into every generated file so the binary stays self-contained. Split
+   by concern: `core.c`, `infer.c`, `expr.c`/`stmt.c`, `program.c`,
+   `escape.c`/`move.c` (where values live and when they move), and
+   `native.c` (`NatSig` dispatch). `internal.h` holds the shared `CG` struct.
 
    Native-package *signatures* live under `src/codegen/pkg_<name>/`.
    Their C runtimes are `runtime/sl_<name>.c`. `json` uses
