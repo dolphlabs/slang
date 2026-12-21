@@ -71,7 +71,7 @@ r 'set -eu
    (ss -ltnp 2>/dev/null || netstat -ltnp 2>/dev/null || true) | head -20
    echo
    echo "-- toolchains --"
-   for t in cc gcc clang go cargo rustc javac java zig dotnet wrk git make python3; do
+   for t in cc gcc clang go cargo rustc zig wrk git make python3; do
      v=$(command -v "$t" >/dev/null 2>&1 && "$t" --version 2>&1 | head -1 || echo MISSING)
      printf "%-8s %s\n" "$t" "$v"
    done'

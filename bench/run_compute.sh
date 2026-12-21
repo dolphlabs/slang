@@ -1,14 +1,12 @@
 #!/bin/sh
-# Alternate-order compute bench: slang / Go / C / Rust / Java / Zig / C#.
+# Alternate-order compute bench: slang / Go / C / Rust / Zig.
 # Usage: CC_TASKS=200 CC_WORK=8000 CC_ALLOC=50 ./bench/run_compute.sh
 # Missing toolchains are skipped. Prints compile times, RESULT lines, medians.
 
 set -eu
 cd "$(dirname "$0")/.."
 
-export PATH="${HOME}/.local/bin:${HOME}/.dotnet:${PATH:-/usr/bin}"
-export DOTNET_ROOT="${DOTNET_ROOT:-${HOME}/.dotnet}"
-export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export PATH="${HOME}/.local/bin:${PATH:-/usr/bin}"
 
 TASKS="${CC_TASKS:-200}"
 WORK="${CC_WORK:-8000}"
@@ -21,11 +19,7 @@ SL_ARENA_BIN=/tmp/sl_bench_compute_arena
 GO_BIN=/tmp/go_bench_compute
 C_BIN=/tmp/c_bench_compute
 RS_BIN=/tmp/rs_bench_compute
-JAVA_DIR=/tmp/java_bench_compute
-JAVA_WRAP=/tmp/java_bench_compute.sh
 ZIG_BIN=/tmp/zig_bench_compute
-CS_DIR=/tmp/cs_bench_compute
-CS_BIN=/tmp/cs_bench_compute/Compute
 OUT_DIR=/tmp/slang_phase_e_compute
 mkdir -p "$OUT_DIR"
 : >"$OUT_DIR/runs.tsv"
@@ -54,15 +48,13 @@ HAVE_SLA=0
 HAVE_GO=0
 HAVE_C=0
 HAVE_RS=0
-HAVE_JAVA=0
 HAVE_ZIG=0
-HAVE_CS=0
 
 echo "=== compile ==="
 if c_sl=$(time_sec ./slangc stress_test/programs/concurrent_compute/main.sl -o "$SL_BIN"); then
     HAVE_SL=1
 else
-    skip slang_gc "slangc failed"
+    skip slang "slangc failed"
     c_sl="fail"
 fi
 if c_sla=$(time_sec ./slangc bench/compute/arena.sl -o "$SL_ARENA_BIN"); then
@@ -89,51 +81,22 @@ else
     skip rust "rustc missing or build failed"
     c_rs="fail"
 fi
-if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
-    mkdir -p "$JAVA_DIR"
-    if c_java=$(time_sec javac -d "$JAVA_DIR" bench/compute/Compute.java); then
-        printf '#!/bin/sh\nexec java -cp %s Compute\n' "$JAVA_DIR" >"$JAVA_WRAP"
-        chmod +x "$JAVA_WRAP"
-        HAVE_JAVA=1
-    else
-        skip java "javac failed"
-        c_java="fail"
-    fi
-else
-    skip java "javac/java missing"
-    c_java="fail"
-fi
 if command -v zig >/dev/null 2>&1 && c_zig=$(time_sec zig build-exe -O ReleaseFast -femit-bin="$ZIG_BIN" --cache-dir /tmp/zig-cache bench/compute/main.zig); then
     HAVE_ZIG=1
 else
     skip zig "zig missing or build failed"
     c_zig="fail"
 fi
-if command -v dotnet >/dev/null 2>&1; then
-    dotnet restore bench/compute/cs/Compute.csproj >/dev/null
-    if c_cs=$(time_sec dotnet publish bench/compute/cs/Compute.csproj -c Release -o "$CS_DIR" --no-restore); then
-        HAVE_CS=1
-    else
-        skip csharp "dotnet publish failed"
-        c_cs="fail"
-    fi
-else
-    skip csharp "dotnet missing"
-    c_cs="fail"
-fi
-
-printf 'compile_s slang_gc=%s slang_arena=%s go=%s cc_O3=%s rustc_O3=%s javac=%s zig_ReleaseFast=%s dotnet_publish=%s\n' \
-    "$c_sl" "$c_sla" "$c_go" "$c_cc" "$c_rs" "$c_java" "$c_zig" "$c_cs"
-echo "$c_sl $c_sla $c_go $c_cc $c_rs $c_java $c_zig $c_cs" >"$OUT_DIR/compile.txt"
+printf 'compile_s slang=%s slang_arena=%s go=%s cc_O3=%s rustc_O3=%s zig_ReleaseFast=%s\n' \
+    "$c_sl" "$c_sla" "$c_go" "$c_cc" "$c_rs" "$c_zig"
+echo "$c_sl $c_sla $c_go $c_cc $c_rs $c_zig" >"$OUT_DIR/compile.txt"
 
 LANGS=""
 [ "$HAVE_SL" -eq 1 ] && LANGS="$LANGS slang"
 [ "$HAVE_GO" -eq 1 ] && LANGS="$LANGS go"
 [ "$HAVE_C" -eq 1 ] && LANGS="$LANGS c"
 [ "$HAVE_RS" -eq 1 ] && LANGS="$LANGS rust"
-[ "$HAVE_JAVA" -eq 1 ] && LANGS="$LANGS java"
 [ "$HAVE_ZIG" -eq 1 ] && LANGS="$LANGS zig"
-[ "$HAVE_CS" -eq 1 ] && LANGS="$LANGS csharp"
 LANGS=$(echo "$LANGS" | sed 's/^ *//')
 
 bin_for() {
@@ -143,9 +106,7 @@ bin_for() {
         go) echo "$GO_BIN" ;;
         c) echo "$C_BIN" ;;
         rust) echo "$RS_BIN" ;;
-        java) echo "$JAVA_WRAP" ;;
         zig) echo "$ZIG_BIN" ;;
-        csharp) echo "$CS_BIN" ;;
     esac
 }
 
@@ -229,7 +190,7 @@ while [ "$r" -le "$ROUNDS" ]; do
 done
 
 if [ "$HAVE_SLA" -eq 1 ]; then
-    echo "-- slang arena (no list/map GC; extra, not vs Go maps) --"
+    echo "-- slang arena (lists and maps in the task arena; extra, not vs Go maps) --"
     run_one slang_arena
 fi
 

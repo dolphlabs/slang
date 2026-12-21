@@ -3,7 +3,7 @@
 # This is the axis bench/http/README.md flagged as having no numbers yet:
 # actual HTTP/1.1 parsing on both sides, connections reused across many
 # requests, not the raw-bytes ruler (run_http.sh) or the no-parser raw
-# axis (run_http_opt.sh). Axum/Java/C# are not wired in here -- Go only,
+# axis (run_http_opt.sh). Axum is not wired in here -- Go only,
 # on purpose (see bench/http/README.md's axis table for where they'd go).
 # Usage: HTTP_ROUNDS=3 HTTP_DUR=10s ./bench/run_http_realserver.sh
 
