@@ -186,8 +186,8 @@ typedef struct {
      * instantiations of one function never share a name. */
     const char *inst_key;
     /* A leaf (compute_leaf_fns): its body cannot allocate, park, loop or
-     * call anything but builtins and leaf natives, so a call to it is no
-     * collection point and gets no safepoint bracket. */
+     * call anything but builtins and leaf natives, so it reaches no
+     * checkpoint. */
     int leaf;
     /* Interprocedural escape summary (compute_escape, escape.c):
      * bit i == 1 => parameter i (0 <= i < 64) never escapes this function.
@@ -358,9 +358,6 @@ typedef struct {
     FuncSig *sig;
     char *sname;  /* C struct type name, e.g. sl_spawn_args_main_handle */
     char *tname;  /* C trampoline function name */
-    int has_tracer; /* Tier 10: does sname's args struct have at least
-                        one GC-pointer field? decides whether call sites
-                        reference sl_gc_trace_<sname> or pass NULL */
 } SpawnShape;
 
 typedef struct {
@@ -513,9 +510,8 @@ struct CG {
     FuncDecl *noret_fn;
     const char *cur_func;
     int in_function;
-    /* The function being generated is a leaf (compute_leaf_fns): its
-     * callers skip their safepoint brackets on the promise that it has no
-     * collection point, so wrap_safepoint emits none inside it. */
+    /* The function being generated is a leaf (compute_leaf_fns): it
+     * promises its callers no checkpoint (gen_function checks). */
     int in_leaf_fn;
     int collect_errors; /* dry run: an error in one function is reported and
                            the next is still checked (gen_function_checked) */
@@ -637,7 +633,7 @@ typedef enum {
     NA_WIRE,      /* an arena `wire` view: passed as sl_wire by value, no
                      allocation. Lets a native read directly out of the
                      caller's buffer (http head scan, wire-range str copy)
-                     instead of via an intermediate GC bytes. */
+                     instead of via an intermediate bytes. */
     NA_NUM,       /* math: any numeric type, T. Every NA_NUM* argument of
                      one call shares T, and a return of "@" is T
                      (pkg_math/dispatch.c). */

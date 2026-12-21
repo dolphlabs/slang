@@ -11,7 +11,7 @@
 #include "../internal.h"
 
 const NatSig VEC_SIGS[] = {
-    /* reductions: no allocation, no safepoint (native_is_leaf). A pair
+    /* reductions: no allocation, no checkpoint (native_is_leaf). A pair
        of vectors of different lengths panics, naming the call. */
     {"math/vec", "dot", 2, {NA_VEC, NA_VEC}, "float", 0},
     {"math/vec", "sum", 1, {NA_VEC}, "float", 0},

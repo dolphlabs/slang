@@ -16,7 +16,7 @@
  *
  * Depth caps nesting (SL_INSPECT_MAX_DEPTH, runtime/sl_inspect.c):
  * a composite entered too deep appends "..." instead of recursing,
- * so cyclic GC values terminate instead of looping forever. */
+ * so cyclic values (gc structs) terminate instead of looping forever. */
 
 #include "internal.h"
 

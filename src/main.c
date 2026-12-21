@@ -944,10 +944,10 @@ static int cmd_test(int argc, char **argv) {
  * for development only (zokor watch), never what is deployed.
  *
  * Unoptimized C has much bigger stack frames (say: 464 functions over 1 KB
- * at -O0, 22 at -O3; the largest 36 KB), and tasks start on small stacks
- * that grow only at safepoints. So a dev build is also compiled with
- * SL_DEV_BUILD, which gives tasks a bigger first stack and safepoint margin
- * (runtime/sl_core.c), and its frame-guard limit rises to half that margin:
+ * at -O0, 22 at -O3; the largest 36 KB), and a task's stack grows only at
+ * checkpoints. So a dev build is also compiled with SL_DEV_BUILD, which
+ * gives tasks a bigger checkpoint margin (SL_TASK_GUARD_MARGIN,
+ * runtime/sl_core.c), and its frame-guard limit rises to half that margin:
  * a function the guard does not cover, slang or the runtime's own, still
  * fits the margin with room to call others. */
 #define DEV_FRAME_LIMIT_DEFAULT 8192

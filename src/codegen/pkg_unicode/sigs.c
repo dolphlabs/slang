@@ -15,7 +15,7 @@
 #include "../internal.h"
 
 const NatSig UNICODE_SIGS[] = {
-    /* checks: no allocation, no safepoint (native_is_leaf) */
+    /* checks: no allocation, no checkpoint (native_is_leaf) */
     {"unicode", "valid", 1, {NA_STR}, "bool", 0},
     {"unicode", "valid_bytes", 1, {NA_BYTES}, "bool", 0},
     {"unicode", "count", 1, {NA_STR}, "int", 0},

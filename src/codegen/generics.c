@@ -421,7 +421,7 @@ FuncSig *method_instantiate(CG *cg, StructDef *sd, const char *name,
                  "lifetime parameters on a method of a generic struct are "
                  "not supported yet");
     /* After the passes that walk bodies have run, a new body would never
-     * be checked or rooted. It cannot happen -- the real run repeats the
+     * be checked. It cannot happen -- the real run repeats the
      * dry run's walk -- but a silent miscompile is what it would cost. */
     if (cg->insts_frozen)
         cg_error(line,

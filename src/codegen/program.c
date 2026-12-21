@@ -602,7 +602,7 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
                 }
                 /* Every use takes a bytes as `sl_bytes *`, so the global is
                    a constant pointer to a static header, like
-                   sl_bytes_empty: not a GC object (marking skips it), and
+                   sl_bytes_empty: not an RC block (a release skips it), and
                    sound to share because nothing changes a bytes' length
                    or pointer after it is built. The data is writable --
                    `G[0] = 65`, or a function handed G that writes to it,
@@ -676,9 +676,9 @@ static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state);
 static void emit_value_body(CG *cg, const char *cname, int has_roots, int n,
                             const char *const *ctypes, const char *const *names);
 
-/* A result instantiation both of whose payloads are non-GC holds v/e
- * by value (see ctype_of), so its body needs their types complete;
- * anything else holds pointers. */
+/* Whether a result instantiation holds v/e by value, so its body needs
+ * their types complete. Every result is held by value now (see
+ * type_is_gc_ptr). */
 static int res_inst_is_value(CG *cg, ResInst *r);
 
 /* Find the registered instantiation for canonical type `t`
@@ -698,9 +698,8 @@ static ResInst *res_find(CG *cg, const char *t) {
     return NULL;
 }
 
-/* Emit the body of a VALUE-type result instantiation (both payloads
- * are non-GC, so v/e are held by value and the body needs their
- * types complete). Dependencies first: a payload that is itself a
+/* Emit the body of a VALUE-type result instantiation (v/e are held by
+ * value, so the body needs their types complete). Dependencies first: a payload that is itself a
  * value-type result is emitted recursively; a plain-struct payload
  * pulls its struct body through the same state array the struct
  * phase uses, so cross-kind cycles are caught, not infinitely
@@ -764,10 +763,8 @@ static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state) {
         }
         /* A field of value-result type is held by value too (see
          * ctype_of), so its body must precede this struct's -- the
-         * mirror image of a result holding a plain struct. Pointer-
-         * type results (any GC payload) need only the forward
-         * declaration above; anything else is not a type that can
-         * appear here by value. */
+         * mirror image of a result holding a plain struct. Anything
+         * else is not a type that can appear here by value. */
         if (!dep) {
             EnumDef *ed = enum_find_canon(cg, sd->ftypes[j]);
             if (ed && ed->has_payload) {
@@ -783,8 +780,9 @@ static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state) {
         }
     }
     char *m = mangle_struct(sd->canonical);
-    /* A gc struct is traced field by field (its generated tracer), never
-     * scanned as words, so only a value struct needs its padding named. */
+    /* A gc struct is held through a pointer, never copied into a slot
+     * whole, so only a value struct needs its padding named
+     * (emit_value_body). */
     int roots = 0;
     const char **ctypes = (const char **)xmalloc(sizeof(char *) * (size_t)(sd->nfields ? sd->nfields : 1));
     const char **names = (const char **)xmalloc(sizeof(char *) * (size_t)(sd->nfields ? sd->nfields : 1));
@@ -847,28 +845,6 @@ void emit_struct_and_value_res_types(CG *cg) {
     }
     free(sstate);
 }
-
-/* Tier 10: emit a trace function for every struct type that has at
- * least one GC-pointer field, for the mark-sweep collector to call
- * through a heap object's own header. A struct with no GC-pointer
- * fields gets no tracer at all -- its allocation call sites pass NULL
- * directly rather than reference a no-op function (see
- * struct_has_gc_fields, core.c). Must run after
- * emit_struct_and_value_res_types so
- * every struct body (and therefore every field's real name) already
- * exists; field access is emitted directly (o->fieldname), not via
- * offsetof, since the real names are already known here.
- *
- * Value structs are emitted too, not just gc ones: a `gc` conversion
- * box (`let g: gc Rec = Rec {...}`) is a heap object holding a value
- * struct, and without a tracer the collector keeps the box but never
- * walks into it. Fields that are themselves value structs with GC
- * fields recurse inline with dotted paths -- a nested Inner.str is
- * marked as o->inner.s, exactly like the root-array builders do.
- * Value-struct tracers carry __attribute__((unused)): unlike a gc
- * struct, whose allocation sites always name theirs, a value struct
- * only needs one when some conversion actually boxes it, and an
- * unreferenced static would trip the warning sweep. */
 
 /* ---- Tri-Tier Type Table, Drop/Share/Visit Codegen & Static Acyclicity ---- */
 
@@ -1443,22 +1419,18 @@ static int res_inst_is_value(CG *cg, ResInst *r) {
 
 /* A by-value body whose bytes are all named members.
  *
- * A value struct, result or opt that holds GC pointers is scanned word by
- * word wherever a container keeps it (sl_gc_mark_slot), and each word that
- * equals a live object's address marks it. Implicit padding is never
- * written: `(T){ .ok = false, .e = ... }` leaves the 7 bytes after a
- * result's `bool ok` holding whatever the stack held, and copies carry them
- * into list, map and channel slots. Stale pointers there kept unrelated
- * objects alive, and made the minor verifier report "missed" objects held
- * by old containers (tests/value_results, about 1 run in 20 since results
- * were held by value).
+ * Implicit padding is never written: `(T){ .ok = false, .e = ... }`
+ * leaves the 7 bytes after a result's `bool ok` holding whatever the stack
+ * held, and copies carry them into list, map and channel slots. A map
+ * hashes and compares a non-string key byte for byte (sl_map_find), so a
+ * key with stale padding misses. (Added for the tracing collector, whose
+ * word scan read stale padding as pointers.)
  *
  * So the C compiler measures the natural layout on a shadow struct, and the
  * body fills every gap with a named array sized from it: the same layout,
  * no padding, and a designated initializer (or `= {0}`) zeroes the arrays
  * like any other unnamed member. A gap of zero is a zero-length array (gcc
- * and clang extension). Bodies without GC pointers are never scanned, and
- * stay as they were. */
+ * and clang extension). Bodies holding no references stay as they were. */
 static void emit_value_body(CG *cg, const char *cname, int has_roots, int n,
                             const char *const *ctypes, const char *const *names) {
     if (!has_roots) {
@@ -1512,7 +1484,7 @@ static void emit_res_struct_body(CG *cg, ResInst *r) {
  * by-value field needs. A plain-struct payload goes through the
  * struct phase's own state array; a nested value-type result
  * recurses here (its own body_state catches cycles). Pointer-held
- * payloads (GC structs, containers, opts) and scalars need
+ * payloads (gc structs, containers) and scalars need
  * nothing: an incomplete typedef or the prelude already covers
  * them. */
 static void emit_res_value_dep(CG *cg, const char *t, unsigned char *sstate,
@@ -1677,19 +1649,6 @@ void emit_opt_res_types(CG *cg) {
         emit_res_struct_body(cg, r);
     }
 }
-
-/* Tier 10: trace functions for every monomorphized opt/result
- * instantiation, mirroring emit_struct_tracers -- only emitted when the
- * instantiation's own payload type(s) are GC-pointer types (an opt/res
- * of a scalar type needs no tracer at all). has/ok don't need to gate
- * the mark: an unset payload pointer is zero-filled by sl_alloc, and
- * the collector's mark is NULL-safe, so marking unconditionally is
- * simpler and exactly as correct as branching on the flag first. */
-/* Mark what one opt/result payload field (`o->v`, `o->e`) holds: the
- * pointer itself, or, for a value struct, each GC field inside it. Every
- * allocation site picks the tracer by type_has_gc_roots, so a payload
- * that needs one always gets one: a value struct holding a str used to
- * get NULL, and the str was freed under the opt or result holding it. */
 
 /* The spawned task's references to its arguments. The spawn site took one
  * for each (rc_publish + rc_store_retain, or a fresh value handed over);
@@ -2347,7 +2306,7 @@ const char *const *codegen_function_symbols(int *n) {
 /* A generated function that can take a frame guard, like a slang function:
  * the codecs (json, pg rows, inspect) emit theirs through these. Their
  * frames grow with the type: a json decoder for a 200-field struct needed
- * more than the 2 KB a safepoint leaves free, at -O3, and the task died with
+ * more than the 2 KB a checkpoint leaves free, at -O3, and the task died with
  * SIGBUS in its guard page; at -O0 a 120-field one is 15 KB. They are C, not
  * slang, so nothing guarded them. Called by the generated code, never by a
  * slang caller's frame-guard wrapper, and not nested: one is open at a time.
@@ -2527,7 +2486,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
                   vis, rett, sym, params.data);
     else
         emit_line(cg, "%s%s %s(%s) {", vis, rett, sym, params.data);
-    /* The call's task, resolved by its first bracket (SL_SELF, sl_core.c). */
+    /* The call's task, resolved by its first use (SL_SELF, sl_core.c). */
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
     /* the panic-unwind frame, declared here once the body shows it needs
        one (uw_register) */
@@ -2597,14 +2556,14 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     else
         defer_emit_fn_decls_at(cg, body_at);
     uw_finish_fn(cg, uw_at);
-    /* A collection point in a leaf body runs while every caller's live
-     * values sit unrooted: heap corruption far from here. Fail the
-     * compile instead, whichever emitter put it there. */
+    /* A leaf body promises its callers no checkpoint: no stack growth,
+     * no yield. Fail the compile if one appears, whichever emitter put it
+     * there. */
     if (cg->dry_done && sig->leaf && cg->out->len > body_at &&
         (strstr(cg->out->data + body_at, "sl_rt_checkpoint") ||
          strstr(cg->out->data + body_at, "sl_rt_poll")))
         cg_error(f->line,
-                 "internal error: leaf function '%s' emitted a safepoint",
+                 "internal error: leaf function '%s' emitted a checkpoint",
                  f->name);
     emit_line(cg, "}");
     emit_line(cg, "");
@@ -2804,7 +2763,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     /* top-level statements of the main package become sl_main_task_entry,
      * run on its own task-owned stack (sl_task_stack_init,
      * runtime_sched.c) instead of directly on main()'s OS-provided one --
-     * this is what gives sl_rt_safepoint_enter's growth check something
+     * this is what gives a checkpoint's stack-growth check something
      * safe to relocate. cg->in_function is deliberately left at 0 here,
      * not set to 1 the way a real gen_function call would: top-level
      * `return` must stay a hard compile error (ST_RETURN's own check,
@@ -3342,7 +3301,7 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
 
     /* Rewrite every `Type.Variant`/`Type.from_int`/`Type.from_str`
      * reference into plain literal/sentinel-call nodes (see enum.c)
-     * before anything else walks the tree, so infer/borrow/liveness/
+     * before anything else walks the tree, so infer/borrow/
      * move/mir/escape/codegen never need to know enums exist as a
      * dotted-name concept -- they only ever see the rewritten shapes.
      * Must run once, after collect_decls has populated cg->enums and
@@ -3387,7 +3346,7 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
 
     /* Every instance the program needs was discovered by the dry run, and
      * the passes just above have now walked them all. One appearing later
-     * would be generated but never checked or rooted, so say so instead. */
+     * would be generated but never checked, so say so instead. */
     cg->insts_frozen = 1;
 
     /* emit_globals (called from gen_whole_program) registers package
@@ -3608,28 +3567,25 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
 
 /* ---- leaf functions ------------------------------------------------
  *
- * A call is a safepoint bracket because the callee might collect. A
- * function that provably cannot -- no allocation, no park, no loop (its
- * back edge polls), and no call but to builtins and leaf natives -- is a
- * leaf, and calls to it go unbracketed like calls to a leaf native
- * (native_is_leaf). That is most small helpers on a hot path: http's
- * put_str is one wire_put and one addition, and was a 16 ns bracket on
- * every header written.
+ * A function that provably reaches no checkpoint -- no allocation, no
+ * park, no loop (its back edge polls), and no call but to builtins and
+ * leaf natives -- is a leaf. That is most small helpers on a hot path:
+ * http's put_str is one wire_put and one addition. A loop calling only
+ * leaves can skip its poll (expr_is_leaf, stmt.c).
  *
  * Decided on the source, conservatively: a small typing of the body
  * (parameters and lets) tells a numeric `+` from a str one, which
  * allocates. Anything not listed -- a loop, a guard, an index, a method,
  * a str concat, a call to another slang function (no recursion, so no
- * stack growth the missing safepoints would have checked) -- makes the
- * function not a leaf. A leaf's own frame is small, inside the margin
- * every safepoint guarantees, like a leaf native's.
+ * stack growth a checkpoint would have checked) -- makes the function not
+ * a leaf. A leaf's own frame is small, inside the margin every checkpoint
+ * leaves, like a leaf native's.
  *
  * Values that are plain C values are leaf-safe to build: `none`,
  * `some(x)` (an opt is { has, v }, held by value), and a literal of a
  * value struct (not a gc struct) whose fields are all scalars. That is
  * what a small arithmetic helper returns -- decimal's five-limb add is
- * one such literal wrapped in some() -- and each call to one was a
- * bracket costing more than the arithmetic. */
+ * one such literal wrapped in some(). */
 
 typedef struct {
     const char *names[64];
@@ -3734,9 +3690,8 @@ static StructDef *leaf_struct(CG *cg, const char *t) {
 
 /* Like leaf_struct, but a gc struct too. Reading a field of a gc object
  * is a load through a pointer the caller already holds, and storing a
- * scalar into one needs no write barrier (only GC pointers do): with no
- * collection possible inside a leaf, the object cannot move or die under
- * it. Pointer-typed fields are still never stored (leaf_stmt). */
+ * scalar into one touches no reference count. Pointer-typed fields are
+ * still never stored (leaf_stmt). */
 static StructDef *leaf_struct_any(CG *cg, const char *t) {
     StructDef *sd = leaf_struct(cg, t);
     if (sd || !t)
@@ -3757,8 +3712,8 @@ static StructDef *leaf_struct_any(CG *cg, const char *t) {
 /* The type of a folded field path ("p.x", "w.inner.n") rooted at a local
  * of struct type (value or gc), or at a `&`/`&mut` borrow of one; NULL
  * for anything else (a package name, an unknown field). Reading such a
- * field, or storing a scalar into one, touches no GC pointer: a scalar
- * store needs no write barrier, whatever memory it lands in. */
+ * field, or storing a scalar into one, touches no reference count,
+ * whatever memory it lands in. */
 static const char *leaf_path_type(CG *cg, LeafEnv *env, const char *full) {
     const char *dot = strchr(full, '.');
     if (!dot)
@@ -4009,7 +3964,7 @@ static const char *leaf_expr(CG *cg, LeafEnv *env, Expr *e) {
             }
         }
         /* A function already found to be a leaf in an earlier round of
-           compute_leaf_fns: calling it collects nothing either. A local
+           compute_leaf_fns: calling it reaches no checkpoint either. A local
            of function type by that name is a function value, not it. */
         if (!e->as.call.callee && split_dotted(name, &left, &right) &&
             !import_try(cg, left)) {
@@ -4054,7 +4009,7 @@ static int leaf_stmt(CG *cg, LeafEnv *env, Stmt *s) {
     case ST_ASSIGN: {
         Expr *tg = s->as.assign.target;
         if (tg->kind == EX_INDEX) {
-            /* a scalar into a list of scalars or bytes: no barrier */
+            /* a scalar into a list of scalars or bytes */
             const char *et = leaf_expr(cg, env, tg);
             const char *vt = leaf_expr(cg, env, s->as.assign.value);
             if (!et || !vt || !leaf_scalar(et))
@@ -4173,7 +4128,7 @@ static int leaf_round(CG *cg, Package *pkgs, int npkgs, FuncSig **found) {
 /* A leaf may call a leaf found in an earlier round, so a chain of calls
  * between leaves is at most LEAF_ROUNDS deep. Each leaf frame is small
  * (no loop, scalars and pointers only), so the whole chain stays inside
- * the stack margin a safepoint guarantees, as one leaf did before.
+ * the stack margin a checkpoint leaves, as one leaf did before.
  * Recursion never qualifies: a function is not a leaf while its own
  * round is being decided. */
 #define LEAF_ROUNDS 4

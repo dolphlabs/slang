@@ -772,7 +772,7 @@ int is_arr(const char *t) { return t[0] == '['; }
 int is_map(const char *t) { return !strncmp(t, "map[", 4); }
 
 /* extern fn boundary: only types with an unambiguous, stable C
- * representation may cross into/out of foreign code. GC'd containers
+ * representation may cross into/out of foreign code. Reference-counted containers
  * (opt/result/map/struct/array) are deliberately excluded -- handing
  * their internal layout to arbitrary C would be unsafe and pointless. */
 void check_extern_type(const char *t, int line, const char *what) {
@@ -1085,12 +1085,11 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
         ic, ic, ic, expr);
 }
 
-/* Is a value of this slang type a GC-managed heap pointer that a
- * precise stack scanner would need to treat as a root? Excludes
- * rawptr (foreign, never GC-owned -- see the README's C interop
- * safety notes) and every scalar type. `str` counts: it is always a
- * heap buffer (GC_strdup/sl_strdup), just a leaf one with no interior
- * pointers of its own to scan further. */
+/* Is a value of this slang type a pointer to a reference-counted heap
+ * block? (The name is the tracing collector's, for whom these were GC
+ * roots.) Excludes rawptr (foreign, never slang-owned -- see the README's
+ * C interop safety notes) and every scalar type. `str` counts: it is a
+ * heap buffer (sl_strdup) or a literal, with no interior pointers. */
 static int type_is_gc_ptr_uncached(CG *cg, const char *t) {
     char *inner;
     TypeWrap w = type_wrap(t, &inner);
@@ -1628,7 +1627,6 @@ SpawnShape *spawn_shape_for(CG *cg, FuncSig *sig) {
                                  sanitize_ident(sig->name));
     s->sname = xasprintf("sl_spawn_args_%s", base);
     s->tname = xasprintf("sl_spawn_tramp_%s", base);
-    s->has_tracer = 1;
     return s;
 }
 
@@ -1689,7 +1687,6 @@ SpawnShape *spawn_shape_for_fn(CG *cg, const char *fntype) {
     s->sig = NULL; /* recovered from fntype instead */
     s->sname = xasprintf("sl_spawn_argsv_%d", cg->spawns.count - 1);
     s->tname = xasprintf("sl_spawn_trampv_%d", cg->spawns.count - 1);
-    s->has_tracer = 1;
     return s;
 }
 
