@@ -105,12 +105,28 @@ exit. This outranks everything below: on a server, every request leaks.
         message is released (`sl_rt_panic_tmp`). A stack list nothing can
         grow stays out of the frame (`may_grow`, escape.c), since it never
         spills -- registering it forced it to memory (a recursive test's
-        frame went from 16 to 240 bytes and overflowed). Not covered:
-        `own` locals, values mid-expression, deferred calls (they do not
-        run on a panic). Cost: about 3-7% on a loop calling a function
-        with two owned strings, 4% with owned values. Test:
-        `rc_panic_unwind` (12133 blocks live before, 0 after); the leak
-        allowlist is empty.
+        frame went from 16 to 240 bytes and overflowed). Cost: about 3-7%
+        on a loop calling a function with two owned strings, 4% with owned
+        values. Test: `rc_panic_unwind` (12133 blocks live before, 0
+        after); the leak allowlist is empty.
+  - [x] The rest of the panic path (2026-12-21):
+        - `own` boxes, arenas and links: each drop-flagged type gets a
+          generated drop the slot names (`SL_UW_DROP_BASE`); a moved box's
+          slot is cleared. Test `rc_panic_unwind_own` (1300 -> 0).
+        - temporaries mid-expression (call arguments and receivers,
+          builtin arguments, map keys, switch scrutinees) hold a slot while
+          held (`uw_tmp_open`/`uw_tmp_close`). About 0.5% on a call-heavy
+          loop. Test `rc_panic_unwind_tmp` (1099 -> 0).
+        - deferred calls run on a panic, as in Go: a function's defer state
+          is one struct at slot 0 (`SL_UW_DEFER`) whose first word is its
+          runner (`sl_dfr_<fn>`); the unwinder runs a frame's defers before
+          dropping its locals, with preemption on. A defer is marked called
+          (2) before its call, so a panicking defer lets the others run and
+          only has its arguments released. The joiner is woken after the
+          defers, and the latest panic's message wins. The main task runs
+          its defers before exiting. About 1.6 ns per call to a function
+          that arms a defer (the task lookup linking its frame). Test
+          `rc_panic_unwind_defer` (1500 -> 0).
   - Values held by top-level globals at exit are not a leak; `--mem-verify`
     counts them.
   - [x] `--mem-verify` builds wait up to 2 s at the end of main for

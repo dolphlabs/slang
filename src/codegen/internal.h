@@ -642,6 +642,8 @@ struct CG {
     int cur_fn_arena_mark;     /* >= 0 if current function has a Tier 2 arena mark */
     int uw_on;                 /* the function being generated registers owned locals (uw_register) */
     int uw_max;                /* slots its panic-unwind frame needs */
+    int uw_tmp_top;            /* slots open temporaries hold (uw_tmp_open) */
+    int uw_defer;              /* its defers live in a struct a panic runs them from (slot 0) */
     int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
     DeferInfo **fn_defers;
@@ -659,6 +661,13 @@ struct CG {
     char **elem_val_types;
     int n_elem_val, cap_elem_val;
     int elem_val_emitted;  /* entries emit_elem_ops_table wrote */
+    /* Types a panic drops through a generated function (an own box, an
+       arena, a link, a value struct holding one): uw_drop_kind's list,
+       emitted with the element table. */
+    char **uw_drop_types;
+    int *uw_drop_stack;
+    int n_uw_drop, cap_uw_drop;
+    int uw_drop_emitted;
 };
 
 #define DEV_UNIT_TARGET (140u * 1024u)
@@ -1024,6 +1033,16 @@ void emit_scope_drops(CG *cg, int from);
  * frame once its rc_owned is set; emit what a return must do. */
 void uw_register(CG *cg, VarSym *v);
 void uw_leave(CG *cg);
+void uw_register_drop(CG *cg, const char *name);
+/* A call's temporary argument, released after it: registered in the frame
+   for the call (uw_tmp_open returns its slot index, or -1), dropped from it
+   with the release (uw_tmp_close, given the first index the call opened). */
+int uw_tmp_open(CG *cg, StrBuf *prelude, const char *cname, const char *t);
+char *uw_tmp_close(CG *cg, int first);
+/* uw_tmp_open for `cname` if `e` is a temporary the caller releases after
+   the call (rc_is_tmp), keeping the first index opened in *first. */
+void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
+                  const char *t, const char *cname);
 #define UW_LEAVE_MARK "/*SL_UW_LEAVE*/"
 #define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
 
@@ -1114,6 +1133,12 @@ DeferInfo *defer_build_info(CG *cg, Stmt *s, int id);
 void defer_push_fn(CG *cg, DeferInfo *d);
 void defer_register_fn_slots(CG *cg, DeferInfo *d);
 void defer_emit_fn_decls_at(CG *cg, size_t decl_at);
+/* A function's defers, when it keeps them for a panic (cg->uw_defer): the
+   state struct declared at `decl_at` with the #defines naming its fields,
+   its definition and the runner's prototype for before the function
+   (returned), and the runner itself, emitted at the current position. */
+char *defer_uw_fn_decls(CG *cg, size_t decl_at, const char *sym);
+void defer_uw_emit_runner(CG *cg, const char *sym);
 void defer_collect_fn_defers(CG *cg, Block *b);
 void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr);
 void defer_add_borrow_var(CG *cg, DeferInfo *d, const char *rname, int line);

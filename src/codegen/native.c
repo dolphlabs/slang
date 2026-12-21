@@ -384,6 +384,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         }
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
+    int uw_first = -1;
     int ambient_mark = cg->ambient_count;
     for (int i = 0; i < nargs; i++) {
         if (i)
@@ -436,9 +437,17 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                                                   rc_release_fn(cast_t), a));
             else if (type_is_rc_value(cg, cast_t))
                 sb_append(&rc_epilogue, rc_val_op_str(cg, a, cast_t, 0));
+            /* held until the call returns: a panic in it drops it */
+            if (a[0] == '_') {
+                int k = uw_tmp_open(cg, &prelude, a, cast_t);
+                if (k >= 0 && uw_first < 0)
+                    uw_first = k;
+            }
         }
         sb_append(&sb, a);
     }
+    if (uw_first >= 0)
+        sb_append(&rc_epilogue, uw_tmp_close(cg, uw_first));
     const char *rt = infer_type(cg, e);
     const char *rc = (!rt || !strcmp(rt, "void")) ? NULL : ctype_of(cg, rt);
     if (!strcmp(pkg, "math/vec") && vec_takes_at(fname))

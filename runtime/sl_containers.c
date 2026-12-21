@@ -2221,17 +2221,46 @@ SL_API __attribute__((noreturn)) void sl_rt_panic_tmp(const char *msg, const cha
     sl_rt_fail(buf, at, "");
 }
 
+/* The program's drop functions for SL_UW_DROP_BASE kinds, set once by
+   main() before any task runs. */
+static void (*const *sl_uw_drops)(void *) = NULL;
+static uint32_t sl_uw_ndrops = 0;
+
+SL_API void sl_uw_register_drops(void (*const *table)(void *), uint32_t count) {
+    sl_uw_drops = table;
+    sl_uw_ndrops = count;
+}
+
 /* A panic leaving frames: every frame from the task's innermost down to
- * `stop` (a protected call's, or NULL for the whole task) drops what its
- * registered locals hold, innermost local first. The chain is cut first:
- * nothing here may run with a frame half-dropped still reachable. */
-static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop) {
-    sl_uw_frame *f = t->uw_top;
-    t->uw_top = stop;
-    for (; f && f != stop; f = f->prev) {
+ * `stop` (a protected call's, or NULL for the whole task) runs its pending
+ * defers, then drops what its registered locals hold, innermost local
+ * first. The defers run with the frame still the task's innermost, with
+ * preemption back on (a deferred call may block): one that panics in turn
+ * unwinds from here, and the frame's other defers still run, since each is
+ * disarmed before it is called. The frame is cut from the chain before its
+ * locals are dropped: nothing may run with a frame half-dropped still
+ * reachable. */
+static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop, int run_defers) {
+    sl_uw_frame *f;
+    while ((f = t->uw_top) && f != stop) {
+        if (run_defers) {
+            for (int i = f->n - 1; i >= 0; i--) {
+                if (f->slots[i].kind != SL_UW_DEFER || !f->slots[i].addr)
+                    continue;
+                void *st = f->slots[i].addr;
+                void (*run)(void *);
+                memcpy(&run, st, sizeof run);
+                sl_rt_preempt_enable();
+                run(st);
+                sl_rt_preempt_disable();
+            }
+        }
+        t->uw_top = f->prev;
         for (int i = f->n - 1; i >= 0; i--) {
             sl_uw_slot *s = &f->slots[i];
             void *p = NULL;
+            if (s->kind == SL_UW_DEFER)
+                continue;
             if (s->kind == SL_UW_STACK_STRUCT || s->kind == SL_UW_STACK_ARR)
                 memcpy(&p, s->addr, sizeof p);
             if (s->kind == SL_UW_STACK_STRUCT) {
@@ -2243,12 +2272,17 @@ static void sl_uw_unwind(sl_task *t, sl_uw_frame *stop) {
             } else if (s->kind == SL_UW_STACK_ARR) {
                 if (p)
                     sl_drop_arr(p);
+            } else if (s->kind <= SL_UW_DROP_BASE) {
+                uint32_t di = (uint32_t)(SL_UW_DROP_BASE - s->kind);
+                if (s->addr && di < sl_uw_ndrops)
+                    sl_uw_drops[di](s->addr);
             } else {
                 sl_slot_op(s->kind, s->size, s->addr, SL_SLOT_DROP);
             }
         }
         f->n = 0;
     }
+    t->uw_top = stop;
 }
 
 /* ---- user program ---- */
