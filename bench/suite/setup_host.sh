@@ -45,6 +45,7 @@ fi
 [ -n "${PG_VERSION:-}" ] || { echo "no postgresql-16/17/18 package" >&2; exit 1; }
 apt-get install -y -qq build-essential pkg-config git curl unzip xz-utils ca-certificates \
     libpq-dev libssl-dev zlib1g-dev libsqlite3-dev \
+    libzstd-dev libbrotli-dev liblz4-dev \
     python3 python3-venv python3-dev \
     "postgresql-$PG_VERSION" "postgresql-client-$PG_VERSION" \
     wrk sysstat numactl >/dev/null

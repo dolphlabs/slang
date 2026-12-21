@@ -1,0 +1,17 @@
+{
+  "slang": {
+    "ok": true,
+    "seconds": 25.8,
+    "log": "raw/build-slang.log"
+  },
+  "go": {
+    "ok": true,
+    "seconds": 0.2,
+    "log": "raw/build-go.log"
+  },
+  "rust": {
+    "ok": true,
+    "seconds": 0.4,
+    "log": "raw/build-rust.log"
+  }
+}
