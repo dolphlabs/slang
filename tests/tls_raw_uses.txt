@@ -1,17 +1,14 @@
 # Direct _Thread_local uses reviewed as safe (no task
 # runs there). file function variable. tests/tls_lint.py
 # says why the list exists; --update rewrites it.
-runtime/sl_net.c sl_reactor_take_events sl_rt_gc_blocked
 runtime/sl_orc.c sl_orc_tls_addr sl_orc_tls
 runtime/sl_pool.c sl_fatal_handler sl_rt_current_task
-runtime/sl_pool.c sl_pool_start sl_rt_gc_reg
 runtime/sl_pool.c sl_pool_start sl_rt_runnext_idx
 runtime/sl_pool.c sl_preempt_arm_resume sl_rt_current_task
 runtime/sl_pool.c sl_preempt_handler sl_rt_current_task
 runtime/sl_pool.c sl_preempt_resume_handler sl_rt_current_task
 runtime/sl_pool.c sl_prof_sig_handler sl_rt_current_task
 runtime/sl_pool.c sl_prof_sig_handler sl_rt_task_storage
-runtime/sl_pool.c sl_runq_pop_blocking sl_rt_gc_blocked
 runtime/sl_pool.c sl_runq_scan_start sl_runq_scan_cursor
 runtime/sl_pool.c sl_worker_after_switch sl_rt_task_storage
 runtime/sl_pool.c sl_worker_loop sl_rt_runnext_idx
@@ -23,4 +20,4 @@ runtime/sl_sched.c sl_preempt_get_orig_pc sl_rt_current_task
 runtime/sl_sched.c sl_task_grower_entry sl_grower_rsp
 runtime/sl_sched.c sl_task_release sl_task_cache
 runtime/sl_sched.c sl_task_release sl_task_cache_n
-runtime/sl_tritier_compat.c sl_gc_register_thread sl_rt_task_storage
+runtime/sl_tritier_compat.c sl_rt_register_thread sl_rt_task_storage
