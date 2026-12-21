@@ -3,7 +3,7 @@
  * Included directly before sl_net.c in generated programs (and by
  * tests/runtime/test_resolver.c in standalone builds).
  *
- * Pure C11 with zero OpenSSL and zero slang GC dependencies. Any helper
+ * Pure C11 with zero OpenSSL and zero slang runtime dependencies. Any helper
  * below that allocates or takes a mutex (sl_res_hosts_*, sl_res_cache_*,
  * sl_res_rand16) must be called under sl_rt_preempt_disable/enable from
  * runtime tasks. */

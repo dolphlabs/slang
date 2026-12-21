@@ -736,12 +736,11 @@ static int sl_kdf_run(int kind, const unsigned char *password,
 #ifdef SL_HAVE_REACTOR
 /* A derivation takes tens of milliseconds of uninterruptible OpenSSL work.
  * On a pool worker it pins that worker for the whole time (it cannot be
- * preempted), and a stop-the-world collection waits for it, so every task
- * in the process waits too. When the reactor is linked in, the work goes
- * to dedicated kdf threads instead, which the collector never waits for,
- * and the calling task parks on a pipe like a DNS lookup does. The inputs
- * are copied out of collected memory first, so a kdf thread never reads
- * the heap. SLANG_KDF_THREADS sets the pool size; the default is one per
+ * preempted), so every task queued behind it waits too. When the reactor
+ * is linked in, the work goes to dedicated kdf threads instead, and the
+ * calling task parks on a pipe like a DNS lookup does. The inputs are
+ * copied into the job first, so a kdf thread never reads values the
+ * calling task owns. SLANG_KDF_THREADS sets the pool size; the default is one per
  * pool worker. */
 typedef struct sl_kdf_job {
     struct sl_kdf_job *next;

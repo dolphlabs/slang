@@ -6,7 +6,7 @@
  * follow, so a bad query reads back exactly like a bad socket call.
  *
  * Handles (sqlite3 *, sqlite3_stmt *) cross into slang as opaque
- * rawptr, never GC-owned -- freed through sql.close / sql.finalize,
+ * rawptr, never reference-counted -- freed through sql.close / sql.finalize,
  * mirroring net.tls_close. SQLite calls block the worker; callers are
  * told (README) to keep them off the accept loop, same as fs.
  *

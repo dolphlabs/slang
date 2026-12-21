@@ -50,7 +50,7 @@ SL_API void sl_inspect_sb_append(sl_inspect_sb *sb, const char *s) {
     sl_inspect_sb_append_n(sb, s, (long long)strlen(s));
 }
 
-/* Hands the built text to the caller as a GC str. An empty inspection
+/* Hands the built text to the caller as a runtime str. An empty inspection
  * (only possible for a zero-length... in practice never, but cheap to
  * be total) still returns a valid empty string, never NULL. */
 SL_API char *sl_inspect_sb_finish(sl_inspect_sb *sb) {

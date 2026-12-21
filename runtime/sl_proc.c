@@ -54,7 +54,7 @@ static void *sl_sig_thread(void *arg) {
         }
         if (sl_rt_shutdown_hook) sl_rt_shutdown_hook(); /* unconditional --
             no compile-time knowledge of which packages registered a
-            hook, see runtime_core.c's own comment on it */
+            hook, see sl_core.c's own comment on it */
     }
     return NULL; /* unreachable -- runs until process exit */
 }

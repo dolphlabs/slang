@@ -5,21 +5,13 @@
 #include <mach-o/getsect.h> /* getsectiondata: sl_preempt_text_range_init */
 #include <mach-o/ldsyms.h>  /* _mh_execute_header */
 #endif
-/* Tier 11: run queue + worker pool. The registry fix (top_ptr ->
- * task_slot double indirection) this design depends on for
- * correctness under worker reuse is a separate change to
- * sl_gc_thread/sl_gc_collect (runtime_gc.c); see that file's own
- * comments. */
+/* Run queue + worker pool. */
 
 /* sl_runq and sl_global_runq are defined earlier, in RUNTIME[]
- * (runtime_core.c) -- sl_gc_collect needs the complete type and the
- * variable itself at its own definition site, well before this file
- * is emitted. See the comment there for the full reasoning;
- * everything below just uses them, it doesn't redefine them. One
- * global queue (not a per-caller parameter) matches the plan's own
- * design and the validated spike exactly. sl_global_runq is statically
- * initialized there (PTHREAD_MUTEX_INITIALIZER/PTHREAD_COND_INITIALIZER,
- * matching sl_gc_mu's own style) -- no separate init call needed. */
+ * (sl_core.c), where earlier code needs the complete type; everything
+ * below just uses them. sl_global_runq is statically initialized there
+ * (PTHREAD_MUTEX_INITIALIZER/PTHREAD_COND_INITIALIZER) -- no separate
+ * init call needed. */
 
 /* The push itself, with NO preempt bracket of its own -- see
  * sl_runq_push just below for who gets the bracket and who must not.
@@ -32,8 +24,8 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
     t->next = NULL;
     if (q->tail) q->tail->next = t; else q->head = t;
     q->tail = t;
-    /* Tier 11 seventh slice: relaxed, heuristic-only -- see
-     * sl_global_runq_count's own comment (runtime_core.c). */
+    /* Relaxed, heuristic-only -- see
+     * sl_global_runq_count's own comment (sl_core.c). */
     atomic_fetch_add_explicit(&sl_global_runq_count, 1, memory_order_relaxed);
     pthread_cond_signal(&q->not_empty);
     pthread_mutex_unlock(&q->mu);
@@ -51,9 +43,8 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
  * calls sl_runq_push_raw directly instead -- the fix for a genuine use-
  * after-free, root-caused from a full-process deadlock. The bracket
  * targets whatever sl_rt_current_task names, and in THAT one caller
- * sl_rt_current_task is deliberately still t itself (kept there across
- * the push so t is never in zero of the collector's root sources -- see
- * that branch's own comment). So the bracket's opening increment lands
+ * sl_rt_current_task is still t itself (see that branch's own
+ * comment). So the bracket's opening increment lands
  * on t (harmless: t isn't discoverable yet), but its matching
  * sl_rt_preempt_enable() runs AFTER pthread_mutex_unlock has made t
  * dequeue-able -- by which point another worker may already have
@@ -64,25 +55,17 @@ static void sl_runq_push_raw(sl_runq *q, sl_task *t) {
  * sl_task, whose preempt_disable_depth is silently knocked to -1. Its
  * next legitimate sl_rt_preempt_disable() then reads 0 instead of 1, and
  * sl_preempt_handler -- whose whole veto is 'depth != 0' -- happily
- * async-preempts that task in the middle of a critical section every one
- * of this slice's brackets exists to protect.
+ * async-preempts that task in the middle of a critical section every
+ * preempt bracket exists to protect.
  *
- * Caught in the act: concurrent_compute wedged with all nine registered
- * threads spinning in sl_gc_ack_and_wait, sl_gc_stop_requested == 1 and
- * sl_gc_collecting == 1, and NO thread anywhere in sl_gc_collect. The
- * collector had been suspended mid-collection: scanning every queued
- * task's saved stack for a return address inside sl_gc_collect found it,
- * one task deep in a 3,870-entry run queue, async_preempted == 1, frame
- * chain reading ...count_primes_range -> sl_rt_maybe_yield ->
- * sl_rt_gc_checkin -> sl_gc_collect -> (libSystem) -> the preemption
- * trampoline. It had been signalled while sl_rt_gc_checkin's own bracket
- * was open -- only possible if its depth read 0 there, i.e. if it had
- * been -1 on entry. Nothing would ever dispatch it again (every worker
- * was spinning waiting for the collection it was carrying), so the
- * process spun at ~640% CPU forever. The same stray decrement, landing
- * on a task inside sl_alloc's, sl_map_put's, or malloc's bracket
- * instead, is a crash rather than a hang -- which is what most of the
- * remaining intermittent SIGSEGVs were.
+ * Caught in the act (under the removed collector): concurrent_compute
+ * wedged at ~640% CPU forever, every worker waiting on a collection
+ * whose own task had been async-preempted inside a bracket -- only
+ * possible if its depth read 0 there, i.e. had been -1 on entry. The
+ * same stray decrement, landing on a task inside sl_alloc's,
+ * sl_map_put's, or malloc's bracket instead, is a crash rather than a
+ * hang -- which is what most of the remaining intermittent SIGSEGVs
+ * were.
  *
  * Note the bracket was never doing any USEFUL work in that caller
  * either: sl_worker_after_switch runs on the worker's own native stack,
@@ -326,9 +309,7 @@ static void sl_runq_push(sl_runq *q, sl_task *t) {
 
 /* A task off the stripes, or NULL once SL_RUNQ_SPIN_NS has passed or
     enough workers already spin. Called from sl_runq_pop_blocking with the
-    doorbell mutex released. Checks in before every pop, as the run loop
-    does, so a collection never misses a task between the stripe it left
-    and this thread's task slot. Watches the stripes, not
+    doorbell mutex released. Watches the stripes, not
     sl_global_runq_count alone: that count includes busy workers' runnext
     slots, which their owners take. */
 static sl_task *sl_runq_spin(void) {
@@ -379,7 +360,7 @@ static void sl_runq_took(void) {
 }
 
 static sl_task *sl_runq_pop_blocking(sl_runq *q) {
-    /* Tier 11 eighth slice: bracketed entry-to-return, including the
+    /* Bracketed entry-to-return, including the
      * cond_wait -- harmless while genuinely idle (sl_rt_current_task is
      * the thread's own idle sentinel then, never an async-preemption
      * target), and correctly protects the lock-held dequeue at the
@@ -467,8 +448,7 @@ static sl_task *sl_runq_pop_blocking(sl_runq *q) {
  * a graceful queue shutdown first. A real caller belongs to the
  * deferred signal-handling redesign, not improvised here; kept
  * (rather than deleted) since the pool's own tests already depend on
- * it directly and it isn't dead in the sense sl_gc_cleanup_handler
- * was -- there IS a real future caller, just not yet. */
+ * it directly. */
 __attribute__((unused))
 static void sl_runq_shutdown(sl_runq *q) {
     pthread_mutex_lock(&q->mu);
@@ -531,13 +511,13 @@ SL_API void sl_task_submit_copy(void (*entry)(void *), const void *src,
     `join_wait(h)`, and `join_wait(spawn f(..))`): the spawner parks at
     once, so this worker runs the child itself -- see
     sl_runq_ready_to. If anything else stops the spawner first (a
-    preemption yield, a collection), the worker still reaches its run
+    preemption yield), the worker still reaches its run
     loop and the slot the same way. */
 SL_API void sl_task_submit_copy_joined(void (*entry)(void *), const void *src, size_t n) {
     sl_task_submit_copy_to(entry, src, n, 0, NULL);
 }
 
-/* Tier 11 fourth slice: generic park/resume primitives -- the pieces
+/* Generic park/resume primitives -- the pieces
  * chan_send/recv (RUNTIME_CONTAINERS) park through, and every future
  * net/time parking site will too. Caller contract for sl_task_park:
  * sl_rt_current_task must already be registered wherever it needs to
@@ -571,7 +551,7 @@ static void sl_parked_shard_lock(sl_parked_shard *ps) {
 
 __attribute__((noinline))
 static void sl_task_park(pthread_mutex_t *held_mu) {
-    /* Tier 11 eighth slice: bracketed entry through the switch's own
+    /* Bracketed entry through the switch's own
      * resume point, not just the registry-shard-held stretch -- protects the
      * whole park-registration-then-switch-out transition, the same
      * shape sl_task_yield_now/the async trampoline itself use for the
@@ -615,41 +595,15 @@ static void sl_task_park(pthread_mutex_t *held_mu) {
  * primitive-specific wait list t was just removed from -- t->next is
  * free to reuse the moment this is called.
  *
- * t's registry shard stays locked across BOTH the removal and the
- * run-queue push below (it was sl_gc_mu, before the registry was
- * sharded; see sl_parked) -- unlocking in between (the original,
- * buggy shape) leaves a real window where t is registered in NONE of
- * the collector's three root sources (not in the parked registry anymore,
- * not yet on sl_global_runq, and not any registered thread's
- * task_slot either, since t isn't running on any OS thread right
- * now). A collection landing in that exact window walks all three
- * sources, finds t nowhere, and never marks t->entry_arg or t's
- * safepoint chain -- silently collecting whatever GC objects t alone
- * still references (e.g. a value just received via chan_recv,
- * sitting in t's own safepoint roots, waiting for t to resume and use
- * it) out from under it. Reproduced directly via a standalone
- * chan_recv-parking stress case (many workers pulling off a shared
- * chan under real GC pressure): a received struct's own fields read
- * back as changed-in-place moments after receipt, sometimes read as a
- * heap pointer, sometimes zeroed -- exactly the signature of another
- * allocation's malloc() call reusing memory this task still legitimately
- * held live. Holding the shard across the push closes the window
- * entirely: t is always in at least one of the three sources, and a
- * collection, which holds every shard while it walks them, cannot run
- * in between. Safe against deadlock because the established lock order
- * in this runtime is sl_gc_mu, then the shards, then the run queues'
- * locks: the push only ever takes run-queue locks, never a shard or
- * sl_gc_mu.
- *
- * Only half the story on its own, though: closing this window makes t
- * visible to the run-queue walk, and that walk had to start scanning a
- * queued task's SAFEPOINT CHAIN too before being visible there meant
- * anything for a resumed task (it used to mark entry_arg only, on the
- * -- true until this slice -- assumption that a queued task hasn't
- * started running and so has no chain). Same failure signature, same
- * repro; see sl_gc_collect's run-queue walk (runtime_gc.c). */
+ * t's parked shard stays locked across BOTH the removal and the
+ * run-queue push below. The removed collector needed that (unlocking
+ * in between let a collection find t nowhere and free what it still
+ * held); nothing depends on it now, and it is kept because it is
+ * cheap and safe: the lock order is a parked shard, then the run
+ * queues' locks, and the push only ever takes run-queue locks, never a
+ * shard. */
 static void sl_task_resume_to(sl_task *t, int wake) {
-    /* Tier 11 eighth slice: protects the CALLING thread's own current
+    /* Protects the CALLING thread's own current
      * task (sl_rt_current_task) -- t itself isn't running anywhere
      * right now, so it isn't a preemption target; whoever is executing
      * this function's own lock manipulation is. sl_runq_push below
@@ -682,8 +636,8 @@ static void sl_task_resume(sl_task *t) { sl_task_resume_to(t, 1); }
     itself next: see sl_runq_ready_to. */
 static void sl_task_resume_local(sl_task *t) { sl_task_resume_to(t, 0); }
 
-/* Tier 11 seventh slice: cooperative preemption's own yield primitive --
- * called from sl_rt_maybe_yield (runtime_core.c) once a task decides
+/* Cooperative preemption's own yield primitive --
+ * called from sl_rt_maybe_yield (sl_core.c) once a task decides
  * it's run long enough, with someone else waiting, to give up its OS
  * thread voluntarily. Deliberately does NOT push t onto sl_global_runq
  * itself before switching out -- a design review caught a real,
@@ -793,24 +747,22 @@ SL_API void sl_rt_verify_wait(long long ns) {
 static void sl_worker_after_switch(sl_task *t) {
     SL_TSAN_ACQUIRE(t);
     if (t->preempted) {
-        /* Tier 11 seventh slice: t's sl_ctx_switch has already safely
+        /* T's sl_ctx_switch has already safely
          * completed by the time we're running here (this IS the code
          * that ran right after that switch), so t->rsp is guaranteed
-         * valid -- now it's safe to make t discoverable again. Push
-         * BEFORE clearing sl_rt_current_task, not after: t stays
-         * reachable via this thread's own task_slot (which dereferences
-         * sl_rt_current_task, still == t here) for the whole push, so
-         * it's in >=1 of the collector's three root sources at every
-         * instant -- clearing first would open exactly the zero-source
-         * window sl_task_resume's own comment above describes. */
+         * valid -- now it's safe to make t discoverable again. The push
+         * comes before clearing sl_rt_current_task (an order the removed
+         * collector needed: t had to stay findable through this thread's
+         * task slot); what still matters is that nothing dereferences t
+         * after the push. */
         t->preempted = 0;
         /* Stopped running, like a park below: stamped before the push,
            after which another worker may already be running t. */
         SL_TSAN_RELEASE(t);
         sl_runq_stripe_push(t); /* raw stripe push, no bracket -- same
             reason as the old sl_runq_push_raw call here: sl_rt_current_task
-            is deliberately still t, and a bracket would decrement freed
-            memory after another worker finishes t. Native stack vetoed. */
+            is still t, and a bracket would decrement freed memory after
+            another worker finishes t. Native stack vetoed. */
         SL_RT_TLS_SET_CUR(&sl_rt_task_storage); /* the LAST thing this
             branch does, and deliberately not a dereference of t: after
             the push above, t may already be running, finished, and freed
@@ -819,17 +771,14 @@ static void sl_worker_after_switch(sl_task *t) {
     }
     if (t->parked) {
         t->parked = 0;
-        /* Stamped while t is still ours: once mu is unlocked another
-           thread may resume it. A minor already waiting on this thread
-           has not marked yet, so it will still scan t (the stamp says it
-           has not been scanned since). */
+        /* Taken while t is still ours: once mu is unlocked another
+           thread may resume it. */
         pthread_mutex_t *mu = t->park_mu;
         t->park_mu = NULL;
-        SL_RT_TLS_SET_CUR(&sl_rt_task_storage); /* MUST happen before
-            the unlock below, not after: the registry's task_slot
-            dereferences through sl_rt_current_task at any time,
-            including immediately after mu is unlocked and some OTHER
-            thread could already be resuming t. */
+        SL_RT_TLS_SET_CUR(&sl_rt_task_storage); /* before the unlock
+            below, not after: once mu is unlocked some OTHER thread may
+            already be resuming t, and nothing on this thread should
+            still name it. */
         if (mu) pthread_mutex_unlock(mu);
 #ifdef SL_TSAN
         SL_TSAN_RELEASE(t);
@@ -863,7 +812,7 @@ _Static_assert(SL_RUNNEXT_SLOTS == SL_POOL_MAX_WORKERS + 1,
                "one runnext slot per pool worker, plus main's");
 static pthread_t sl_pool_workers[SL_POOL_MAX_WORKERS];
 
-/* Tier 11 eighth slice (async preemption): the 'current occupant'
+/* The 'current occupant'
  * table -- lets the ticker thread (below) discover which task each
  * worker is CURRENTLY running, something nothing before this slice
  * needed (sl_rt_current_task is thread-local, only readable from a
@@ -886,15 +835,14 @@ typedef struct sl_pool_slot {
     pthread_mutex_t mu; /* see sl_pool_slots' mutex comment below */
 } sl_pool_slot;
 /* Plus one for main's own thread (SL_POOL_MAIN_SLOT): the ticker never
- * looks at it (its loop stops at SL_POOL_MAX_WORKERS), but sl_gc_stw_sync
- * reads it to hold back its stop signal while main's thread runs a task
- * inside a preempt bracket. */
+ * looks at it (its loop stops at SL_POOL_MAX_WORKERS), but the task
+ * dump, the profiler and shutdown read it. */
 /* SL_DEV_DECL_BEGIN */
 #define SL_POOL_MAIN_SLOT SL_POOL_MAX_WORKERS
 /* SL_DEV_DECL_END */
 static sl_pool_slot sl_pool_slots[SL_POOL_MAX_WORKERS + 1];
 
-/* Tier 11 eighth slice: a genuine use-after-free the atomic .cur field
+/* A genuine use-after-free the atomic .cur field
  * alone cannot close, found only by tracing concurrent_compute's own
  * crashes down to it (many other fixes in this same slice narrowed but
  * never eliminated its crash rate, because this bug is unrelated to
@@ -942,8 +890,8 @@ static sl_pool_slot sl_pool_slots[SL_POOL_MAX_WORKERS + 1];
  * latter for main's own original OS thread, which also reaches this
  * function (program.c, once main's top-level task itself parks and
  * this thread joins the general worker loop) but is NOT one of
- * sl_pool_workers[] and has no real slot. Tier 11 eighth slice's own
- * scope note: the async-preemption ticker only ever targets
+ * sl_pool_workers[] and has no real slot. Scope note: the
+ * async-preemption ticker only ever targets
  * sl_pool_workers[] threads, so a task that happens to run on main's
  * original thread stays cooperative-preemption-only -- -1 skips the
  * occupant-table writes below entirely rather than indexing with a
@@ -983,15 +931,6 @@ SL_API void sl_worker_run_loop(long slot_idx) {
      * one quantum (as Go's inheritTime does). */
     long long chain_start = 0;
     for (;;) {
-        /* checkin BEFORE touching the queue at all -- as long as
-         * nothing between two checkin calls itself yields a checkin/ack
-         * opportunity, no collection can reach quiescence (let alone
-         * mark phase) while this thread is anywhere inside the
-         * pop+assign stretch below, regardless of what it's doing. This
-         * makes pop+assign atomic with respect to collections by
-         * construction, not by narrowing a window -- see
-         * sl_runq_pop_blocking's own comment for the empirically-found
-         * race this closes (Tier 11 plan). */
         long long now = sl_rt_monotonic_ns();
         sl_rt_netpoll_fn poll = SL_NETPOLL_HOOK();
         if (poll &&
@@ -1032,7 +971,7 @@ SL_API void sl_worker_run_loop(long slot_idx) {
         if (sl_sched_stat_enabled())
             atomic_fetch_add_explicit(&sl_sched_stat_dispatch, 1,
                                       memory_order_relaxed);
-        /* Tier 11 seventh slice: fresh quantum clock for every dispatch
+        /* Fresh quantum clock for every dispatch
          * -- a fresh submit, a resume-from-park, AND (new) a resume-from-
          * preemption-yield all funnel through this one line, so
          * sl_rt_maybe_yield's run_start_ns comparison always measures
@@ -1045,7 +984,7 @@ SL_API void sl_worker_run_loop(long slot_idx) {
         t->run_start_ns = chain_start;
 #else
         t->run_start_ns = chain_start;
-        /* Tier 11 eighth slice: publish t as this slot's occupant right
+        /* Publish t as this slot's occupant right
          * where run_start_ns is already reset -- a fresh submit, a
          * resume-from-park, and a resume-from-preemption-yield all
          * funnel through this one line, so the ticker's own quantum
@@ -1059,7 +998,7 @@ SL_API void sl_worker_run_loop(long slot_idx) {
         sl_ctx_switch(&sl_rt_native_rsp, t->rsp);
         /* resumes here once t either finishes or parks */
         SL_ASAN_NATIVE_RESUMED(t);
-        /* Tier 11 eighth slice: .cur cleared BEFORE sl_worker_after_switch,
+        /* .cur cleared BEFORE sl_worker_after_switch,
          * not after, AND both now held under the slot's own mutex (its
          * comment above has the full story) -- sl_worker_after_switch's
          * own 'normal completion' branch calls sl_task_release(t), and the
@@ -1081,7 +1020,7 @@ static void sl_rt_install_altstack(void); /* defined below, before the preempt h
 
 static void *sl_worker_loop(void *arg) {
     long slot_idx = (long)(intptr_t)arg;
-    /* Tier 11 eighth slice: this worker's OWN first action, before
+    /* This worker's OWN first action, before
      * sl_rt_register_thread or anything else -- see sl_pool_slots' own
      * comment for the startup race this ordering closes. */
     atomic_store_explicit(&sl_pool_slots[slot_idx].tid, pthread_self(), memory_order_release);
@@ -1091,8 +1030,7 @@ static void *sl_worker_loop(void *arg) {
     sl_worker_run_loop(slot_idx);
     sl_rt_unregister_thread(); /* this loop can only be left via
         shutdown, at which point this OS thread is about to exit for
-        good -- omitting this would leave a registry node pointing at
-        TLS about to be torn down. */
+        good: hand back its cycle buffer and allocation cache first. */
     return NULL;
 }
 
@@ -1358,19 +1296,16 @@ static void sl_rt_install_fatal_handlers(void) {
         sigaction(sigs[i], &sa, NULL);
 }
 
-/* Tier 11 eighth slice, rollout step 3: the real signal handler --
- * replaces step 2's temporary do-nothing placeholder. Transplanted
- * from the validated standalone spike (Tier 11 plan, 'Spike findings'),
- * with all four fixes that spike's own two review passes required:
+/* The async-preemption signal handler. Four checks guard it:
  * (1) the stack-range veto (is the interrupted sp actually on t's OWN
  * stack? sl_rt_current_task being non-NULL does not by itself prove
  * this -- there is a genuine, if tiny, window between a scheduler
  * assigning sl_rt_current_task = t and the dispatch's own sl_ctx_switch
- * actually running, reproduced directly in the spike as a real crash
- * before this check existed); (2) the trampoline-range veto (never
- * re-preempt the trampoline's own code, independent of
- * preempt_disable_depth -- the spike's own Bug 1, a counter-based
- * bracket alone provably cannot close the release-to-jmp tail); (3) the
+ * actually running, reproduced as a real crash before this check
+ * existed); (2) the trampoline-range veto (never re-preempt the
+ * trampoline's own code, independent of preempt_disable_depth: a
+ * counter alone cannot cover the tail between releasing it and the
+ * final jmp); (3) the
  * preempt_disable_depth check itself (never preempt while t holds one
  * of the runtime's own internal locks or is mid-transition); (4) a
  * fresh quantum re-check (don't trust the ticker's possibly-stale
@@ -1571,8 +1506,7 @@ static void sl_preempt_handler(int sig, siginfo_t *si, void *uctx_raw) {
     if (sp0 < (uintptr_t)t->stack_base ||
         sp0 >= (uintptr_t)t->stack_base + t->stack_size) {
         return; /* not genuinely running on t's own stack right now --
-            see the spike's own Bug 2 (main comment above) for the
-            concrete failure this closes */
+            see check (1) in the comment above */
     }
     if (pc0 < sl_preempt_text_lo || pc0 >= sl_preempt_text_hi)
         return; /* inside a shared library, or the range is unknown --
@@ -1644,35 +1578,16 @@ static void sl_preempt_handler(int sig, siginfo_t *si, void *uctx_raw) {
 #endif
 }
 
-/* 1 if the task on pool slot `slot` is inside a preempt bracket, or the
- * slot is busy finishing a switch (its worker is on its native stack and
- * the handler would refuse): sl_gc_stw_sync holds its stop signal back
- * either way and retries at the next resend. trylock, not lock: the
- * worker holds the slot across sl_worker_after_switch, and the collector
- * must never wait on a mutator's lock. Under the lock for the same
- * use-after-free the ticker's comment below describes. */
-static int sl_pool_slot_in_bracket(int slot) {
-    pthread_mutex_t *slot_mu = &sl_pool_slots[slot].mu;
-    if (pthread_mutex_trylock(slot_mu) != 0)
-        return 1;
-    sl_task *t = atomic_load_explicit(&sl_pool_slots[slot].cur, memory_order_acquire);
-    int in = t && atomic_load_explicit(&t->preempt_disable_depth,
-                                       memory_order_acquire) != 0;
-    pthread_mutex_unlock(slot_mu);
-    return in;
-}
-
 /* Ticker thread: mirrors sl_time_thread/sl_reactor_thread/
  * sl_sig_thread's own dedicated-pthread shape. Every 2ms, for each
  * occupied slot whose run_start_ns looks past SL_PREEMPT_QUANTUM_NS
- * (cooperative v1's existing tunable, runtime_core.c -- reused, not
+ * (cooperative v1's existing tunable, sl_core.c -- reused, not
  * duplicated) AND sl_global_runq_count > 0 (the same 'is anyone
  * actually waiting' gate sl_rt_maybe_yield already uses), sends
  * SIGUSR1 to that slot's tid, once per outstanding attempt
- * (async_preempt_pending dedups). Never registered with the GC --
- * same reasoning as sl_reactor_thread's own (pkg_net/runtime_net.c):
- * it never drives a task and never touches a GC-scanned field, only
- * plain atomics on sl_pool_slots and sl_task.async_preempt_pending/
+ * (async_preempt_pending dedups). Like sl_reactor_thread
+ * (runtime/sl_net.c), it never drives a task: it touches only plain
+ * atomics on sl_pool_slots and sl_task.async_preempt_pending/
  * run_start_ns. */
 /* ---- task dumps, SIGQUIT handler, and built-in CPU profiler ---- */
 
@@ -1977,7 +1892,7 @@ static void *sl_preempt_ticker_thread(void *arg) {
             continue;
         long long now = sl_rt_monotonic_ns();
         for (int i = 0; i < SL_POOL_MAX_WORKERS; i++) {
-            /* Tier 11 eighth slice: held across the read of .cur AND
+            /* Held across the read of .cur AND
              * every dereference of the sl_task it names -- see
              * the slot mutex comment above for the use-after-free
              * this closes (a completing task's own sl_task_release, racing this
@@ -2033,9 +1948,8 @@ static void sl_preempt_install_handlers(void) {
        that does the real work still runs later, as ordinary code, after
        a genuine sigreturn, on the task's own stack. */
     sa.sa_sigaction = sl_preempt_handler;
-    /* SA_RESTART: a collection signals any thread slow to ack, which may
-       be inside a syscall it is not marked blocked for (a write, an
-       mmap); restart it rather than fail it with EINTR. */
+    /* SA_RESTART: the ticker may signal a thread inside a syscall (a
+       write, an mmap); restart it rather than fail it with EINTR. */
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
     sigemptyset(&sa.sa_mask);
 #if defined(__aarch64__)
@@ -2079,7 +1993,7 @@ static void sl_preempt_ticker_start(void) {
  * getaddrinfo runs on a dedicated thread and parks the caller, so
  * the old floor of 8 is gone.
  *
- * Tier 11 sixth slice: no longer takes a block_signals parameter --
+ * No longer takes a block_signals parameter --
  * SIGTERM/SIGINT are now blocked exactly ONCE, at the very top of
  * main() (program.c), before any thread (including this pool's own
  * workers) is ever created, so every subsequently-created thread

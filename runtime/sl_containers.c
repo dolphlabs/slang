@@ -59,11 +59,12 @@ typedef struct {
 } sl_chan;
 
 /* A container's flag for its slots (elem_is_ptr, key_is_ptr, val_is_ptr),
- * set by the compiler (elem_trace_flag): 1 when they hold GC pointers,
- * SL_ELEM_NOPTR when it proved they hold none (numbers, bool, enums and
- * value structs of those), 0 when neither is known. A NOPTR slot is never
- * scanned: an [int] of a million entries used to offer every word to
- * mark, a page-registry lookup each, on every major (fix-gc.md 1.8). */
+ * set by the compiler (elem_trace_flag). SL_ELEM_RC and SL_ELEM_VAL + i
+ * (below) are the kinds that hold references; the compiler still emits 1
+ * (pointers, kind unknown), SL_ELEM_NOPTR (proved to hold none: numbers,
+ * bool, enums and value structs of those) or 0 (unknown) for slots that
+ * hold none, and all three mean the same at run time: nothing to retain
+ * or drop. */
 #define SL_ELEM_NOPTR 2
 #define SL_ELEM_RC    3
 /* SL_DEV_DECL_END */
@@ -172,8 +173,8 @@ SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
 }
 
 /* Moves the value at head into `out` and clears its slot, so the buffer
- * keeps nothing alive once it is received. Clearing stores no pointer,
- * so it needs no barrier. Called with c->mu held. */
+ * keeps nothing alive once it is received: the receiver takes over the
+ * slot's references. Called with c->mu held. */
 static void sl_chan_take(sl_chan *c, void *out) {
     unsigned char *slot = c->buf + (size_t)c->head * c->elemsz;
     memcpy(out, slot, c->elemsz);
@@ -291,30 +292,24 @@ static void sl_wl_wake_one(sl_waiter **head, sl_waiter **tail) {
             return;
 }
 
-/* Tier 11 fourth slice: chan_send/chan_recv now PARK a blocked task
- * (sl_task_park/sl_task_resume, runtime_pool.c) instead of blocking
+/* chan_send/chan_recv now PARK a blocked task
+ * (sl_task_park/sl_task_resume, sl_pool.c) instead of blocking
  * the OS thread on a condvar -- the worker that was running the
  * blocked task goes back to servicing the run queue instead of
  * sitting idle. A woken waiter re-locks c->mu and re-checks the loop
  * condition itself, exactly like the old condvar-signal-then-
  * recheck did -- it is never handed a value directly, just told a
- * value (or a close) MIGHT now be available. No GC-checkin
- * bookkeeping is needed in this loop anymore either: a parked task
- * holds no OS thread hostage at all (unlike the old blocked-condvar
- * model), so it can never make the collector's quiescence wait wait
- * on it -- sl_task_park itself does not call sl_rt_gc_checkin(); the
- * very next checkin the now-freed OS thread reaches is
- * sl_worker_run_loop's own, immediately after re-entering its loop.
- * See the Tier 11 plan for the full design and the two critical bugs
- * (a lost-wakeup race, and main()'s own top-level task having no
- * dispatch loop to resume into) a dedicated review pass found before
- * any of this was implemented. */
+ * value (or a close) MIGHT now be available. The two bugs a review
+ * found in this design before it was built: a lost-wakeup race (closed
+ * by sl_task_park releasing c->mu only after the switch), and main()'s
+ * own top-level task having no dispatch loop to resume into (main runs
+ * as a task like any other). */
 SL_API void sl_chan_send(sl_chan *c, const void *val) {
-    /* Tier 11 eighth slice: bracketed entry-to-every-return -- NOT
+    /* Bracketed entry-to-every-return -- NOT
      * just around sl_task_park's own internal body (already covered
      * there). The bracket covers the whole park transition, which is
      * a live async-preemption target in its own right; see
-     * sl_task_park's own comment (runtime_pool.c). The wait-list half
+     * sl_task_park's own comment (sl_pool.c). The wait-list half
      * of the original hazard is gone now that the link lives in a
      * stack node rather than in sl_task.next -- see the wait-list
      * commentary at the top of this file. */
@@ -339,7 +334,7 @@ SL_API void sl_chan_send(sl_chan *c, const void *val) {
         sl_task_set_wait(self.task, "chan send");
         sl_wl_push(&c->send_waiters, &c->send_waiters_tail, &self);
         sl_task_park(&c->mu); /* leaves c->mu locked across the switch --
-            see sl_task_park's own comment (runtime_pool.c) for why */
+            see sl_task_park's own comment (sl_pool.c) for why */
         pthread_mutex_lock(&c->mu); /* re-acquire before re-checking */
     }
     if (c->closed) {
@@ -351,7 +346,6 @@ SL_API void sl_chan_send(sl_chan *c, const void *val) {
     int tail = (c->head + c->count) % c->cap;
     memcpy(c->buf + (size_t)tail * c->elemsz, val, c->elemsz);
     c->count++;
-    /* Generational barrier (inside the existing bracket). */
     sl_wl_wake_one(&c->recv_waiters, &c->recv_waiters_tail);
     pthread_mutex_unlock(&c->mu);
     sl_rt_preempt_enable();
@@ -359,7 +353,7 @@ SL_API void sl_chan_send(sl_chan *c, const void *val) {
 
 /* returns 1 with *out populated, or 0 if closed and drained empty */
 SL_API int sl_chan_recv(sl_chan *c, void *out) {
-    /* Tier 11 eighth slice: same bracket, same reason, as
+    /* Same bracket, same reason, as
      * sl_chan_send's own comment above -- entry-to-every-return, not
      * just sl_task_park's own internal coverage. This is the far more
      * heavily-exercised half of the pair for a producer/consumer
@@ -368,10 +362,9 @@ SL_API int sl_chan_recv(sl_chan *c, void *out) {
      * resuming across many different, real pool-worker OS threads over
      * its lifetime -- each resume makes it a live async-preemption
      * target again, regardless of which thread first ran it) --
-     * root-caused directly to a real crash (sl_gc_collect SEGV on a
-     * tiny, garbage address, from the run queue's own ->next chain
-     * having been corrupted by exactly this unbracketed window) before
-     * this fix. */
+     * root-caused directly to a real crash (a SEGV on a tiny, garbage
+     * address, from the run queue's own ->next chain having been
+     * corrupted by exactly this unbracketed window) before this fix. */
     sl_waiter self;
     self.sel = NULL;
     sl_rt_preempt_disable();
@@ -432,8 +425,8 @@ SL_API void sl_chan_close(sl_chan *c) {
  * `owner` is compared, never dereferenced -- it is a task identity,
  * not a live reference, so it stays correct even if that task has
  * since exited (which is itself the bug of dropping a held lock). The
- * struct needs no GC tracer: it holds no GC pointers, and parked
- * waiters are already roots via sl_parked. */
+ * struct holds no counted pointers: its waiters are stack nodes owned
+ * by the parked tasks. */
 
 /* SL_DEV_DECL_BEGIN */
 typedef struct {
@@ -688,10 +681,9 @@ static int sl_sel_try_locked(sl_sel_case *sc) {
         int tail = (c->head + c->count) % c->cap;
         memcpy(c->buf + (size_t)tail * c->elemsz, sc->val, c->elemsz);
         c->count++;
-        /* The same barrier sl_chan_send issues: a select's send arm is a
-         * store into a possibly-old channel's buffer too. The caller,
+        /* As sl_chan_send does: wake one receiver. The caller,
          * sl_select_run, holds the preempt bracket. */
-        sl_wl_wake_one(&c->recv_waiters, &c->recv_waiters_tail);
+sl_wl_wake_one(&c->recv_waiters, &c->recv_waiters_tail);
         return 1;
     }
     if (c->count > 0) {
@@ -887,9 +879,8 @@ typedef struct { long long len; unsigned char *ptr; } sl_bytes;
 
 /* A bytes and its data in one allocation, ptr pointing just past the
  * header: one object instead of two (runtime/VALUE_REPRESENTATION.md).
- * Every runtime constructor goes through here. One allocation also
- * leaves no window between allocating a header and storing a younger
- * buffer into it, which a collection could promote the header across. */
+ * Every runtime constructor goes through here, and one release frees
+ * both. */
 _Static_assert(sizeof(sl_bytes) == 2 * sizeof(void *) &&
                offsetof(sl_bytes, ptr) == sizeof(void *),
                "bytes: ptr at a fixed offset");
@@ -921,10 +912,9 @@ SL_API sl_bytes *sl_bytes_new(const unsigned char *p, long long n) {
  * two fresh allocations per evaluation. Sharing one object is sound only
  * because no operation changes a bytes' length or pointer after it is
  * built: the one in-place write, `b[i] = v`, is bounds-checked and so
- * can never land in a zero-length value. Not a GC object: sl_gc_mark
- * skips it (sl_gc_set_contains) as it skips string literals, and no
- * barrier ever takes a bytes as its container, since a bytes holds no
- * pointers. */
+ * can never land in a zero-length value. Static, so never counted:
+ * retain and release recognise it as not heap-owned (the page registry,
+ * sl_rc.c), as they do string literals. */
 static unsigned char sl_bytes_empty_data[1];
 SL_API sl_bytes sl_bytes_empty = { 0, sl_bytes_empty_data };
 
@@ -1022,7 +1012,7 @@ SL_API char *sl_str_from_n(const void *src, size_t n) {
     return out;
 }
 
-/* buf (GC, n + 1 bytes) filled by a decoder: terminated in place when it
+/* buf (sl_alloc'd, n + 1 bytes) filled by a decoder: terminated in place when it
  * holds no zero byte, else copied with each one replaced. */
 SL_API char *sl_str_seal(char *buf, size_t n) {
     if (!n || !memchr(buf, 0, n)) {
@@ -1036,7 +1026,7 @@ SL_API char *sl_str_from_bytes(sl_bytes *b) {
     return sl_str_from_n(b->ptr, (size_t)b->len);
 }
 
-/* The wire counterpart. A wire is a view into arena (non-GC) memory, so
+/* The wire counterpart. A wire is a view into arena memory, so
  * this is the one allocation -- there is no header to also allocate the
  * way sl_bytes has one, which is what makes to_str(w[a..b]) one
  * allocation where to_str(to_bytes(w[a..b])) was three. */
@@ -1046,7 +1036,7 @@ SL_API char *sl_str_from_wire(sl_wire w) {
 
 /* to_str(peer): "1.2.3.4:5678", as println and inspect render a peer.
  * snprintf inside a preempt bracket (it can take libc's locale lock); the
- * one GC allocation after it. */
+ * one allocation after it. */
 SL_API char *sl_str_from_peer(sl_peer p) {
     char buf[32];
     sl_rt_preempt_disable();
@@ -1116,7 +1106,7 @@ SL_API unsigned long long sl_from_be(sl_bytes *b) {
     return v;
 }
 
-/* ---- growable arrays over GC memory ---- */
+/* ---- growable arrays ---- */
 
 /* buf_kind: SL_ARR_STACK_BUF for a list whose buffer is on its function's
  * stack (a literal escape analysis kept there: codegen builds the header),
@@ -1258,7 +1248,7 @@ SL_API sl_arr *sl_arr_concat(sl_arr *a, sl_arr *b) {
     return r;
 }
 
-/* ---- maps: open-addressing hash tables over GC memory ---- */
+/* ---- maps: open-addressing hash tables ---- */
 
 /* SL_DEV_DECL_BEGIN */
 typedef struct {
@@ -1437,31 +1427,12 @@ static long long sl_map_probe(sl_map *m, const void *k,
 }
 
 static void sl_map_grow(sl_map *m) {
-    /* Tier 11 eighth slice: bracketed entry-to-return -- ok/ov/oorder
-     * below hold the OLD keys/vals/order buffers, which are STILL the
-     * only live copies of every already-inserted key/value at the
-     * moment they're captured, but become unreachable from m itself
-     * the instant the very next line overwrites m->keys with a fresh
-     * sl_alloc'd buffer -- and there are three more such
-     * reassignments right after it (m->vals/state/order), each
-     * capable of setting sl_gc_collect_pending. Cooperative
-     * preemption alone could never expose this (nothing in this
-     * function or sl_alloc calls sl_rt_gc_checkin, so a collection
-     * could never actually land mid-sequence, only get pending), but
-     * async preemption can suspend this task between any two of these
-     * four allocs with no bracket to stop it -- and if a DIFFERENT
-     * task then drives the actual collection through its own,
-     * unrelated checkin while this one sits queued, ok/ov/oorder are
-     * plain locals, not GC roots, and not necessarily rediscovered by
-     * the conservative stack scan either (their true recorded values
-     * only cover what this session directly verified, not every
-     * variable in every hand-written runtime helper -- this bracket
-     * closes the gap outright rather than depending on that). Root-
-     * caused directly: concurrent_compute's own map[str]int-building
-     * loop, caught live under lldb with a real, reproduced crash --
-     * sl_hash_str(NULL) inside this function's own reinsertion loop,
-     * meaning a PREVIOUSLY-inserted key had already been swept by the
-     * time this grow tried to rehash it. */
+    /* Bracketed entry-to-return: the four buffer allocations below go
+     * through malloc (AGENTS.md: libc calls under async preemption), and
+     * between the first and the rehash ok/ov/oorder hold the only copies
+     * of every inserted entry -- m itself names the new, empty buffers.
+     * (Under the removed tracing collector, an unbracketed grow once let
+     * another task's collection sweep a key mid-rehash.) */
     sl_rt_preempt_disable();
     long long old_cap = m->cap;
     if (old_cap * 2 > 2147483647LL)
@@ -1531,20 +1502,12 @@ static void sl_map_compact(sl_map *m) {
 }
 
 SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
-    /* Tier 11 eighth slice: bracketed entry-to-every-return -- not
-     * just sl_map_grow's own internal bracket (which only covers
-     * ITS OWN four-alloc sequence). This closes the whole family of
-     * the same class of bug at once, rather than continuing to chase
-     * individual sub-windows within it: between sl_map_probe finding
-     * an empty slot and this function actually committing it
-     * (m->state[s]=1, m->order[m->count++]=s), an async preemption
-     * has nothing structurally wrong to exploit on its own (m isn't
-     * shared across tasks), but this function is exactly the kind of
-     * multi-step, GC-adjacent sequence this slice's own audit
-     * (sl_map_grow) found a real bug in -- bracketing the whole
-     * caller, not just the one nested call that already needed it,
-     * is the same discipline sl_alloc/sl_task_park/every other
-     * fully-bracketed function in this codebase already follows. */
+    /* Bracketed entry-to-every-return -- not just sl_map_grow's own
+     * internal bracket. Between sl_map_probe finding an empty slot and
+     * this function committing it (m->state[s]=1,
+     * m->order[m->count++]=s) the map is mid-update, and the key and
+     * value copies can allocate; bracketing the whole function keeps
+     * that one multi-step sequence free of async preemption. */
     sl_rt_preempt_disable();
     unsigned long long h = sl_map_hash(m, k);
     if ((m->count + 1) * 4 >= m->cap * 3)
@@ -1613,7 +1576,7 @@ static void sl_map_order_move(sl_map *m, long long slot, long long to) {
  * order array (only the slot it names changes), so iteration order is
  * untouched. The deleted key's own order entry becomes a gap (-1). */
 SL_API void sl_map_del(sl_map *m, const void *k) {
-    /* Tier 11 eighth slice: bracketed entry-to-every-return -- same
+    /* Bracketed entry-to-every-return -- same
      * reasoning as sl_map_put's own bracket just above. */
     sl_rt_preempt_disable();
     unsigned long long h = sl_map_hash(m, k);
@@ -1794,7 +1757,7 @@ SL_API char *sl_str_concat(const char *a, const char *b) {
     return p;
 }
 
-/* Tier 11 eighth slice: sl_str_from_int/_uint/_float's own snprintf
+/* sl_str_from_int/_uint/_float's own snprintf
  * call (BEFORE sl_strdup, unlike sl_strdup's own internal calls,
  * which sl_alloc's own bracket already covers) is bracketed
  * directly -- snprintf's libc implementation touches locale state
@@ -2010,14 +1973,9 @@ static void sl_join_wake(sl_join *j) {
     }
 }
 
-/* The join may already be old when its task finishes -- a long task,
- * or one spawned before a minor -- and the value or error it stores can
- * hold young pointers (a str, a value struct's fields). Those stores
- * need the write barrier like any other store into a heap object: without
- * it a minor freed them while the join still held them (the verifier,
- * on macOS arm64: young strs held by old joins, not remembered). The
- * barrier runs after the unlock -- remembering can malloc -- and inside
- * the same preempt bracket, so no collection comes between. */
+/* Stores the task's value (or nothing) into the join, the first time
+ * only, and wakes its waiter. The join takes over the value's
+ * references. */
 SL_API void sl_join_finish(sl_join *j, const void *val) {
     if (j->inline_only) {
         if (!j->done) {
@@ -2055,7 +2013,7 @@ static void sl_join_fail(void *jp, const char *msg) {
         return;
     }
     sl_rt_preempt_disable();
-    /* Allocated before the lock: never allocate GC memory holding one. */
+    /* Allocated before the lock: never allocate holding one. */
     char *err = sl_strdup(msg);
     pthread_mutex_lock(&j->mu);
     int stored = 0;
@@ -2067,8 +2025,7 @@ static void sl_join_fail(void *jp, const char *msg) {
         sl_join_wake(j);
     }
     pthread_mutex_unlock(&j->mu);
-    /* already finished: the message has nowhere to go (it leaked, once
-       the collector that would have swept it was gone) */
+    /* already finished: the message has nowhere to go, so drop it */
     if (!stored)
         sl_release_str(err);
     sl_rt_preempt_enable();

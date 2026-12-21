@@ -14,9 +14,8 @@
  *
  * These are pure computation over memory slang already owns -- no
  * syscalls, no libc calls that allocate or lock -- so unlike sl_os.c
- * and sl_sql.c they need no preempt brackets. The one exception is
- * sl_strings_split, which builds a list and is bracketed where it
- * allocates through the array helpers. */
+ * and sl_sql.c they need no preempt brackets. sl_strings_split, which
+ * builds a list, also takes a checkpoint on entry. */
 
 static char *sl_strings_dupn(const char *p, size_t n) {
     char *out = (char *)sl_alloc_uninit(n + 1);
@@ -223,9 +222,9 @@ SL_API char *sl_strings_replace(const char *s, const char *old,
  * An empty separator splits into single BYTES, not characters -- see
  * this file's header on why that distinction is deliberate.
  *
- * Bracketed: sl_arr_push allocates and can grow the backing store, and
- * the partially-built list is only reachable from this C frame, so the
- * safepoint holds it across every allocation. */
+ * A checkpoint on entry (a yield point and a stack check), since it
+ * allocates per piece; the list is owned by this frame until it is
+ * returned. */
 SL_API sl_arr *sl_strings_split(const char *s, const char *sep) {
     sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     if (!s) return out;
@@ -420,7 +419,7 @@ SL_API sl_bytes *sl_strings_join_bytes(sl_arr *parts, sl_bytes *sep) {
  * same size first. http.serialize_sized uses this for its exact-sized
  * response buffer; memset (not a loop) because the fill pass
  * overwrites every byte anyway and calloc's zeroing is free next to
- * the GC alloc it already pays. Negative reads as 0, matching
+ * the allocation it already pays. Negative reads as 0, matching
  * strings.repeat's own clamp. */
 SL_API sl_bytes *sl_strings_bytes_zero(long long n) {
     if (n < 0) n = 0;
@@ -431,7 +430,7 @@ SL_API sl_bytes *sl_strings_bytes_zero(long long n) {
 /* src[from..to] written over dst from offset at, returning at + (to -
  * from): the offset just past it, which is where a writer puts its next
  * byte. The loop it replaces, `dst[at + i] = src[from + i]`, pays a
- * bounds check on each side and a GC poll for every byte; codecs and
+ * bounds check on each side and a scheduler poll for every byte; codecs and
  * buffer writers spend most of their time there. This is one memmove.
  *
  * The result is the byte-by-byte forward copy, overlap included. When
@@ -445,7 +444,8 @@ SL_API sl_bytes *sl_strings_bytes_zero(long long n) {
  * Ranges are checked, not clamped: a range outside either buffer is the
  * same mistake as an index outside it, and stops the program the same
  * way. A leaf (native_is_leaf): it allocates nothing and calls nothing
- * that can, and the bytes it writes hold no pointers, so no barrier. */
+ * that can, and the bytes it writes hold no pointers, so nothing is
+ * retained or released. */
 SL_API long long sl_strings_copy_into(sl_bytes *dst, long long at,
                                       sl_bytes *src, long long from,
                                       long long to) {
@@ -485,7 +485,7 @@ SL_API long long sl_strings_copy_into(sl_bytes *dst, long long at,
  * IEEE double. NaN and the infinities use the spellings Postgres and
  * JavaScript accept, since printf's "nan"/"inf" parse nowhere useful.
  * snprintf/strtod are bracketed: both can take locale locks (see
- * sl_alloc's comment in sl_gc.c). */
+ * sl_str_from_int's comment in sl_containers.c). */
 SL_API char *sl_strings_from_float(double x) {
     if (x != x) return sl_strdup("NaN");
     if (x > 1.7976931348623157e308) return sl_strdup("Infinity");

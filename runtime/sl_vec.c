@@ -11,10 +11,10 @@
  * (pkg_vec/sigs.c). f32 kernels accumulate in float lanes, as BLAS and
  * FAISS do, then combine in double.
  *
- * Nothing here parks or collects except the functions that return a new
+ * Nothing here parks or allocates except the functions that return a new
  * list or bytes (top_k*, scores, quantize, dequantize, to_f32, to_f64);
  * the rest are leaves (native_is_leaf). Stores into an existing list are
- * of numbers, so they need no write barrier. */
+ * of numbers, so nothing is retained or released. */
 
 #include <math.h>
 #include <stdint.h>

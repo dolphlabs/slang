@@ -1,21 +1,12 @@
-/* Tier 11, first slice: growable-stack tasks on a hand-rolled
- * context switch. main() and every spawned pthread now run their own
- * body on a task-owned buffer (sl_task_stack_init below) instead of
- * directly on the OS-provided thread stack, and sl_rt_safepoint_enter
- * (runtime_core.c) grows that buffer on demand -- still exactly one
- * task per OS thread, created and torn down with the thread itself;
- * no scheduler, no second task, no parking. Full design writeup and
- * the standalone spike that validated this mechanism (context switch
- * + grow-and-relocate, both single- and multi-threaded, plus a
- * negative control) live in the Tier 11 plan; see todo.md's Tier 11
- * entry for the pointer once that's written up there.
+/* Tasks on a hand-rolled context switch. Every task -- main's included
+ * -- runs on a buffer of its own (sl_task_stack_init below), switched to
+ * and from the worker's native stack by sl_ctx_switch. A task's stack
+ * grows by relocation, copying it into a bigger mapping and translating
+ * every pointer into it: at a checkpoint (sl_rt_checkpoint, sl_core.c)
+ * when it is close to its guard margin (sl_task_stack_grow below), and
+ * when it runs into its guard page between checkpoints
+ * (sl_stack_fault_grow, sl_pool.c).
  *
- * The x86_64 path was validated directly (150+ spike runs, ASan-
- * free-poisoning UAF check, a negative control proving the frame-
- * pointer-chain fix is load-bearing). The arm64 path was written
- * from the AAPCS64 spec and cross-assembly/disassembly-verified
- * (encoding matches this design exactly) but has NOT run on real
- * arm64 hardware -- flagged here, not silently assumed correct.
  * Unlike x86_64 System V (no callee-saved XMM registers at all,
  * which is why the x86_64 switch below touches no FP/SSE state),
  * AAPCS64 requires d8-d15 preserved across a call, so the arm64
@@ -58,21 +49,18 @@ __asm__(
 "    call *%r13\n"
 "    ud2\n"
 );
-/* Tier 11 eighth slice: the async-preemption trampoline -- transplanted
- * from the validated standalone spike (see the Tier 11 plan's own
- * 'Spike findings' section) essentially unchanged. PC lands at
+/* The async-preemption trampoline. PC lands at
  * sl_preempt_trampoline_entry immediately after a real, prompt
- * sigreturn from sl_preempt_handler (runtime_pool.c) -- %rsp is
+ * sigreturn from sl_preempt_handler (sl_pool.c) -- %rsp is
  * exactly where the interrupted code left it (call it R0), only %rip
- * was rewritten. See the plan's own derivation for the full byte-by-
- * byte layout reasoning; summary: lea (never sub/add, to stay flag-
+ * was rewritten. The layout: lea (never sub/add, to stay flag-
  * safe until pushfq/popfq bracket the real save/restore), 128-byte red
  * zone skip + 8-byte resume-target slot + 8-byte disable-depth-pointer
  * slot reserved first, then RFLAGS + 15 GPRs + XMM0-15, then the two
  * C helper calls, then the mirror-image restore ending in a jmp
  * through a memory operand (never a register) computed relative to
- * the already-restored %rsp -- the second review's own confirmed-sound
- * finding: no GPR is ever clobbered to hold the jump target. That slot
+ * the already-restored %rsp, so no GPR is ever clobbered to hold the
+ * jump target. That slot
  * is at -136, OUTSIDE the red zone, for the final instruction: any
  * signal frame built on this stack there overwrites it (Darwin writes
  * &uc->uc_mcontext exactly there). Sound only because SIGUSR1 runs
@@ -219,7 +207,7 @@ __asm__(
 ".globl _sl_preempt_trampoline_end\n"
 "_sl_preempt_trampoline_end:\n"
 );
-/* Tier 11 eighth slice: sl_grower_trampoline -- identical shape to
+/* sl_grower_trampoline -- identical shape to
  * sl_ctx_trampoline above MINUS the sl_preempt_release_initial_disable
  * call. The grower context (sl_task_stack_grow) reuses the same
  * argument-smuggling trick sl_ctx_trampoline provides (arg in the
@@ -230,7 +218,7 @@ __asm__(
  * it here was a real, found-under-load bug: it silently decremented
  * a task's preempt_disable_depth by one on every single stack grow,
  * with nothing to balance it, corrupting the counter's own invariant
- * over repeated grows. sl_task_grower_entry (runtime_sched.c) brackets
+ * over repeated grows. sl_task_grower_entry (sl_sched.c) brackets
  * its own malloc call directly with an ordinary, self-contained
  * sl_rt_preempt_disable/enable pair -- no special-casing needed once
  * this stub stops calling the fresh-task-only release for it. */
@@ -272,21 +260,18 @@ __asm__(
 "    call *%r13\n"
 "    ud2\n"
 );
-/* Tier 11 eighth slice: the async-preemption trampoline -- transplanted
- * from the validated standalone spike (see the Tier 11 plan's own
- * 'Spike findings' section) essentially unchanged. PC lands at
+/* The async-preemption trampoline. PC lands at
  * sl_preempt_trampoline_entry immediately after a real, prompt
- * sigreturn from sl_preempt_handler (runtime_pool.c) -- %rsp is
+ * sigreturn from sl_preempt_handler (sl_pool.c) -- %rsp is
  * exactly where the interrupted code left it (call it R0), only %rip
- * was rewritten. See the plan's own derivation for the full byte-by-
- * byte layout reasoning; summary: lea (never sub/add, to stay flag-
+ * was rewritten. The layout: lea (never sub/add, to stay flag-
  * safe until pushfq/popfq bracket the real save/restore), 128-byte red
  * zone skip + 8-byte resume-target slot + 8-byte disable-depth-pointer
  * slot reserved first, then RFLAGS + 15 GPRs + XMM0-15, then the two
  * C helper calls, then the mirror-image restore ending in a jmp
  * through a memory operand (never a register) computed relative to
- * the already-restored %rsp -- the second review's own confirmed-sound
- * finding: no GPR is ever clobbered to hold the jump target. That slot
+ * the already-restored %rsp, so no GPR is ever clobbered to hold the
+ * jump target. That slot
  * is at -136, OUTSIDE the red zone, for the final instruction: any
  * signal frame built on this stack there overwrites it (Darwin writes
  * &uc->uc_mcontext exactly there). Sound only because SIGUSR1 runs
@@ -433,7 +418,7 @@ __asm__(
 ".globl sl_preempt_trampoline_end\n"
 "sl_preempt_trampoline_end:\n"
 );
-/* Tier 11 eighth slice: sl_grower_trampoline -- identical shape to
+/* sl_grower_trampoline -- identical shape to
  * sl_ctx_trampoline above MINUS the sl_preempt_release_initial_disable
  * call. The grower context (sl_task_stack_grow) reuses the same
  * argument-smuggling trick sl_ctx_trampoline provides (arg in the
@@ -444,7 +429,7 @@ __asm__(
  * it here was a real, found-under-load bug: it silently decremented
  * a task's preempt_disable_depth by one on every single stack grow,
  * with nothing to balance it, corrupting the counter's own invariant
- * over repeated grows. sl_task_grower_entry (runtime_sched.c) brackets
+ * over repeated grows. sl_task_grower_entry (sl_sched.c) brackets
  * its own malloc call directly with an ordinary, self-contained
  * sl_rt_preempt_disable/enable pair -- no special-casing needed once
  * this stub stops calling the fresh-task-only release for it. */
@@ -733,7 +718,7 @@ __asm__(
 );
 #endif
 #else
-#error "sl_ctx_switch: unsupported architecture (only x86_64 and aarch64 have a runtime_sched.c backend)"
+#error "sl_ctx_switch: unsupported architecture (only x86_64 and aarch64 have a sl_sched.c backend)"
 #endif
 
 /* sl_recover_save / sl_recover_jump: setjmp and longjmp for protected
@@ -896,7 +881,7 @@ __asm__(
 
 void sl_ctx_switch(void **old_rsp_slot, void *new_rsp);
 void sl_ctx_trampoline(void);
-void sl_grower_trampoline(void); /* Tier 11 eighth slice -- see its own
+void sl_grower_trampoline(void); /* See its own
     comment above (right after sl_preempt_trampoline_end) */
 /* Every C function called FROM the __asm__ blocks above is marked
  * __attribute__((used)). The assembly is an opaque string to the C
@@ -907,8 +892,8 @@ void sl_grower_trampoline(void); /* Tier 11 eighth slice -- see its own
  * build. sl_cpu_avx_ok (sl_core.c) already carried the same attribute for
  * the same reason. */
 void sl_preempt_arm_resume(void *frame); /* arm64 trampoline tail, sl_pool.c */
-void sl_preempt_release_initial_disable(void); /* Tier 11 eighth slice
-    -- called from sl_ctx_trampoline above, defined further down in
+void sl_preempt_release_initial_disable(void); /* called from
+    sl_ctx_trampoline above, defined further down in
     this file, near sl_task_stack_init. Deliberately NOT static, same
     reasoning as sl_ctx_switch/sl_ctx_trampoline just above: it's
     called exclusively from raw asm, invisible to the C compiler's own
@@ -917,34 +902,32 @@ void sl_preempt_release_initial_disable(void); /* Tier 11 eighth slice
     eliminated at -O2, producing a real, empirically-caught link
     error ("symbol not found") the first time this was actually
     built end to end, not a hypothetical concern. */
-void sl_preempt_trampoline_entry(void); /* Tier 11 eighth slice -- the
+void sl_preempt_trampoline_entry(void); /* The
     async-preemption trampoline itself, defined in asm above. Never
-    called directly from C; sl_preempt_handler (runtime_pool.c)
+    called directly from C; sl_preempt_handler (sl_pool.c)
     rewrites an interrupted context's own PC to point here. */
 void sl_preempt_trampoline_end(void); /* address-range marker only,
     never executed -- sl_preempt_handler uses
     [sl_preempt_trampoline_entry, sl_preempt_trampoline_end) as a hard,
     counter-independent veto: never re-preempt the trampoline's own
-    code, no matter what preempt_disable_depth says. See the plan's
-    own derivation (standalone spike, Bug 1/the release-to-jmp tail)
-    for why a counter-based bracket alone provably cannot close this
-    gap and a PC-range check can. */
+    code, no matter what preempt_disable_depth says: the tail between
+    releasing the counter and the final jmp is covered by no counter,
+    only by this range. */
 long sl_rt_call_misalign(void);
 void sl_preempt_yield(void); /* called from the trampoline asm above,
     defined below, near sl_preempt_release_initial_disable */
 void *sl_preempt_get_orig_pc(void);
 void *sl_preempt_get_disable_depth_ptr(void);
 
-/* sl_task itself is defined earlier, in RUNTIME[] (runtime_core.c) --
- * sl_rt_safepoint_enter/exit need its complete type at their own
+/* sl_task itself is defined earlier, in RUNTIME[] (sl_core.c) --
+ * the inline checkpoint helpers need its complete type at their own
  * definition site, which is emitted well before this file. See the
  * comment there for the full reasoning; everything below just USES
  * sl_task, it doesn't redefine it. */
 
 /* Saved-register block layout, low address (= the saved rsp) to
  * high, exactly mirroring sl_ctx_switch's own push order in
- * reverse -- see ctx_x86_64.s / ctx_arm64.s spike headers for the
- * full derivation. SAVED_FP_OFF is where a fresh (or currently
+ * reverse. SAVED_FP_OFF is where a fresh (or currently
  * suspended) task's own frame-pointer register sits within this
  * block; the grow-and-relocate frame-pointer-chain walk below
  * seeds from exactly this offset. Architecture-specific, not a
@@ -1112,9 +1095,7 @@ static void *sl_task_translate(void *ptr, void *old_base, size_t old_size,
      * with sl_task in RUNTIME[]) measures distance from the base, so
      * a base-anchored translation would leave that distance
      * unchanged, create zero headroom, and regrow infinitely on the
-     * very next check. See the plan's design section for the full
-     * derivation -- this was a real bug caught in review before
-     * implementation, not a guess. */
+     * very next check. */
     uintptr_t depth_from_old_top = (ob + old_size) - p;
     uintptr_t nb = (uintptr_t)new_base;
     return (void *)((nb + new_size) - depth_from_old_top);
@@ -1124,24 +1105,21 @@ static _Thread_local unsigned char sl_grower_stack[65536]; /* MUST stay
     _Thread_local: spawn already creates genuinely concurrent OS
     threads today, and two tasks on two different threads can grow
     at overlapping times -- a shared scratch stack would let them
-    corrupt each other's in-flight relocation state. Caught in
-    review before implementation, and separately reproduced as a
-    reliable (30/30) crash in the spike's own negative control.
-    */
+    corrupt each other's in-flight relocation state. */
 static _Thread_local void *sl_grower_rsp;
 /* sl_task_stack_grow runs on the task's stack and is inlined into task
    code, so it reaches both through these (SL_RT_TLS_ADDR_FN). */
 SL_RT_TLS_ADDR_FN(sl_rt_tls_grower_stack, unsigned char, sl_grower_stack[0])
 SL_RT_TLS_ADDR_FN(sl_rt_tls_grower_rsp, void *, sl_grower_rsp)
 
-/* sl_rt_native_rsp is defined earlier, in RUNTIME[] (runtime_core.c) --
+/* sl_rt_native_rsp is defined earlier, in RUNTIME[] (sl_core.c) --
  * sl_rt_error needs it at its own definition site, well before this
  * file is emitted. See the comment there for the full reasoning;
  * everything below just uses it, it doesn't redefine it. */
 
 /* The task-stack copy, and the ONLY thing here exempted from
  * AddressSanitizer -- deliberately a one-line wrapper rather than the
- * attribute on sl_task_grower_entry itself, so the safepoint-chain
+ * attribute on sl_task_grower_entry itself, so the pointer
  * translation below keeps full ASan coverage.
  *
  * A task stack is a malloc'd buffer that real function frames have run
@@ -1152,10 +1130,10 @@ SL_RT_TLS_ADDR_FN(sl_rt_tls_grower_rsp, void *, sl_grower_rsp)
  * range -- but ASan cannot model relocating a stack, and reports the
  * copy as a stack-buffer-underflow: reproducible 6/6 at -O0 and 8/8 at
  * -O2 on tests/stack_grow before this, which made ASan unusable on any
- * program that grows a stack. Same category, and same remedy, as
- * SL_GC_NO_ASAN on the collector's conservative stack scan; it is a
- * false positive about an operation ASan has no vocabulary for, not a
- * suppression of a real finding. */
+ * program that grows a stack. (SL_GC_NO_ASAN is named for the removed
+ * collector's conservative stack scan, which needed the same
+ * exemption.) It is a false positive about an operation ASan has no
+ * vocabulary for, not a suppression of a real finding. */
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
 #define SL_STACK_COPY_BY_HAND 1
@@ -1175,7 +1153,7 @@ SL_RT_TLS_ADDR_FN(sl_rt_tls_grower_rsp, void *, sl_grower_rsp)
  * -O2 -- with __asan_memcpy sitting at frame #0 of the report, which
  * is what gave it away. A hand-rolled loop inside a no_sanitize
  * function calls no interceptor and is not instrumented, so it is the
- * only form that actually works. Word-at-a-time so a 16KB stack
+ * only form that actually works. Word-at-a-time so a stack
  * relocation stays cheap; ASan builds are the only ones that pay for
  * it at all. */
 SL_GC_NO_ASAN
@@ -1204,7 +1182,7 @@ static void sl_task_grower_entry(void *arg) {
 #ifdef SL_ASAN
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL); /* on the grower stack */
 #endif
-    /* Tier 11 eighth slice: bracketed entry through right before the
+    /* Bracketed entry through right before the
      * switch back (never entry-to-return -- this function's own switch
      * never returns; the grower stack is reused fresh next time). Self-
      * contained now that sl_grower_trampoline (not sl_ctx_trampoline)
@@ -1257,7 +1235,7 @@ static void sl_task_grower_entry(void *arg) {
     t->rsp = sl_task_translate(old_rsp, old_base, old_size, new_base,
                                new_size);
 
-    /* Tier 11 eighth slice: the chain's FIRST link -- the saved-fp
+    /* The chain's FIRST link -- the saved-fp
      * sitting in the context block sl_ctx_switch built a few
      * instructions ago, which its mirror-image `pop %rbp` (x86_64) /
      * `ldp x29, x30` (arm64) will restore the moment we switch back
@@ -1272,9 +1250,8 @@ static void sl_task_grower_entry(void *arg) {
      * copy of themselves -- on freed memory, for the rest of its life or
      * until malloc handed that block to someone else. Everything ELSE
      * about the task said otherwise: stack_base/stack_size, the
-     * translated safepoint chain, and sl_preempt_handler's own stack-
-     * range veto all named the NEW buffer, so the collector scanned
-     * frames nothing was executing in, and the guard-margin probe (a
+     * translated recover chain, and sl_preempt_handler's own stack-
+     * range veto all named the NEW buffer, and the guard-margin probe (a
      * new-buffer base minus an old-buffer address, unsigned) came out
      * astronomically large and never grew again. Found by probing the
      * resumed frame's own address against [stack_base, stack_base +
@@ -1301,9 +1278,9 @@ static void sl_task_grower_entry(void *arg) {
     /* Every OTHER pointer into the old stack. The two chains above are
      * the pointers this runtime created; the C compiler creates more,
      * and nothing named them. At -O2 clang hoists a loop-invariant
-     * stack address -- `&local`, a roots array -- into a callee-saved
-     * register BEFORE a call that grows the stack, and reuses the
-     * register afterwards:
+     * stack address -- `&local` -- into a callee-saved register BEFORE
+     * a call that grows the stack, and reuses the register afterwards
+     * (seen when the codegen still kept roots arrays on the stack):
      *
      *     leaq -0x50(%rbp), %r15      ; &_sl_sp54, computed once
      *     callq sl_net_tls_recv       ; grows: stack copied, old unmapped
@@ -1344,7 +1321,7 @@ static void sl_task_grower_entry(void *arg) {
     }
 
     sl_stack_unmap(old_raw, old_size); /* NOT old_base -- see sl_task's
-                       own raw_base field comment (runtime_core.c) for
+                       own raw_base field comment (sl_core.c) for
                        why these differ: raw_base is the mapping,
                        stack_base is one guard page above it */
     t->stack_base = new_base;
@@ -1368,11 +1345,11 @@ static void sl_task_grower_entry(void *arg) {
 /* Growth switches to a dedicated grower context (its own small
  * scratch stack) rather than growing in place, because a running C
  * frame's own stack cannot be moved out from under itself in
- * portable C -- see the plan's design section for the full
- * reasoning. Called from sl_rt_safepoint_enter (runtime_core.c),
- * forward-declared there since this definition comes much later. */
+ * portable C. Called from sl_rt_stack_and_gc, sl_rt_need_stack and
+ * sl_rt_stack_reserve (sl_core.c), forward-declared there since this
+ * definition comes much later. */
 static void sl_task_stack_grow(sl_task *t) {
-    /* Tier 11 eighth slice: bracketed entry-to-return -- NOT just
+    /* Bracketed entry-to-return -- NOT just
      * sl_task_grower_entry's own internal bracket further down. This
      * function's job before that point -- priming sl_grower_stack/
      * sl_grower_rsp -- is a _Thread_local scratch buffer OWNED BY
@@ -1391,8 +1368,8 @@ static void sl_task_stack_grow(sl_task *t) {
      * unrelated grow. The sl_ctx_switch call below then switches the
      * CPU into whatever that garbage points at -- full memory
      * corruption, not a clean crash at the fault site, which is exactly
-     * why this surfaced as unrelated-looking corruption (a garbage map/
-     * chan/safepoint pointer) far from this function rather than a
+     * why this surfaced as unrelated-looking corruption (a garbage map
+     * or chan pointer) far from this function rather than a
      * crash inside it. Root-caused directly: disabling the ticker's own
      * pthread_kill (no real signal ever delivered, everything else
      * unchanged) made concurrent_compute's crashes disappear entirely
@@ -1400,8 +1377,8 @@ static void sl_task_stack_grow(sl_task *t) {
     sl_rt_preempt_disable();
     /* Only a frame on t's own stack can grow it: the relocation saves
      * the current sp as t->rsp and copies the stack under it. Code
-     * running on the worker's stack (sl_rt_call_on_stack, from the GC
-     * slow path) is not on t's stack, and growing from there would
+     * running on the worker's stack (sl_rt_call_on_stack) is not on
+     * t's stack, and growing from there would
      * resume t on the wrong stack with a scan across unrelated memory.
      * Nothing it calls asks to grow today; this keeps it that way, and
      * sl_rt_need_stack/sl_rt_stack_reserve make the same check before
@@ -1427,7 +1404,7 @@ static void sl_task_stack_grow(sl_task *t) {
     sp[3] = t;
     sp[4] = NULL;
     sp[5] = NULL;
-    sp[6] = (void *)sl_grower_trampoline; /* Tier 11 eighth slice: NOT
+    sp[6] = (void *)sl_grower_trampoline; /* NOT
         sl_ctx_trampoline -- see sl_grower_trampoline's own comment for
         why reusing the fresh-task-start trampoline here was a real,
         found-under-load counter-corruption bug. */
@@ -1459,7 +1436,7 @@ static void sl_task_stack_grow(sl_task *t) {
     sl_rt_preempt_enable();
 }
 
-/* Default spawn stacks are SL_TASK_INITIAL_STACK_SIZE (runtime_core.c).
+/* Default spawn stacks are SL_TASK_INITIAL_STACK_SIZE (sl_core.c).
  * OpenSSL init has no slang checkpoint, so TLS paths call
  * sl_rt_need_fat_stack first (16KB). 2KB/8KB as a default overflowed
  * those native chains into the heap. */
@@ -1510,22 +1487,21 @@ static pthread_mutex_t sl_stack_fl_mu = PTHREAD_MUTEX_INITIALIZER;
 /* Allocate t's stack buffer and prime it to start running entry(arg)
  * on first switch-in -- called once, by main() (right after
  * sl_rt_register_thread() has pointed sl_rt_current_task at t) and by
- * sl_task_submit (runtime_pool.c, for a brand new task t that is NOT
+ * sl_task_submit (sl_pool.c, for a brand new task t that is NOT
  * yet -- and may never become -- the calling thread's own current
- * task). Tier 11 third slice: OOM here is a direct exit, not routed
+ * task). OOM here is a direct exit, not routed
  * through sl_rt_error -- the caller's own sl_rt_current_task is not
  * necessarily t (sl_task_submit calls this for a task some OTHER
  * context is about to enqueue), so sl_rt_error's panic-switch-back
  * would abandon the WRONG task and leave the failed submission's own
  * sl_rt_active_spawns increment (stmt.c's call site) orphaned, never
- * decremented. Matches sl_gc_set_grow/sl_gc_set_rebuild's own existing
- * OOM convention (runtime_gc.c). */
+ * decremented. */
 static _Atomic unsigned long long sl_rt_next_task_id = 0;
 
 SL_API void sl_task_stack_init(sl_task *t, void (*entry)(void *), void *arg) {
     t->task_id = atomic_fetch_add_explicit(&sl_rt_next_task_id, 1,
                                            memory_order_relaxed) + 1;
-    /* Tier 11 eighth slice: protects the CALLING task (sl_rt_current_task),
+    /* Protects the CALLING task (sl_rt_current_task),
      * not t -- for sl_task_submit's own call site (spawn), t is a brand
      * new, not-yet-running task and the CALLER is genuinely executing on
      * its own real stack here, vulnerable to the same malloc/os_unfair_lock
@@ -1555,10 +1531,10 @@ SL_API void sl_task_stack_init(sl_task *t, void (*entry)(void *), void *arg) {
     sl_stack_unpoison(t->stack_base, t->stack_size); /* a cached stack's */
     t->recover = NULL; /* a cached task's last protected call ended */
     sl_ctx_make(t, entry, arg);
-    /* Tier 11 eighth slice (async preemption): primed to 1, not 0 --
+    /* Primed to 1, not 0 --
      * a task's virgin, never-yet-dispatched first stint has a real,
-     * empirically-reproduced vulnerable window of its own (standalone
-     * spike, Bug 2: main's/a worker's OWN dispatch sl_ctx_switch moves
+     * empirically-reproduced vulnerable window of its own (main's/a
+     * worker's OWN dispatch sl_ctx_switch moves
      * rsp onto this task's stack several instructions before the
      * matching pop sequence completes and real task code starts
      * running -- during those instructions sl_rt_current_task already
@@ -1688,7 +1664,7 @@ static void sl_task_release(sl_task *t) {
     free(t);
 }
 
-/* Tier 11 eighth slice: called once, from sl_ctx_trampoline (below),
+/* Called once, from sl_ctx_trampoline (below),
  * as literally the first thing that runs on a task's own stack --
  * releases the initial disable_depth=1 sl_task_stack_init primed
  * above. sl_rt_current_task is already correctly set by whoever
@@ -1701,73 +1677,28 @@ __attribute__((used)) void sl_preempt_release_initial_disable(void) {
                                1, memory_order_acq_rel);
 }
 
-/* Tier 11 eighth slice: the trampoline's own three C helpers -- called
+/* The trampoline's own three C helpers -- called
  * from the asm above, deliberately NOT static, same reasoning as
  * sl_preempt_release_initial_disable's own comment (invisible to the
  * C compiler's call-graph analysis, a static definition is dead code
  * to the optimizer at -O2). sl_task_yield_now is forward-declared in
- * runtime_core.c (RUNTIME[]), defined for real in runtime_pool.c,
+ * sl_core.c (RUNTIME[]), defined for real in sl_pool.c,
  * emitted after this file -- same established cross-file pattern
  * every other park/resume/yield primitive already uses. */
 __attribute__((used)) void sl_preempt_yield(void) {
-    sl_task *t = SL_RT_TLS_CUR();
-    t->async_preempted = 1;
     if (sl_sched_stat_enabled() && sl_rt_call_misalign() != 0)
         atomic_fetch_add_explicit(&sl_sched_stat_preempt_misaligned, 1,
                                   memory_order_relaxed);
-    sl_task_yield_now(); /* existing, unmodified -- sets t->preempted=1,
+    sl_task_yield_now(); /* sets the task's preempted=1,
         calls sl_ctx_switch(&t->rsp, sl_rt_native_rsp). Resuming this
         call is exactly what makes the trampoline fall through to its
         restore half; sl_task_yield_now's OWN preempt_disable_depth
-        bracket (runtime_pool.c) nests correctly inside the one
-        sl_preempt_handler already opened -- see the plan's own
-        derivation for why this composes rather than conflicts. */
-    /* Retire the flag HERE, on resume -- not in sl_worker_after_switch
-     * (runtime_pool.c), which is where an earlier version of this slice
-     * cleared it and thereby made sl_gc_collect's conservative scan
-     * (runtime_gc.c) dead code without changing a single line of the
-     * collector. The set/clear pair has to bracket the SUSPENSION, not
-     * the stint: async_preempted's one reader is the run-queue walk,
-     * which only ever looks at tasks that are queued, i.e. exactly the
-     * stretch between the sl_task_yield_now call above and this line.
-     * sl_worker_after_switch clears t->preempted one line before it
-     * pushes t onto that queue, so clearing async_preempted alongside it
-     * meant the walk saw 0 for every task, every time -- confirmed by
-     * counting the walk's own conservative-scan branch directly under
-     * concurrent_compute (0 hits / ~390 queued tasks per collection
-     * before, 23-30 after). What that silently removed is the ONLY
-     * cover for the alloc-to-store gap: a signal landing between
-     * sl_alloc returning a fresh pointer and generated code storing
-     * it somewhere the precise safepoint chain names. Root-caused from a
-     * live hang (lldb attach, bt all): a spawned task looping
-     * essentially forever inside count_primes_range with work_n =
-     * 0x0001010001000101 and a garbage `results` channel pointer -- its
-     * whole sl_spawn_args_* struct swept out from under the spawn loop,
-     * which allocates it and then holds it ONLY in a plain C local
-     * across sl_task_submit, named by no bracket's roots array (nothing
-     * on that path checks in, so cooperatively that gap is unreachable
-     * -- which is precisely why the compiler is allowed to leave it
-     * unrooted, and precisely why async preemption needs the
-     * conservative scan to cover it). Reinstating the scan took
-     * concurrent_compute at 5,000 tasks from 1/10 clean runs to 0
-     * crashes across repeated batches.
-     *
-     * Safe to write plainly, with no lock and no atomic: t is RUNNING
-     * again by the time this line executes (the run-queue walk reads the
-     * flag only under sl_global_runq.mu, and t left that queue before
-     * being dispatched), and t cannot be re-preempted between the resume
-     * and here -- preempt_disable_depth is still held elevated by
-     * sl_preempt_handler's own increment until the trampoline's tail
-     * releases it, well after this returns. Reading sl_rt_current_task
-     * fresh rather than reusing t above is deliberate: identical value
-     * (a task's identity never changes), but this side of the yield is
-     * running on a DIFFERENT OS thread in the common case, and the habit
-     * of not carrying anything across the switch is what keeps the
-     * thread-local-vs-task-local distinction honest here. */
-    sl_rt_cur()->async_preempted = 0;
+        bracket (sl_pool.c) nests correctly inside the one
+        sl_preempt_handler already opened: depth counts, so the two
+        compose. */
     /* Publish that an async suspension just ENDED. Everything that reads
      * a _Thread_local from preemptible code validates itself against this
-     * counter (sl_rt_cur, runtime_core.c) -- a read that straddled this
+     * counter (sl_rt_cur, sl_core.c) -- a read that straddled this
      * point was resolved against the OLD worker's thread-local storage
      * and must be redone. Bumped here rather than in sl_preempt_handler
      * because here is on the FAR side of the migration: the task is
