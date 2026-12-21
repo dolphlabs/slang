@@ -29,6 +29,11 @@ typedef struct sl_orc_state {
 
 static _Thread_local sl_orc_state sl_orc_tls;
 
+/* The root-buffer size that triggers a collection, and the bounds the
+   adaptive trigger moves between (sl_orc_collect). */
+#define SL_ORC_MIN_THRESHOLD 256
+#define SL_ORC_MAX_THRESHOLD ((size_t)1 << 30)
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline)) static sl_orc_state *sl_orc_tls_addr(void) {
     __asm__ __volatile__("" ::: "memory");
@@ -70,17 +75,42 @@ static void sl_orc_push_root(void *p) {
     st->roots[st->len++] = p;
 }
 
-/* Forward declarations for Bacon-Rajan 3 phases */
-static void sl_orc_mark_gray(void *p);
-static void sl_orc_scan(void *p);
-static void sl_orc_scan_black(void *p);
-static void sl_orc_collect_white(void *p, void ***garbage, size_t *glen, size_t *gcap);
+/* Bacon-Rajan's three phases, each a walk over the objects reachable from
+ * the buffered roots. The walks keep their own work stack (sl_orc_work)
+ * rather than recursing: one C frame per object put a million-entry linked
+ * list a million frames deep in every collection. */
+typedef struct sl_orc_work {
+    void **items;
+    size_t len, cap;
+    size_t touched; /* objects expanded by mark_gray: the walk's size */
+} sl_orc_work;
+
+static void sl_orc_work_push(sl_orc_work *w, void *p) {
+    if (w->len == w->cap) {
+        size_t nc = w->cap ? w->cap * 2 : 256;
+        void **ni = (void **)realloc(w->items, nc * sizeof(void *));
+        if (!ni) abort();
+        w->items = ni;
+        w->cap = nc;
+    }
+    w->items[w->len++] = p;
+}
 
 /* Whether a child takes part in trial deletion: an object of a cyclic
  * type, or a list or map (which may hold one; see sl_visit_arr). */
 static inline int sl_orc_traced(const sl_hdr *h) {
     return (h->flags & SL_HDR_CYCLIC) || h->type_id == SL_TID_ARR ||
            h->type_id == SL_TID_MAP;
+}
+
+/* A child the walks look at: present, counted (not arena, not shared --
+ * a shared object is never trial-deleted), and traced. */
+static inline sl_hdr *sl_orc_child(void *child) {
+    if (!child) return NULL;
+    sl_hdr *h = sl_hdr_of(child);
+    if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return NULL;
+    if (!sl_orc_traced(h)) return NULL;
+    return h;
 }
 
 static void sl_orc_visit_children(void *p, void (*cb)(void *, void *), void *ctx) {
@@ -91,91 +121,103 @@ static void sl_orc_visit_children(void *p, void (*cb)(void *, void *), void *ctx
     }
 }
 
+/* mark_gray: take out every internal reference -- each edge from a gray
+ * object decrements its target once -- coloring what it reaches gray. */
 static void sl_orc_cb_mark_gray(void *child, void *ctx) {
-    (void)ctx;
-    if (!child) return;
-    sl_hdr *h = sl_hdr_of(child);
-    if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!sl_orc_traced(h)) return;
+    sl_hdr *h = sl_orc_child(child);
+    if (!h) return;
     h->rc--;
-    sl_orc_mark_gray(child);
-}
-
-static void sl_orc_mark_gray(void *p) {
-    sl_hdr *h = sl_hdr_of(p);
     if (h->color != SL_ORC_GRAY) {
         h->color = SL_ORC_GRAY;
-        sl_orc_visit_children(p, sl_orc_cb_mark_gray, NULL);
+        sl_orc_work_push((sl_orc_work *)ctx, child);
     }
 }
 
+static void sl_orc_mark_gray(void *p, sl_orc_work *w) {
+    sl_hdr *h = sl_hdr_of(p);
+    if (h->color == SL_ORC_GRAY) return;
+    h->color = SL_ORC_GRAY;
+    sl_orc_work_push(w, p);
+    while (w->len) {
+        void *q = w->items[--w->len];
+        w->touched++;
+        sl_orc_visit_children(q, sl_orc_cb_mark_gray, w);
+    }
+}
+
+/* scan_black: an object still referenced from outside is live, and so is
+ * all it reaches: restore the counts mark_gray took and color it black. */
 static void sl_orc_cb_scan_black(void *child, void *ctx) {
-    (void)ctx;
-    if (!child) return;
-    sl_hdr *h = sl_hdr_of(child);
-    if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!sl_orc_traced(h)) return;
+    sl_hdr *h = sl_orc_child(child);
+    if (!h) return;
     h->rc++;
-    if (h->color != SL_ORC_BLACK)
-        sl_orc_scan_black(child);
+    if (h->color != SL_ORC_BLACK) {
+        h->color = SL_ORC_BLACK;
+        sl_orc_work_push((sl_orc_work *)ctx, child);
+    }
 }
 
-static void sl_orc_scan_black(void *p) {
-    sl_hdr *h = sl_hdr_of(p);
-    h->color = SL_ORC_BLACK;
-    sl_orc_visit_children(p, sl_orc_cb_scan_black, NULL);
+static void sl_orc_scan_black(void *p, sl_orc_work *w) {
+    sl_hdr_of(p)->color = SL_ORC_BLACK;
+    size_t base = w->len;
+    sl_orc_work_push(w, p);
+    while (w->len > base) {
+        void *q = w->items[--w->len];
+        sl_orc_visit_children(q, sl_orc_cb_scan_black, w);
+    }
 }
 
+/* scan: a gray object whose count is still above zero is referenced from
+ * outside (scan_black); one at zero is, so far, garbage (white), and its
+ * children are scanned in turn. The scan stack sits above any scan_black
+ * work on the same buffer, which scan_black pops back to its own base. */
 static void sl_orc_cb_scan(void *child, void *ctx) {
-    (void)ctx;
-    if (!child) return;
-    sl_hdr *h = sl_hdr_of(child);
-    if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!sl_orc_traced(h)) return;
-    sl_orc_scan(child);
+    if (sl_orc_child(child))
+        sl_orc_work_push((sl_orc_work *)ctx, child);
 }
 
-static void sl_orc_scan(void *p) {
-    sl_hdr *h = sl_hdr_of(p);
-    if (h->color == SL_ORC_GRAY) {
+static void sl_orc_scan(void *p, sl_orc_work *w) {
+    sl_orc_work_push(w, p);
+    while (w->len) {
+        void *q = w->items[--w->len];
+        sl_hdr *h = sl_hdr_of(q);
+        if (h->color != SL_ORC_GRAY) continue;
         if (h->rc > 0) {
-            sl_orc_scan_black(p);
+            sl_orc_scan_black(q, w);
         } else {
             h->color = SL_ORC_WHITE;
-            sl_orc_visit_children(p, sl_orc_cb_scan, NULL);
+            sl_orc_visit_children(q, sl_orc_cb_scan, w);
         }
     }
 }
 
+/* collect_white: gather the white objects -- the garbage -- coloring each
+ * black so it is taken once. A root still in the buffer is left for its
+ * own turn. */
 typedef struct sl_orc_gbuf {
-    void ***items;
-    size_t *len;
-    size_t *cap;
+    sl_orc_work *w;
+    sl_orc_work *garbage;
 } sl_orc_gbuf;
 
-static void sl_orc_cb_collect_white(void *child, void *ctx) {
-    sl_orc_gbuf *gb = (sl_orc_gbuf *)ctx;
-    if (!child) return;
-    sl_hdr *h = sl_hdr_of(child);
-    if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return;
-    if (!sl_orc_traced(h)) return;
-    sl_orc_collect_white(child, gb->items, gb->len, gb->cap);
-}
-
-static void sl_orc_collect_white(void *p, void ***garbage, size_t *glen, size_t *gcap) {
+static void sl_orc_take_white(void *p, sl_orc_gbuf *gb) {
     sl_hdr *h = sl_hdr_of(p);
     if (h->color == SL_ORC_WHITE && !(h->flags & SL_HDR_IN_ROOTS)) {
         h->color = SL_ORC_BLACK;
-        if (*glen == *gcap) {
-            size_t nc = *gcap ? *gcap * 2 : 32;
-            void **ng = (void **)realloc(*garbage, nc * sizeof(void *));
-            if (!ng) abort();
-            *garbage = ng;
-            *gcap = nc;
-        }
-        (*garbage)[(*glen)++] = p;
-        sl_orc_gbuf gb = { garbage, glen, gcap };
-        sl_orc_visit_children(p, sl_orc_cb_collect_white, &gb);
+        sl_orc_work_push(gb->garbage, p);
+        sl_orc_work_push(gb->w, p);
+    }
+}
+
+static void sl_orc_cb_collect_white(void *child, void *ctx) {
+    if (sl_orc_child(child))
+        sl_orc_take_white(child, (sl_orc_gbuf *)ctx);
+}
+
+static void sl_orc_collect_white(void *p, sl_orc_gbuf *gb) {
+    sl_orc_take_white(p, gb);
+    while (gb->w->len) {
+        void *q = gb->w->items[--gb->w->len];
+        sl_orc_visit_children(q, sl_orc_cb_collect_white, gb);
     }
 }
 
@@ -196,12 +238,13 @@ SL_API void sl_orc_collect(void) {
     st->cap = 0;
 
     /* Phase 1: mark_roots */
+    sl_orc_work w = {0};
     size_t kept = 0;
     for (size_t i = 0; i < n; i++) {
         void *p = roots[i];
         sl_hdr *h = sl_hdr_of(p);
         if (h->color == SL_ORC_PURPLE && h->rc > 0 && !(h->flags & SL_HDR_SHARED)) {
-            sl_orc_mark_gray(p);
+            sl_orc_mark_gray(p, &w);
             roots[kept++] = p;
         } else {
             h->flags &= (uint8_t)~SL_HDR_IN_ROOTS;
@@ -213,19 +256,42 @@ SL_API void sl_orc_collect(void) {
 
     /* Phase 2: scan_roots */
     for (size_t i = 0; i < kept; i++) {
-        sl_orc_scan(roots[i]);
+        sl_orc_scan(roots[i], &w);
     }
 
     /* Phase 3: collect_roots -> gather all confirmed white cycle members */
-    void **garbage = NULL;
-    size_t glen = 0, gcap = 0;
+    sl_orc_work gw = {0};
+    sl_orc_gbuf gb = { &w, &gw };
     for (size_t i = 0; i < kept; i++) {
         void *p = roots[i];
         sl_hdr *h = sl_hdr_of(p);
         h->flags &= (uint8_t)~SL_HDR_IN_ROOTS;
-        sl_orc_collect_white(p, &garbage, &glen, &gcap);
+        sl_orc_collect_white(p, &gb);
     }
     free(roots);
+    free(w.items);
+    void **garbage = gw.items;
+    size_t glen = gw.len;
+
+    /* How many roots the next collection waits for. Each collection walks
+       everything the roots reach, so a fixed trigger rescans a large live
+       cyclic graph (an LRU list of a million entries) every 256 roots:
+       quadratic in the graph's size. A collection that freed less than half
+       of what it touched raises the trigger by half, one that freed more
+       lowers it by a third, never below SL_ORC_MIN_THRESHOLD -- Nim's ORC
+       does the same. Raising it holds more of what is garbage for longer;
+       the buffer is bounded by the objects there are, since each is in it
+       once. */
+    {
+        size_t t = st->threshold ? st->threshold : SL_ORC_MIN_THRESHOLD;
+        if (glen * 2 >= w.touched) {
+            t = t / 3 * 2;
+            if (t < SL_ORC_MIN_THRESHOLD) t = SL_ORC_MIN_THRESHOLD;
+        } else if (t < SL_ORC_MAX_THRESHOLD) {
+            t = t + t / 2;
+        }
+        st->threshold = t;
+    }
 
     /* Release any acyclic children owned by garbage cycle members, then free
      * every garbage cycle member itself without re-entering cyclic drops. */
@@ -286,7 +352,7 @@ SL_API void sl_orc_register_root(void *p) {
         sl_orc_push_root(p);
     }
     sl_orc_state *st = sl_orc_state_here();
-    size_t thresh = st->threshold ? st->threshold : 256;
+    size_t thresh = st->threshold ? st->threshold : SL_ORC_MIN_THRESHOLD;
     if (st->len >= thresh) {
         sl_orc_collect();
     }
