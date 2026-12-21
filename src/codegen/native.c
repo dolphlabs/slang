@@ -469,7 +469,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                 "_sl_mo%d; })",
                 ctype_of(cg, inner), id, id, call, rc, id, id, id, id, id, id,
                 id));
-            char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
+            char *result = with_prelude(prelude.data, sb.data);
             return result;
         }
     }
@@ -511,6 +511,6 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
      * independently live afterward -- the same class of bug found via
      * a stress test forcing a real collection through push/chan_send/
      * has/del (expr.c). */
-    char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
+    char *result = with_prelude(prelude.data, sb.data);
     return result;
 }

@@ -2049,35 +2049,11 @@ static int expr_can_alloc_or_park(CG *cg, Expr *e) {
 }
 
 
-/* Tier 10: wraps `inner` (already-generated C expression text for
- * node `e`, of C type `result_ctype`, or NULL if void) with a
- * safepoint bracket built from e->live_set (named + pending) plus
- * whatever's currently on cg->ambient_roots -- generalizes the
- * bracket gen_call originally built inline for its own user/method
- * calls, so every EX_CALL-shaped codegen path (gen_call itself,
- * gen_ctor, gen_builtin_call, native_gen, json_call_gen, and the
- * `none` literal, which liveness.c treats as a 4th safepoint kind
- * alongside CALL/LIST/MAPLIT/STRUCTLIT) shares one implementation
- * instead of duplicating it. `prelude` is optional priming C
- * statements (e.g. a caller's own argument-sequencing temps) to
- * splice in ahead of the bracket -- pass NULL or "" when there are
- * none. Caller is responsible for having already popped its own
- * ambient contributions (if it pushed any while sequencing its own
- * arguments) before calling this -- cg->ambient_count is read as-is,
- * exactly like gen_call's own tail used to read its local
- * ambient_mark once already restored to that value. sl_rt_safepoint_top
- * is what the mark-sweep collector (runtime_gc.c) walks for roots, so
- * every root this bracket protects is real, load-bearing GC state, not
- * inert bookkeeping. Returns `inner` unchanged (or, with a prelude but
- * nothing to protect, just the prelude spliced ahead of it) if there's
- * nothing to protect. */
-char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
-                     const char *prelude, char *inner) {
-    /* RC values need no rooting across a call; the bracket rooted live
-       GC pointers for the tracing collector. Only the prelude is left. */
-    (void)cg;
-    (void)e;
-    (void)result_ctype;
+/* `inner` (generated C expression text) with `prelude` -- C statements
+ * that must run first, such as an argument list's sequencing temps --
+ * spliced ahead of it in one statement expression; `inner` alone when
+ * there is no prelude (NULL or ""). */
+char *with_prelude(const char *prelude, char *inner) {
     if (!prelude || prelude[0] == '\0')
         return inner;
     return xasprintf("({ %s%s; })", prelude, inner);

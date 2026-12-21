@@ -450,7 +450,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             inner = xasprintf("((%s).len)", a);
         else
             inner = xasprintf("((%s)->len)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "push")) {
         const char *at = infer_type(cg, e->as.call.args[0]);
@@ -479,8 +479,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                 v = xasprintf("({ %s _sl_rcp = %s; %s_sl_rcp; })", ec, v, ret);
         }
         if (elem_trace_flag(cg, elem) == 2) {
-            char *slow = wrap_safepoint(
-                cg, e, NULL, NULL,
+            char *slow = with_prelude(NULL,
                 xasprintf("sl_arr_push(_sl_a, &_sl_v, sizeof(%s))", ec));
             char *fast = xasprintf(
                 "({ %s _sl_v = %s; sl_arr *_sl_a = %s; "
@@ -508,7 +507,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * pushed completely unrooted at this bracket's own entry
          * checkin -- caught by a stress test forcing a real collection
          * exactly there. */
-        char *result = wrap_safepoint(cg, e, ctype_of(cg, at), prelude.data, inner);
+        char *result = with_prelude(prelude.data, inner);
         return result;
     }
     if (!strcmp(name, "pop")) {
@@ -520,7 +519,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             "({ sl_arr *_sl_a = %s; *(%s *)(void *)sl_arr_pop(_sl_a, "
             "sizeof(%s)); })",
             xs, ec, ec);
-        return wrap_safepoint(cg, e, ec, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "to_str")) {
         const char *t = infer_type(cg, e->as.call.args[0]);
@@ -533,7 +532,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             inner = xasprintf("({ const char *_sl_ts = %s; "
                               "sl_retain_str((void *)_sl_ts); _sl_ts; })",
                               inner);
-        return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "inspect")) {
         const char *t = infer_type(cg, e->as.call.args[0]);
@@ -551,7 +550,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                       " %s sl_inspect_sb_finish(&_sl_sb%d); })",
                       id, id, stmt, id);
         free(stmt);
-        return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "to_bytes")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
@@ -565,15 +564,15 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             char *inner = xasprintf("({ sl_wire _sl_tw%d = %s; "
                                     "sl_bytes_new(_sl_tw%d.ptr, _sl_tw%d.len); })",
                                     id, a, id, id);
-            return wrap_safepoint(cg, e, ctype_of(cg, "bytes"), NULL, inner);
+            return with_prelude(NULL, inner);
         }
         char *inner = xasprintf("sl_bytes_from_str(%s)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "bytes"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "bytes_ptr")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("((void *)(%s)->ptr)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "rawptr"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "wire_put") || !strcmp(name, "wire_put_bytes")) {
         char *w = gen_expr(cg, e->as.call.args[0]);
@@ -583,7 +582,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                              ? "sl_wire_put_bytes"
                              : "sl_wire_put";
         char *inner = xasprintf("%s(%s, %s, %s)", fn, w, off, src);
-        return wrap_safepoint(cg, e, "long long", NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "make_chan")) {
         /* cg->expect must still hold the annotated chan[T] target,
@@ -594,7 +593,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_chan_new(sizeof(%s), (int)(%s), %d)",
                                 ctype_of(cg, elem), a, elem_trace_flag(cg, elem));
-        return wrap_safepoint(cg, e, ctype_of(cg, ct), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "chan_send")) {
         const char *ct = infer_type(cg, e->as.call.args[0]);
@@ -622,7 +621,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * native C helper with no bracket of its own; ch/v must still
          * be ambiently registered when wrap_safepoint builds this
          * call's bracket below. */
-        char *result = wrap_safepoint(cg, e, NULL, prelude.data, inner);
+        char *result = with_prelude(prelude.data, inner);
         return result;
     }
     if (!strcmp(name, "chan_recv")) {
@@ -670,7 +669,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             ec, id,
             rid, ch, id,
             rid, oc, id, oc);
-        return wrap_safepoint(cg, e, oc, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "join_wait")) {
         if (e->as.call.nargs == 1 && e->as.call.args[0]->kind == EX_SPAWN)
@@ -713,12 +712,12 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             id, id, id,
             rct, id, id, rct, id, rct, id,
             id);
-        return wrap_safepoint(cg, e, rct, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "chan_close")) {
         char *ch = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_chan_close(%s)", ch);
-        return wrap_safepoint(cg, e, NULL, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "to_int") || !strcmp(name, "to_float")) {
         int isint = !strcmp(name, "to_int");
@@ -744,7 +743,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             isint ? "long long" : "double", id, id,
             id, isint ? "int" : "f64", a, id, id,
             id, rct, id, rct, id);
-        return wrap_safepoint(cg, e, rct, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "__enum_from_int") || !strcmp(name, "__enum_from_str")) {
         /* Same shape as to_int/to_float just above: one allocation, the
@@ -774,11 +773,11 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             ed->nvariants, id,
             id, rct, m, id,
             rct, ed->name);
-        return wrap_safepoint(cg, e, rct, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "make_mutex")) {
         char *inner = xstrdup("sl_mutex_new()");
-        return wrap_safepoint(cg, e, ctype_of(cg, "mutex"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "mutex_lock") || !strcmp(name, "mutex_unlock")) {
         /* Like chan_send/chan_recv, these park: the handle must stay
@@ -786,12 +785,12 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * bracket does. */
         char *m = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_%s(%s)", name, m);
-        return wrap_safepoint(cg, e, NULL, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "mutex_trylock")) {
         char *m = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("(sl_mutex_trylock(%s) != 0)", m);
-        return wrap_safepoint(cg, e, ctype_of(cg, "bool"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "to_le") || !strcmp(name, "to_be")) {
         const char *t = infer_type(cg, e->as.call.args[0]);
@@ -801,58 +800,58 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         else
             a = xasprintf("(unsigned long long)(%s)", a);
         char *inner = xasprintf("sl_%s(%s)", name, a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "bytes"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "from_le") || !strcmp(name, "from_be")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("((long long)sl_%s(%s))", name, a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "arena_new")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_arena_new(%s)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "arena"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "until_of")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_until_of(%s)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "until"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "until_never")) {
         char *inner = xstrdup("sl_until_never()");
-        return wrap_safepoint(cg, e, ctype_of(cg, "until"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "until_min")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *b = gen_expr(cg, e->as.call.args[1]);
         char *inner = xasprintf("(sl_until_min(%s, %s))", a, b);
-        return wrap_safepoint(cg, e, ctype_of(cg, "until"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "until_hit")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("(sl_until_hit(%s))", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "bool"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "fault_timeout") || !strcmp(name, "fault_reset") ||
         !strcmp(name, "fault_closed") || !strcmp(name, "fault_io") ||
         !strcmp(name, "fault_refused")) {
         char *inner = xasprintf("sl_%s()", name);
-        return wrap_safepoint(cg, e, ctype_of(cg, "fault"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "fault_kind")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("((long long)sl_fault_kind(%s))", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "fault_code")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("((long long)sl_fault_code(%s))", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "fault_op")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("(sl_fault_opof(%s))", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "err_of")) {
         const char *rt = infer_type(cg, e->as.call.args[0]);
@@ -881,7 +880,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                 inner = xasprintf("({ %s _sl_eo = %s; %s_sl_eo; })",
                                   ctype_of(cg, tev), inner, ret);
         }
-        return wrap_safepoint(cg, e, ctype_of(cg, tev), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "peer_v4")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
@@ -891,16 +890,16 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         char *port = gen_expr(cg, e->as.call.args[4]);
         char *inner = xasprintf("sl_peer_v4(%s, %s, %s, %s, %s)", a, b, c,
                                 d, port);
-        return wrap_safepoint(cg, e, ctype_of(cg, "peer"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "peer_port")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("((long long)sl_peer_port(%s))", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "trip_new")) {
         char *inner = xstrdup("sl_trip_new()");
-        return wrap_safepoint(cg, e, ctype_of(cg, "trip"), NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "link_listen")) {
         if (e->as.call.nargs == 2) {
@@ -912,15 +911,13 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
             char *r = gen_expr(cg, e->as.call.args[1]);
             r = sequence_one(seq_id, 1, ctype_of(cg, "int"), r, &prelude);
             char *inner = xasprintf("sl_link_listen_reuse(%s, %s)", p, r);
-            char *result = wrap_safepoint(
-                cg, e, ctype_of(cg, "result[link,fault]"), prelude.data,
+            char *result = with_prelude(prelude.data,
                 inner);
             return result;
         }
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("sl_link_listen(%s)", a);
-        return wrap_safepoint(cg, e, ctype_of(cg, "result[link,fault]"),
-                              NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "link_dial")) {
         StrBuf prelude;
@@ -933,9 +930,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         char *u = gen_expr(cg, e->as.call.args[2]);
         u = sequence_one(seq_id, 2, ctype_of(cg, "until"), u, &prelude);
         char *inner = xasprintf("sl_link_dial(%s, %s, %s)", h, p, u);
-        char *result = wrap_safepoint(cg, e,
-                                      ctype_of(cg, "result[link,fault]"),
-                                      prelude.data, inner);
+        char *result = with_prelude(prelude.data, inner);
         return result;
     }
     if (!strcmp(name, "panic")) {
@@ -943,7 +938,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         const char *fn = rc_is_tmp(cg, e->as.call.args[0], "str") ? "sl_rt_panic_tmp"
                                                                   : "sl_rt_panic";
         char *inner = xasprintf("%s(%s, %s)", fn, m, panic_at(cg, e->line));
-        return wrap_safepoint(cg, e, NULL, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "assert")) {
         /* The message is built only when the assertion FAILS: a ternary,
@@ -958,12 +953,12 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
                              ? "sl_rt_panic_tmp" : "sl_rt_panic";
         char *inner = xasprintf("((%s) ? (void)0 : %s(%s, %s))", c, fn, m,
                                 panic_at(cg, e->line));
-        return wrap_safepoint(cg, e, NULL, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "exit")) {
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner = xasprintf("exit((int)(%s))", a);
-        return wrap_safepoint(cg, e, NULL, NULL, inner);
+        return with_prelude(NULL, inner);
     }
     if (!strcmp(name, "has") || !strcmp(name, "del")) {
         const char *t = infer_type(cg, e->as.call.args[0]);
@@ -980,21 +975,13 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         ix = sequence_one(seq_id, 1, kc, ix,
                           &prelude);
         char *inner;
-        const char *rc;
-        if (!strcmp(name, "has")) {
+        if (!strcmp(name, "has"))
             inner = xasprintf("({ %s _sl_k = %s; sl_map_has(%s, &_sl_k); })",
                               kc, ix, m);
-            rc = ctype_of(cg, "bool");
-        } else {
+        else
             inner = xasprintf("({ %s _sl_k = %s; sl_map_del(%s, &_sl_k); })",
                               kc, ix, m);
-            rc = NULL;
-        }
-        /* Tier 10: see push's own comment (above) -- m/ix must still be
-         * ambiently registered when wrap_safepoint builds this call's
-         * bracket below. */
-        char *result = wrap_safepoint(cg, e, rc, prelude.data, inner);
-        return result;
+        return with_prelude(prelude.data, inner);
     }
     *handled = 0;
     return NULL;
@@ -1072,7 +1059,7 @@ char *gen_ctor(CG *cg, Expr *e) {
      * been generated above; a single argument has no sibling to
      * protect against, so no sequence_one/ambient handling is needed
      * here beyond what wrap_safepoint itself does. */
-    return wrap_safepoint(cg, e, cn, NULL, inner);
+    return with_prelude(NULL, inner);
 }
 
 /* Generate a call into a native package (time/net). Numeric arguments
@@ -1241,7 +1228,7 @@ char *gen_call(CG *cg, Expr *e) {
                         "({ %s *_sl_ap = (%s *)sl_arena_alloc(%s, sizeof(%s), "
                         "_Alignof(%s)); *_sl_ap = (%s); _sl_ap; })",
                         ct, ct, self, ct, ct, v);
-                    return wrap_safepoint(cg, e, xasprintf("%s *", ct), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 if (!strcmp(right, "alloc_bytes")) {
@@ -1249,15 +1236,15 @@ char *gen_call(CG *cg, Expr *e) {
                     char *inner = xasprintf(
                         "((uint8_t *)sl_arena_alloc(%s, (size_t)(%s), 1))",
                         self, n);
-                    return wrap_safepoint(cg, e, "uint8_t *", NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "reset")) {
                     char *inner = xasprintf("sl_arena_reset(%s)", self);
-                    return wrap_safepoint(cg, e, NULL, NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "left")) {
                     char *inner = xasprintf("sl_arena_left(%s)", self);
-                    return wrap_safepoint(cg, e, "long long", NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "wire")) {
                     char *n = gen_expr(cg, e->as.call.args[0]);
@@ -1266,7 +1253,7 @@ char *gen_call(CG *cg, Expr *e) {
                         "char *)sl_arena_alloc(%s, (size_t)_sl_n, 1), "
                         "_sl_n); })",
                         n, self);
-                    return wrap_safepoint(cg, e, ctype_of(cg, "wire"), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 cg_error(e->line, "type 'arena' has no method '%s'", right);
@@ -1278,11 +1265,11 @@ char *gen_call(CG *cg, Expr *e) {
                     self = xasprintf("(*(%s))", self);
                 if (!strcmp(right, "pull")) {
                     char *inner = xasprintf("sl_trip_pull(%s)", self);
-                    return wrap_safepoint(cg, e, NULL, NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "down")) {
                     char *inner = xasprintf("(sl_trip_down(%s))", self);
-                    return wrap_safepoint(cg, e, ctype_of(cg, "bool"), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 cg_error(e->line, "type 'trip' has no method '%s'", right);
@@ -1296,9 +1283,7 @@ char *gen_call(CG *cg, Expr *e) {
                     char *u = gen_expr(cg, e->as.call.args[0]);
                     char *inner = xasprintf("sl_link_accept(%s, %s)", self,
                                             u);
-                    return wrap_safepoint(cg, e,
-                                          ctype_of(cg, "result[link,fault]"),
-                                          NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "send") || !strcmp(right, "recv") ||
                     !strcmp(right, "send_bytes") ||
@@ -1330,9 +1315,7 @@ char *gen_call(CG *cg, Expr *e) {
                                             self, b, b, u, rel)
                                 : xasprintf("sl_link_send_bytes(%s, %s->ptr, %s->len, %s)",
                                             self, b, b, u);
-                        char *result = wrap_safepoint(
-                            cg, e, ctype_of(cg, "result[int,fault]"),
-                            prelude.data, inner);
+                        char *result = with_prelude(prelude.data, inner);
                         (void)wt;
                         return result;
                     }
@@ -1351,9 +1334,7 @@ char *gen_call(CG *cg, Expr *e) {
                             c_bytes_literal(lit->as.bytes_lit.data,
                                             lit->as.bytes_lit.len),
                             lit->as.bytes_lit.len, u2);
-                        char *result = wrap_safepoint(
-                            cg, e, ctype_of(cg, "result[int,fault]"),
-                            prelude.data, inner);
+                        char *result = with_prelude(prelude.data, inner);
                         (void)wt;
                         (void)w;
                         return result;
@@ -1367,16 +1348,12 @@ char *gen_call(CG *cg, Expr *e) {
                     (void)op;
                     char *inner = xasprintf("sl_link_%s(%s, %s, %s)", right,
                                             self, w, u);
-                    char *result = wrap_safepoint(
-                        cg, e, ctype_of(cg, "result[int,fault]"),
-                        prelude.data, inner);
+                    char *result = with_prelude(prelude.data, inner);
                     return result;
                 }
                 if (!strcmp(right, "split")) {
                     char *inner = xasprintf("sl_link_split(%s)", self);
-                    return wrap_safepoint(cg, e,
-                                          ctype_of(cg, "result[link,fault]"),
-                                          NULL, inner);
+                    return with_prelude(NULL, inner);
                 }
                 if (!strcmp(right, "tls_accept")) {
                     StrBuf prelude;
@@ -1390,24 +1367,22 @@ char *gen_call(CG *cg, Expr *e) {
                                      &prelude);
                     char *inner = xasprintf("sl_link_tls_accept(%s, %s, %s)",
                                             self, ctx, u);
-                    char *result = wrap_safepoint(
-                        cg, e, ctype_of(cg, "result[int,fault]"),
-                        prelude.data, inner);
+                    char *result = with_prelude(prelude.data, inner);
                     return result;
                 }
                 if (!strcmp(right, "peer")) {
                     char *inner = xasprintf("sl_link_peer(%s)", self);
-                    return wrap_safepoint(cg, e, ctype_of(cg, "peer"), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 if (!strcmp(right, "port")) {
                     char *inner = xasprintf("sl_link_port(%s)", self);
-                    return wrap_safepoint(cg, e, ctype_of(cg, "int"), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 if (!strcmp(right, "peer_certs")) {
                     char *inner = xasprintf("sl_link_peer_certs(%s)", self);
-                    return wrap_safepoint(cg, e, ctype_of(cg, "bytes"), NULL,
+                    return with_prelude(NULL,
                                           inner);
                 }
                 cg_error(e->line, "type 'link' has no method '%s'", right);
@@ -1621,9 +1596,7 @@ have_sig:;
      * bracket's checkin runs before the callee is entered either way.
      * The argument-sequencing prelude built above is passed through so
      * wrap_safepoint splices it in ahead of the bracket. */
-    char *result = wrap_safepoint(
-        cg, e, sig->ret_slang ? ctype_of(cg, sig->ret_slang) : NULL,
-        prelude.data, sb.data);
+    char *result = with_prelude(prelude.data, sb.data);
     /* Pop this call's own argument-temp contributions back off now
      * that wrap_safepoint has seen them; what remains
      * (cg->ambient_roots[0..ambient_mark)) is whatever an ENCLOSING
@@ -1800,9 +1773,7 @@ char *gen_method(CG *cg, Expr *e) {
         sb_append(&sb, wrapped);
     }
 
-    char *result = wrap_safepoint(
-        cg, e, sig->ret_slang ? ctype_of(cg, sig->ret_slang) : NULL,
-        prelude.data, sb.data);
+    char *result = with_prelude(prelude.data, sb.data);
     return result;
 }
 
@@ -2648,7 +2619,7 @@ char *gen_expr(CG *cg, Expr *e) {
                   "sl_task_submit_copy(%s_entry, &_sl_sa%d, sizeof(_sl_sa%d), %s); "
                   "_sl_sa%d.join; })",
                   task_ref, shape->tname, id, id, spawn_loc, id);
-        char *result = wrap_safepoint(cg, e, "sl_join *", prelude.data, inner);
+        char *result = with_prelude(prelude.data, inner);
         return result;
     }
     case EX_SWITCH: {

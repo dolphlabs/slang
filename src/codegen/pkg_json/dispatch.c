@@ -1187,8 +1187,7 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
          * sibling to protect against (the sequence_one binding above
          * is about protecting THIS argument's own value across the
          * call, not about ordering against a second argument). */
-        char *result = wrap_safepoint(cg, e, resname,
-                                      prelude.data, inner);
+        char *result = with_prelude(prelude.data, inner);
         /* Pop the ambient root sequence_one may have pushed: it must
          * not leak into whatever safepoint-wrapped code gets emitted
          * next, which does not declare (and would not find in scope)
@@ -1217,5 +1216,5 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
         "({ %ssl_json_sb _sl_jsb; sl_json_sb_init(&_sl_jsb); %s%s(%s, "
         "&_sl_jsb); %s(const char *)(_sl_jsb.data ? _sl_jsb.data : \"\"); })",
         bind, pre, encfn, arg, rel);
-    return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
+    return with_prelude(NULL, inner);
 }

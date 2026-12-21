@@ -854,8 +854,7 @@ void var_redecl_check(CG *cg, const char *name, int line);
 VarSym *var_find(CG *cg, const char *name);
 char *sequence_one(int seq_id, int idx, const char *ctype, char *text,
                    StrBuf *prelude);
-char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
-                     const char *prelude, char *inner);
+char *with_prelude(const char *prelude, char *inner);
 FuncSig *sig_find_in(CG *cg, const char *pkg, const char *name);
 void *cg_cache_get(CGCache *c, const char *key);
 void cg_cache_put(CGCache *c, const char *key, void *val);
