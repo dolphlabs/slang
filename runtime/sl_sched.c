@@ -1411,6 +1411,12 @@ static void sl_task_stack_grow(sl_task *t) {
         return;
     }
     void **grower_rsp = sl_rt_tls_grower_rsp();
+    /* The grower never returns from its frames -- it switches back to
+       the task -- so under ASan their redzones stay poisoned on the
+       scratch stack, where the next grow writes its context block: clear
+       them first, as a reused task stack is cleared (a no-op without
+       ASan). */
+    sl_stack_unpoison(sl_rt_tls_grower_stack(), sizeof(sl_grower_stack));
     uintptr_t top = ((uintptr_t)sl_rt_tls_grower_stack() +
                      sizeof(sl_grower_stack)) & ~(uintptr_t)15;
 #if defined(__x86_64__)

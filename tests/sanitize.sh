@@ -41,7 +41,7 @@ tests=${SANITIZE_TESTS:-"
     gc_stress
     json_deep_nesting
     bytes_global
-    stack_grow stack_grow_hoisted big_frame
+    stack_grow stack_grow_hoisted stack_grow_recursion big_frame
     ffi ffi_stack
 "}
 

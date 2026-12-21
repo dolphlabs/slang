@@ -2488,6 +2488,9 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         emit_line(cg, "%s%s %s(%s) {", vis, rett, sym, params.data);
     /* The call's task, resolved by its first use (SL_SELF, sl_core.c). */
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
+    /* a no-op but under ASan and TSan: see SL_STACK_ENTRY_CHECK */
+    if (!sig->leaf)
+        emit_line(cg, "    SL_STACK_ENTRY_CHECK();");
     /* the panic-unwind frame, declared here once the body shows it needs
        one (uw_register) */
     size_t uw_at = cg->out->len;
