@@ -1,9 +1,11 @@
 /* Tasks on a hand-rolled context switch. Every task -- main's included
  * -- runs on a buffer of its own (sl_task_stack_init below), switched to
  * and from the worker's native stack by sl_ctx_switch. A task's stack
- * grows by relocation: at a checkpoint (sl_rt_checkpoint, sl_core.c) when
- * it is close to its guard margin, by copying it into a bigger mapping
- * and translating every pointer into it (sl_task_stack_grow below).
+ * grows by relocation, copying it into a bigger mapping and translating
+ * every pointer into it: at a checkpoint (sl_rt_checkpoint, sl_core.c)
+ * when it is close to its guard margin (sl_task_stack_grow below), and
+ * when it runs into its guard page between checkpoints
+ * (sl_stack_fault_grow, sl_pool.c).
  *
  * Unlike x86_64 System V (no callee-saved XMM registers at all,
  * which is why the x86_64 switch below touches no FP/SSE state),
