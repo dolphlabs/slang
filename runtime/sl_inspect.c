@@ -2,7 +2,7 @@
  *
  * A `str` is a NUL-terminated GC string, so the builder below mirrors
  * sl_json_sb's own shape (sl_json.c): exponential growth through
- * sl_gc_realloc, always NUL-terminated. It is a separate type with its
+ * sl_realloc, always NUL-terminated. It is a separate type with its
  * own name because the two builders can coexist in one generated
  * program (a program can both json.encode and inspect) and two
  * file-scope `static` helpers with the same name in one translation
@@ -38,7 +38,7 @@ static void sl_inspect_sb_append_n(sl_inspect_sb *sb, const char *s,
         long long cap = sb->cap ? sb->cap * 2 : 64;
         while (cap < sb->len + n + 1)
             cap *= 2;
-        sb->data = (char *)sl_gc_realloc(sb->data, (size_t)cap);
+        sb->data = (char *)sl_realloc(sb->data, (size_t)cap);
         sb->cap = cap;
     }
     memcpy(sb->data + sb->len, s, (size_t)n);

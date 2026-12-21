@@ -38,16 +38,14 @@
 #define SL_COMPRESS_STACK() sl_rt_need_stack(SL_TASK_DYLD_STACK_SIZE)
 
 static sl_res_bytes_str *sl_z_ok(sl_bytes *b) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
-        sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     r->ok = true;
     r->v = b;
     return r;
 }
 
 static sl_res_bytes_str *sl_z_err(const char *msg) {
-    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_gc_alloc(
-        sizeof(sl_res_bytes_str), sl_gc_trace_sl_res_bytes_str);
+    sl_res_bytes_str *r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -110,8 +108,7 @@ static sl_res_bytes_str *sl_z_compress(sl_bytes *in, int level,
     unsigned long bound = deflateBound(&zs, (unsigned long)inlen) + 16;
     sl_rt_preempt_enable();
 
-    unsigned char *out = (unsigned char *)sl_gc_alloc(
-        (size_t)(bound > 0 ? bound : 1), NULL);
+    unsigned char *out = (unsigned char *)sl_alloc((size_t)(bound > 0 ? bound : 1));
 
     zs.next_in = (Bytef *)inptr;
     zs.avail_in = (uInt)inlen;
@@ -193,7 +190,7 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
     if (cap < SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     for (;;) {
@@ -215,7 +212,7 @@ static sl_res_bytes_str *sl_z_decompress(sl_bytes *in, long long max_out,
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
 #ifdef SL_MEM_TRITIER
             sl_release(out);
@@ -373,16 +370,14 @@ SL_API sl_res_bytes_str *sl_compress_deflate_raw_flush(sl_bytes *in) {
 #if defined(SLANG_COMPRESS_ZSTD) || defined(SLANG_COMPRESS_BROTLI) || \
     defined(SLANG_COMPRESS_LZ4)
 static sl_res_rawptr_str *sl_comp_ok_ptr(void *p) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true;
     r->v = p;
     return r;
 }
 
 static sl_res_rawptr_str *sl_comp_err_ptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -412,7 +407,7 @@ SL_API sl_res_bytes_str *sl_compress_zstd_level(sl_bytes *in, long long level) {
     size_t inlen = (in && in->len > 0) ? (size_t)in->len : 0;
     const void *inptr = (in && in->ptr) ? (const void *)in->ptr : (const void *)"";
     size_t bound = ZSTD_compressBound(inlen);
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound > 0 ? bound : 1, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound > 0 ? bound : 1);
     sl_rt_preempt_disable();
     size_t rc = ZSTD_compress(buf, bound, inptr, inlen, (int)level);
     int is_err = ZSTD_isError(rc);
@@ -446,7 +441,7 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
     if (cap < SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     ZSTD_inBuffer zin = { in->ptr, (size_t)in->len, 0 };
@@ -465,7 +460,7 @@ SL_API sl_res_bytes_str *sl_compress_unzstd(sl_bytes *in, long long max_out) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -543,13 +538,13 @@ static sl_res_bytes_str *sl_zstd_stream_step(sl_zstd_writer *w,
                                              ZSTD_EndDirective mode) {
     if (!w || !w->cctx) return sl_z_err("zstd: writer is closed");
     size_t cap = SL_Z_CHUNK;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
     ZSTD_inBuffer zin = { inptr, inlen, 0 };
     for (;;) {
         if (have == cap) {
             size_t next = cap * 2;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -631,7 +626,7 @@ SL_API sl_res_bytes_str *sl_compress_zstd_read(void *rv, sl_bytes *chunk) {
     if (cap > SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     ZSTD_inBuffer zin = { chunk->ptr, (size_t)chunk->len, 0 };
@@ -646,7 +641,7 @@ SL_API sl_res_bytes_str *sl_compress_zstd_read(void *rv, sl_bytes *chunk) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -713,7 +708,7 @@ SL_API sl_res_bytes_str *sl_compress_brotli_level(sl_bytes *in, long long level)
     const uint8_t *inptr = (in && in->ptr) ? (const uint8_t *)in->ptr : (const uint8_t *)"";
     size_t bound = BrotliEncoderMaxCompressedSize(inlen);
     if (bound < 64) bound = 64;
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound);
     size_t out_len = bound;
     sl_rt_preempt_disable();
     BROTLI_BOOL ok = BrotliEncoderCompress((int)level, BROTLI_DEFAULT_WINDOW,
@@ -748,7 +743,7 @@ SL_API sl_res_bytes_str *sl_compress_unbrotli(sl_bytes *in, long long max_out) {
     if (cap < SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     size_t avail_in = (size_t)in->len;
@@ -767,7 +762,7 @@ SL_API sl_res_bytes_str *sl_compress_unbrotli(sl_bytes *in, long long max_out) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -838,14 +833,14 @@ static sl_res_bytes_str *sl_br_stream_step(sl_br_writer *w,
                                            BrotliEncoderOperation op) {
     if (!w || !w->enc) return sl_z_err("brotli: writer is closed");
     size_t cap = SL_Z_CHUNK;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
     size_t avail_in = inlen;
     const uint8_t *next_in = inptr;
     for (;;) {
         if (have == cap) {
             size_t next = cap * 2;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -929,7 +924,7 @@ SL_API sl_res_bytes_str *sl_compress_brotli_read(void *rv, sl_bytes *chunk) {
     if (cap > SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     size_t avail_in = (size_t)chunk->len;
@@ -945,7 +940,7 @@ SL_API sl_res_bytes_str *sl_compress_brotli_read(void *rv, sl_bytes *chunk) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -1022,7 +1017,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_level(sl_bytes *in, long long level) {
     prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
 
     size_t bound = LZ4F_compressFrameBound(inlen, &prefs);
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound > 0 ? bound : 1, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound > 0 ? bound : 1);
     sl_rt_preempt_disable();
     size_t rc = LZ4F_compressFrame(buf, bound, inptr, inlen, &prefs);
     int is_err = LZ4F_isError(rc);
@@ -1059,7 +1054,7 @@ SL_API sl_res_bytes_str *sl_compress_unlz4(sl_bytes *in, long long max_out) {
     if (cap < SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     size_t src_pos = 0;
@@ -1079,7 +1074,7 @@ SL_API sl_res_bytes_str *sl_compress_unlz4(sl_bytes *in, long long max_out) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;
@@ -1158,7 +1153,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_write(void *wv, sl_bytes *data) {
     const void *p = (data && data->ptr) ? (const void *)data->ptr : (const void *)"";
     size_t hmax = w->started ? 0 : LZ4F_HEADER_SIZE_MAX;
     size_t bound = hmax + LZ4F_compressBound(n, &w->prefs) + 16;
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound > 0 ? bound : 1, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound > 0 ? bound : 1);
     size_t have = 0;
     sl_rt_preempt_disable();
     const char *why = NULL;
@@ -1185,7 +1180,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_flush(void *wv) {
     sl_lz4_writer *w = (sl_lz4_writer *)wv;
     if (!w || !w->cctx) return sl_z_err("lz4: writer is closed");
     size_t bound = LZ4F_HEADER_SIZE_MAX + LZ4F_compressBound(0, &w->prefs) + 16;
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound);
     size_t have = 0;
     sl_rt_preempt_disable();
     const char *why = NULL;
@@ -1212,7 +1207,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_finish(void *wv) {
     sl_lz4_writer *w = (sl_lz4_writer *)wv;
     if (!w || !w->cctx) return sl_z_err("lz4: writer is closed");
     size_t bound = LZ4F_HEADER_SIZE_MAX + LZ4F_compressBound(0, &w->prefs) + 16;
-    unsigned char *buf = (unsigned char *)sl_gc_alloc(bound, NULL);
+    unsigned char *buf = (unsigned char *)sl_alloc(bound);
     size_t have = 0;
     sl_rt_preempt_disable();
     const char *why = NULL;
@@ -1271,7 +1266,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_read(void *rv, sl_bytes *chunk) {
     if (cap > SL_Z_CHUNK) cap = SL_Z_CHUNK;
     if ((long long)cap > hard) cap = (size_t)hard;
     if (cap == 0) cap = 1;
-    unsigned char *out = (unsigned char *)sl_gc_alloc(cap, NULL);
+    unsigned char *out = (unsigned char *)sl_alloc(cap);
     size_t have = 0;
 
     size_t src_pos = 0;
@@ -1287,7 +1282,7 @@ SL_API sl_res_bytes_str *sl_compress_lz4_read(void *rv, sl_bytes *chunk) {
             }
             size_t next = cap * 2;
             if ((long long)next > hard) next = (size_t)hard;
-            unsigned char *bigger = (unsigned char *)sl_gc_alloc(next, NULL);
+            unsigned char *bigger = (unsigned char *)sl_alloc(next);
             memcpy(bigger, out, have);
             SL_Z_DROP(out);
             out = bigger;

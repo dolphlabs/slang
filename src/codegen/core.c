@@ -1080,23 +1080,6 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
             "*_sl_b = _sl_bv; _sl_b; })",
             ic, expr, ic, ic, ic, sd ? sd->type_id : 0);
     }
-    if (w == TW_GC) {
-        /* A box with GC-pointer fields must name its tracer, exactly
-         * like a struct literal does: with NULL the collector keeps
-         * the box but never walks into it, freeing live fields out
-         * from under it (found via a `let g: gc Rec` conversion whose
-         * list field came back wrong). Value structs have tracers too
-         * (emitted with __attribute__((unused))); anything else keeps
-         * NULL. */
-        const char *trace = "NULL";
-        StructDef *sd = struct_find_canon(cg, inner_slang);
-        if (sd && struct_has_gc_fields(cg, sd))
-            trace = xasprintf("sl_gc_trace_%s", mangle_struct(sd->canonical));
-        return xasprintf(
-            "({ %s _sl_bv = (%s); %s *_sl_b = (%s *)sl_gc_alloc(sizeof(%s), %s); "
-            "*_sl_b = _sl_bv; _sl_b; })",
-            ic, expr, ic, ic, ic, trace);
-    }
     return xasprintf(
         "({ %s *_sl_b = (%s *)malloc(sizeof(%s)); "
         "if (!_sl_b) abort(); *_sl_b = (%s); _sl_b; })",
@@ -1315,7 +1298,7 @@ static int elem_val_kind(CG *cg, const char *t) {
 
 /* The C expression that allocates one gc struct for code generated outside
  * a struct literal (decoders). Under tritier it carries the struct's type id,
- * as gen_structlit's does: a raw block (sl_gc_alloc, type 0) has no drop, so
+ * as gen_structlit's does: a raw block (sl_alloc, type 0) has no drop, so
  * freeing it never released its fields -- every json.decode'd struct leaked
  * its strings. */
 char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {

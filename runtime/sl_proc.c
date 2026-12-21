@@ -127,16 +127,14 @@ SL_API sl_arr *sl_proc_args(void) {
 }
 
 static sl_res_str_str *sl_proc_ok_str(char *v) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_str_str *sl_proc_err_str(const char *msg) {
-    sl_res_str_str *r = (sl_res_str_str *)sl_gc_alloc(
-        sizeof(sl_res_str_str), sl_gc_trace_sl_res_str_str);
+    sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -164,8 +162,7 @@ SL_API sl_res_str_str *sl_proc_cwd(void) {
 }
 
 SL_API sl_opt_str *sl_proc_getenv(const char *name) {
-    sl_opt_str *o = (sl_opt_str *)sl_gc_alloc(sizeof(sl_opt_str),
-                                              sl_gc_trace_sl_opt_str);
+    sl_opt_str *o = (sl_opt_str *)sl_alloc(sizeof(sl_opt_str));
     const char *v = getenv(name);
     if (!v) {
         o->has = false;
@@ -177,32 +174,28 @@ SL_API sl_opt_str *sl_proc_getenv(const char *name) {
 }
 
 static sl_res_int_str *sl_proc_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_proc_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
 }
 
 static sl_res_bool_str *sl_proc_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_bool_str *sl_proc_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -466,12 +459,10 @@ static long long sl_proc_rss_now(void) {
  * `runtime` package names (stdlib/runtime). */
 SL_API sl_arr *sl_proc_runtime_stats(void) {
     long long v[10];
-    v[0] = (long long)atomic_load_explicit(&sl_gc_rt_majors, memory_order_relaxed);
-    v[1] = (long long)atomic_load_explicit(&sl_gc_minors_done, memory_order_relaxed);
-    v[2] = (long long)atomic_load_explicit(&sl_gc_rt_pause_ns_total, memory_order_relaxed);
-    v[3] = (long long)atomic_load_explicit(&sl_gc_rt_pause_ns_max, memory_order_relaxed);
-    v[4] = (long long)atomic_load_explicit(&sl_gc_rt_live_bytes, memory_order_relaxed);
-    v[5] = (long long)atomic_load_explicit(&sl_gc_bytes_since_collect, memory_order_relaxed);
+    /* runtime.Stats' collector fields (gc_majors, gc_minors, the pauses,
+       heap_live_bytes, heap_new_bytes): there is no tracing collector, so
+       they stay 0. Kept: the struct is public. */
+    v[0] = v[1] = v[2] = v[3] = v[4] = v[5] = 0;
     sl_rt_preempt_disable();
     v[6] = sl_proc_rss_now();
     struct rusage ru;

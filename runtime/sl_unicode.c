@@ -426,7 +426,7 @@ static bool sl_uc_same(const sl_uc_buf *b, const unsigned char *p, size_t n) {
 static char *sl_uc_to_str(const sl_uc_buf *b) {
     size_t n = 0;
     for (size_t i = 0; i < b->len; i++) n += sl_uc_utf8_len(b->p[i]);
-    char *out = (char *)sl_gc_alloc_leaf_uninit(n + 1, NULL);
+    char *out = (char *)sl_alloc_uninit(n + 1);
     unsigned char *w = (unsigned char *)out;
     for (size_t i = 0; i < b->len; i++) w = sl_uc_put(w, b->p[i]);
     *w = 0;
@@ -434,7 +434,7 @@ static char *sl_uc_to_str(const sl_uc_buf *b) {
 }
 
 static const char *sl_uc_empty(void) {
-    char *out = (char *)sl_gc_alloc_leaf_uninit(1, NULL);
+    char *out = (char *)sl_alloc_uninit(1);
     out[0] = 0;
     return out;
 }
@@ -505,10 +505,10 @@ SL_API sl_arr *sl_unicode_runes(const char *s) {
    U+10FFFF, or U+0000, which a str (NUL-terminated) cannot hold. */
 SL_API sl_opt_str *sl_unicode_encode(long long cp) {
     sl_opt_str *o =
-        (sl_opt_str *)sl_gc_alloc(sizeof(sl_opt_str), sl_gc_trace_sl_opt_str);
+        (sl_opt_str *)sl_alloc(sizeof(sl_opt_str));
     o->has = false;
     if (cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return o;
-    char *out = (char *)sl_gc_alloc_leaf_uninit(5, NULL);
+    char *out = (char *)sl_alloc_uninit(5);
     unsigned char *w = sl_uc_put((unsigned char *)out, (uint32_t)cp);
     *w = 0;
     o->v = out;
@@ -537,7 +537,7 @@ SL_API const char *sl_unicode_truncate(const char *s, long long n) {
         return s;
     }
     if (clean) {
-        char *out = (char *)sl_gc_alloc_leaf_uninit(i + 1, NULL);
+        char *out = (char *)sl_alloc_uninit(i + 1);
         memcpy(out, s, i);
         out[i] = 0;
         return out;
@@ -565,7 +565,7 @@ SL_API const char *sl_unicode_fold(const char *s) {
 #endif
             return s;
         }
-        char *out = (char *)sl_gc_alloc_leaf_uninit(n + 1, NULL);
+        char *out = (char *)sl_alloc_uninit(n + 1);
         for (size_t k = 0; k < n; k++)
             out[k] = (char)(p[k] >= 'A' && p[k] <= 'Z' ? p[k] + 32 : p[k]);
         out[n] = 0;

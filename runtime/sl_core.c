@@ -189,7 +189,6 @@ typedef struct sl_safepoint {
     int nroots;
 } sl_safepoint;
 
-typedef struct sl_gc_obj sl_gc_obj;
 
 /* A cycle collector root buffer (sl_orc.c). Each task has its own, and so
  * does each thread for what it releases outside any task. A non-shared
@@ -241,7 +240,7 @@ typedef struct sl_uw_frame {
  * a plain ordering requirement, not a change of ownership. For this
  * slice every OS thread (main, each spawned pthread) still gets
  * exactly one sl_task, created and torn down with the thread itself
- * (see sl_gc_register_thread, runtime_gc.c) -- no scheduler, no
+ * (see sl_rt_register_thread, runtime_gc.c) -- no scheduler, no
  * second task, nothing behaviorally different from before. */
 typedef struct sl_task {
     void *stack_base;   /* 16-byte-aligned usable base -- may NOT be
@@ -280,7 +279,6 @@ typedef struct sl_task {
     void *entry_arg;
     unsigned char entry_arg_store[64];
     int entry_arg_owned;
-    void (*entry_arg_trace)(void *, void (*)(void *));
     int is_main;             /* Tier 11 fourth slice: task-scoped (not
                                 thread-scoped) replacement for the old
                                 sl_rt_is_main_thread -- set once, only
@@ -362,7 +360,7 @@ typedef struct sl_task {
                                 entrancy window (see the Tier 11 plan's
                                 'Spike findings' section, Bug 1).
                                 Bracketed by every existing runtime
-                                function enumerated there (sl_gc_alloc,
+                                function enumerated there (sl_alloc,
                                 sl_task_park/resume/yield_now,
                                 sl_task_stack_grow, sl_runq_push/
                                 pop_blocking, chan/reactor/time's own
@@ -407,23 +405,7 @@ typedef struct sl_task {
                                 see the aarch64 trampoline in
                                 sl_sched.c. NULL except for that one
                                 instant. */
-    /* Generational (young/old) remembered set shard. Mutators append
-     * old-generation objects they store a GC pointer into here via
-     * sl_gc_remember(); the next minor GC harvests every task's shard
-     * STW, and a finished task hands its entries over (sl_gc_flush_task):
-     * no sl_gc_mu on the mutator write path. Array of
-     * sl_gc_obj* (headers, not payloads), malloc'd lazily. */
-    sl_gc_obj **gc_rem_buf;
-    size_t gc_rem_n;
-    size_t gc_rem_cap;
     void *join;
-    /* Minors completed when this task last stopped running (set as it
-     * parks, yields or is preempted, in sl_worker_after_switch;
-     * SL_GC_STAMP_NEVER until it first runs). Once two more have
-     * completed, both scanned it, so everything it holds is old and a
-     * minor may skip it, parked or queued (sl_gc_task_idle). Only the
-     * collector reads it, stopped. */
-    unsigned long gc_minor_stamp;
     /* The innermost protected call this task is inside (sl_protect_run,
      * runtime_containers.c), or NULL: where a panic returns to instead of
      * ending the task. It points into this task's own stack, so
@@ -467,8 +449,6 @@ __attribute__((returns_twice)) int sl_recover_save(void **regs);
 __attribute__((noreturn)) void sl_recover_jump(void **regs);
 /* SL_DEV_DECL_END */
 
-/* gc_minor_stamp of a task that has never run (sl_task_stack_init). */
-#define SL_GC_STAMP_NEVER ((unsigned long)-1)
 
 static void sl_join_fail(void *j, const char *msg);
 static void sl_join_task_done(void *j);
@@ -694,7 +674,7 @@ static void sl_parked_unlock_all(void) {
  * replaces what used to be a bare _Thread_local sl_safepoint*
  * variable) -- sl_rt_task_storage is that thread's own sl_task,
  * zeroed and pointed to by sl_rt_current_task inside
- * sl_gc_register_thread() before any safepoint bracket can run.
+ * sl_rt_register_thread() before any safepoint bracket can run.
  * Both are _Thread_local for exactly the reason the old variable
  * was: every OS thread (main, the worker pool, any spawn
  * trampoline) gets its own independent, correctly zero-initialized
@@ -949,7 +929,7 @@ SL_API_INLINE void sl_rt_preempt_disable(void) {
     /* NULL-guarded, not just defensively: sl_task_resume (one of the
      * guarded functions below) is also called from the timer and
      * reactor threads waking a sleeping/net-parked task -- neither
-     * calls sl_gc_register_thread (their own design comments already
+     * calls sl_rt_register_thread (their own design comments already
      * establish they never drive a task and are proven safe from an
      * unregistered caller), so sl_rt_current_task is genuinely NULL
      * on those threads, not just theoretically. This bracket only
@@ -1081,7 +1061,6 @@ static void sl_rt_tls_set_native_fiber(void *p) {
                                     SL_ASAN_TO_NATIVE(t); } while (0)
 /* SL_DEV_DECL_END */
 
-SL_API_INLINE void sl_rt_gc_checkin(void); /* runtime_gc.c, forward here */
 static void sl_task_stack_grow(sl_task *t); /* runtime_sched.c, forward here */
 /* SL_DEV_DECL_BEGIN */
 void sl_ctx_switch(void **old_rsp_slot, void *new_rsp);
@@ -1596,7 +1575,6 @@ static inline void sl_rt_stack_and_gc(sl_task *t) {
             SL_TASK_GUARD_MARGIN)
             sl_task_stack_grow(t);
     }
-    sl_rt_gc_checkin();
 }
 
 /* Whether the caller is running on t's own stack, rather than on the
@@ -1674,7 +1652,7 @@ static void *sl_rt_native_stack_top(void) {
  * The kafka client's zstd decoder died there, in sl_gc_page_new, from
  * a task that had 2KB left. One switch per 16KB page or per large
  * block, small next to the call it wraps. The caller holds the preempt
- * bracket (sl_gc_alloc_impl's), as sl_rt_native_stack_top requires;
+ * bracket, as sl_rt_native_stack_top requires;
  * the request lives on the task's stack, which does not move. */
 /* sl_rt_call_on_stack for a task, with AddressSanitizer told of the trip to
  * the worker's native stack and back (SL_ASAN_* above). */

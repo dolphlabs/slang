@@ -10,16 +10,14 @@
 /* ---- net: TLS listener/dialer built on OpenSSL ---- */
 
 static sl_res_rawptr_str *sl_net_ok_rawptr(void *v) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_rawptr_str *sl_net_err_rawptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false;
     r->e = sl_strdup(msg);
     return r;
@@ -38,7 +36,7 @@ static sl_res_rawptr_str *sl_net_err_rawptr_take(char *msg) {
 }
 
 /* Tier 11 eighth slice: the snprintf branch bracketed for the same
- * reason as sl_gc_alloc's own comment (runtime_gc.c) -- locale-
+ * reason as sl_alloc's own comment (runtime_gc.c) -- locale-
  * internal locking. ERR_error_string_n itself not separately
  * addressed here: OpenSSL 1.1.0+'s error queue is thread-local, not
  * behind a shared lock, so it doesn't share the same crash-class

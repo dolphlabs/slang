@@ -34,7 +34,7 @@
  *
  * The bracket covers only the foreign call and never spans a return:
  * an early return while disabled would strand preempt_disable_depth
- * elevated for the life of the task. sl_gc_alloc / sl_strdup are
+ * elevated for the life of the task. sl_alloc / sl_strdup are
  * always reached with preemption re-enabled (crypto's rule), and a
  * const char * from sqlite3_errmsg points into SQLite's own heap, so
  * it stays valid across the copy that follows. */
@@ -44,48 +44,42 @@
 /* ---- result[_, str] constructors (cf. sl_fs_ok_i32) ---------------- */
 
 static sl_res_rawptr_str *sl_sql_ok_ptr(void *v) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_rawptr_str *sl_sql_err_ptr(const char *msg) {
-    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_gc_alloc(
-        sizeof(sl_res_rawptr_str), sl_gc_trace_sl_res_rawptr_str);
+    sl_res_rawptr_str *r = (sl_res_rawptr_str *)sl_alloc(sizeof(sl_res_rawptr_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;
 }
 
 static sl_res_bool_str *sl_sql_ok_bool(bool v) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_bool_str *sl_sql_err_bool(const char *msg) {
-    sl_res_bool_str *r = (sl_res_bool_str *)sl_gc_alloc(
-        sizeof(sl_res_bool_str), sl_gc_trace_sl_res_bool_str);
+    sl_res_bool_str *r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;
 }
 
 static sl_res_int_str *sl_sql_ok_int(long long v) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = true;
     r->v = v;
     return r;
 }
 
 static sl_res_int_str *sl_sql_err_int(const char *msg) {
-    sl_res_int_str *r = (sl_res_int_str *)sl_gc_alloc(
-        sizeof(sl_res_int_str), sl_gc_trace_sl_res_int_str);
+    sl_res_int_str *r = (sl_res_int_str *)sl_alloc(sizeof(sl_res_int_str));
     r->ok = false;
     r->e = sl_strdup(msg ? msg : "sql error");
     return r;

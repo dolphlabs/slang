@@ -649,9 +649,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         int id = cg->tmp_id++;
         const char *ec = ctype_of(cg, elem);
         const char *oc = opt_cname(cg, elem);
-        const char *otrace = type_has_gc_roots(cg, elem)
-                                  ? xasprintf("sl_gc_trace_%s", oc)
-                                  : "NULL";
         /* Tier 10: _sl_co%d is allocated, then sl_chan_recv (which can
          * BLOCK, possibly for a long time, waiting on the channel) is
          * called before _sl_co%d is stored anywhere reachable. A
@@ -681,7 +678,6 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * rooted across the wait, none to be promoted during it, no
          * barrier. The received value sits in the channel (traced) until
          * sl_chan_recv copies it out, and the bracket below spans that. */
-        (void)otrace;
         int rid = cg->tmp_id++;
         char *inner = xasprintf(
             "({ %s _sl_cv%d; "
@@ -1080,8 +1076,8 @@ char *gen_ctor(CG *cg, Expr *e) {
      * `_sl_c->v = ...` store then wrote into freed memory another
      * object had been given. Hidden for as long as the collector
      * treated each task's recent allocations as roots. Holding the
-     * payload unregistered across sl_gc_alloc instead is safe: an
-     * allocation never collects (see sl_gc_alloc_fin). */
+     * payload unregistered across sl_alloc instead is safe: an
+     * allocation never collects (see sl_alloc_fin). */
     const char *vc = ctype_of(cg, target);
     char *inner;
     /* Generational barrier for the wrapper stores below (_sl_c->v /
@@ -1965,7 +1961,7 @@ char *gen_structlit(CG *cg, Expr *e) {
      * stores: a minor collection there promoted the half-built struct
      * (it was rooted), and the young field values then stored into it
      * were old->young edges no write barrier saw, freed by the next
-     * minor. Nothing can collect between sl_gc_alloc and the stores
+     * minor. Nothing can collect between sl_alloc and the stores
      * below, so the struct is still young when its fields are set. The
      * temps are rooted for each other's safepoints by sequence_one. */
     StrBuf sb;
@@ -2368,9 +2364,7 @@ char *gen_expr(CG *cg, Expr *e) {
                                 char *o = xasprintf(
                                     "((%s)%s%s)", b, struct_access(cg, bt),
                                     sanitize_ident(right));
-                                return xasprintf(
-                                    "({ sl_rt_preempt_disable(); sl_gc_remember((void *)(%s)); sl_rt_preempt_enable(); (&(%s)); })",
-                                    b, o);
+                                return xasprintf("(&(%s))", o);
                             }
                         }
                     }
@@ -2385,12 +2379,7 @@ char *gen_expr(CG *cg, Expr *e) {
                     char *o = xasprintf(
                         "((%s)%s%s)", b, struct_access(cg, bt),
                         sanitize_ident(op->as.field.name));
-                    /* Own preempt bracket: sl_gc_remember mallocs/reads
-                     * TLS; this is an inline expression site with no
-                     * surrounding runtime bracket. */
-                    return xasprintf(
-                        "({ sl_rt_preempt_disable(); sl_gc_remember((void *)(%s)); sl_rt_preempt_enable(); (&(%s)); })",
-                        b, o);
+                    return xasprintf("(&(%s))", o);
                 }
             }
         }
@@ -2734,10 +2723,9 @@ char *gen_expr(CG *cg, Expr *e) {
                         shape->tname, id, id, id)
             : xasprintf(
                   "({ %ssl_rt_active_spawns_inc(); "
-                  "sl_task_submit_copy(%s_entry, &_sl_sa%d, sizeof(_sl_sa%d), "
-                  "sl_gc_trace_%s, %s); "
+                  "sl_task_submit_copy(%s_entry, &_sl_sa%d, sizeof(_sl_sa%d), %s); "
                   "_sl_sa%d.join; })",
-                  task_ref, shape->tname, id, id, shape->sname, spawn_loc, id);
+                  task_ref, shape->tname, id, id, spawn_loc, id);
         char *result = wrap_safepoint(cg, e, "sl_join *", prelude.data, inner);
         cg->ambient_count = ambient_mark;
         return result;
