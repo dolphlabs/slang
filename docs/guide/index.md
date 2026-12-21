@@ -150,12 +150,15 @@ the infinities as `null`, since JSON has neither.
 `assert` and `panic` end the **current task**. In a spawned task, the
 message becomes the `err` of its `join_wait`, e.g.
 `x must be positive, got -3 at shapes.area:9`; in the main task the program
-exits with status 1. A panic in a spawned task frees what the functions it
-leaves were holding: every string, list, map and other reference-counted
-local of each frame between the panic and the start of the task (or of the
-joined call it came back to) is released, so a server whose request tasks
-sometimes panic does not leak. `defer`red calls do not run on a panic, and a
-value built mid-expression, not yet in a variable, is not freed. `panic`
+exits with status 1. On its way out, a panic runs the `defer`red calls of
+every function it leaves, innermost function first, as a return would, and
+then frees what those functions were holding: every string, list, map,
+`own` box, arena and other reference-counted local, and any value built
+mid-expression that was not yet in a variable. So a server whose request
+tasks sometimes panic does not leak, and a `defer mutex_unlock(..)` still
+unlocks. As in Go, a deferred call that panics in turn does not stop the
+others from running, and the latest panic's message is the one reported.
+In the main task, the defers run before the program exits. `panic`
 never returns, so it can be the only thing in
 a function that must return a value, and it satisfies `guard`'s requirement
 that `else` leave the scope:
@@ -1019,12 +1022,15 @@ the infinities as `null`, since JSON has neither.
 `assert` and `panic` end the **current task**. In a spawned task, the
 message becomes the `err` of its `join_wait`, e.g.
 `x must be positive, got -3 at shapes.area:9`; in the main task the program
-exits with status 1. A panic in a spawned task frees what the functions it
-leaves were holding: every string, list, map and other reference-counted
-local of each frame between the panic and the start of the task (or of the
-joined call it came back to) is released, so a server whose request tasks
-sometimes panic does not leak. `defer`red calls do not run on a panic, and a
-value built mid-expression, not yet in a variable, is not freed. `panic`
+exits with status 1. On its way out, a panic runs the `defer`red calls of
+every function it leaves, innermost function first, as a return would, and
+then frees what those functions were holding: every string, list, map,
+`own` box, arena and other reference-counted local, and any value built
+mid-expression that was not yet in a variable. So a server whose request
+tasks sometimes panic does not leak, and a `defer mutex_unlock(..)` still
+unlocks. As in Go, a deferred call that panics in turn does not stop the
+others from running, and the latest panic's message is the one reported.
+In the main task, the defers run before the program exits. `panic`
 never returns, so it can be the only thing in
 a function that must return a value, and it satisfies `guard`'s requirement
 that `else` leave the scope:
