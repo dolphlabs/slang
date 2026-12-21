@@ -7,11 +7,9 @@
 # was this script's own mixed-axis bug (see bench/http/README.md's "one
 # rule"), fixed by this comment's neighboring line.
 #
-# C and Zig below are the same raw shape as the ruler. Rust, Java and
-# C# here are NOT: rust/ is axum, HttpBench.java is
-# com.sun.net.httpserver, and cs/ is HttpListener -- all real HTTP
-# frameworks doing real parsing, raced here anyway for lack of a raw
-# peer in those three languages. Numbers against those three mix axes
+# C and Zig below are the same raw shape as the ruler. Rust here is
+# NOT: rust/ is axum, a real HTTP framework doing real parsing, raced
+# here anyway for lack of a raw peer. Numbers against it mix axes
 # the same way the slang/Go pairing used to; bench/run_http_realserver.sh
 # is where a framework-vs-framework claim (currently slang vs Go only)
 # belongs instead.
@@ -21,9 +19,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-export PATH="${HOME}/.local/bin:${HOME}/.dotnet:${PATH:-/usr/bin}"
-export DOTNET_ROOT="${DOTNET_ROOT:-${HOME}/.dotnet}"
-export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export PATH="${HOME}/.local/bin:${PATH:-/usr/bin}"
 
 ROUNDS="${HTTP_ROUNDS:-3}"
 DUR="${HTTP_DUR:-10s}"
@@ -32,9 +28,7 @@ SL_PORT="${HTTP_SL_PORT:-18180}"
 GO_PORT="${HTTP_GO_PORT:-18181}"
 C_PORT="${HTTP_C_PORT:-18182}"
 RS_PORT="${HTTP_RS_PORT:-18183}"
-JAVA_PORT="${HTTP_JAVA_PORT:-18184}"
 ZIG_PORT="${HTTP_ZIG_PORT:-18185}"
-CS_PORT="${HTTP_CS_PORT:-18186}"
 OUT_DIR=/tmp/slang_phase_e_http
 mkdir -p "$OUT_DIR"
 : >"$OUT_DIR/runs.tsv"
@@ -46,11 +40,7 @@ C_BIN=/tmp/c_bench_http
 LG_BIN=/tmp/http_loadgen
 RS_DIR=bench/http/rust
 RS_BIN="$RS_DIR/target/release/http_bench"
-JAVA_DIR=/tmp/java_bench_http
-JAVA_WRAP=/tmp/java_bench_http.sh
 ZIG_BIN=/tmp/zig_bench_http
-CS_DIR=/tmp/cs_bench_http
-CS_BIN=/tmp/cs_bench_http/HttpBench
 
 if [ ! -x ./slangc ]; then
     make slangc
@@ -76,25 +66,19 @@ HAVE_SL=0
 HAVE_GO=0
 HAVE_C=0
 HAVE_RS=0
-HAVE_JAVA=0
 HAVE_ZIG=0
-HAVE_CS=0
 
 cleanup() {
     [ "$HAVE_SL" -eq 1 ] && kill_bin "$SL_BIN"
     [ "$HAVE_GO" -eq 1 ] && kill_bin "$GO_BIN"
     [ "$HAVE_C" -eq 1 ] && kill_bin "$C_BIN"
     [ "$HAVE_RS" -eq 1 ] && kill_bin "$RS_BIN"
-    [ "$HAVE_JAVA" -eq 1 ] && kill_bin "java -cp $JAVA_DIR HttpBench"
     [ "$HAVE_ZIG" -eq 1 ] && kill_bin "$ZIG_BIN"
-    [ "$HAVE_CS" -eq 1 ] && kill_bin "$CS_BIN"
     kill_port "$SL_PORT"
     kill_port "$GO_PORT"
     kill_port "$C_PORT"
     kill_port "$RS_PORT"
-    kill_port "$JAVA_PORT"
     kill_port "$ZIG_PORT"
-    kill_port "$CS_PORT"
 }
 trap cleanup EXIT INT TERM
 cleanup
@@ -147,20 +131,6 @@ if command -v cargo >/dev/null 2>&1; then
 else
     skip rust "cargo missing"
 fi
-c_java="fail"
-if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
-    mkdir -p "$JAVA_DIR"
-    if c_java=$(time_sec javac -d "$JAVA_DIR" bench/http/HttpBench.java); then
-        printf '#!/bin/sh\nexec java -cp %s HttpBench\n' "$JAVA_DIR" >"$JAVA_WRAP"
-        chmod +x "$JAVA_WRAP"
-        HAVE_JAVA=1
-    else
-        skip java "javac failed"
-        c_java="fail"
-    fi
-else
-    skip java "javac/java missing"
-fi
 c_zig="fail"
 if command -v zig >/dev/null 2>&1 && c_zig=$(time_sec zig build-exe -O ReleaseFast -femit-bin="$ZIG_BIN" --cache-dir /tmp/zig-cache bench/http/main.zig); then
     HAVE_ZIG=1
@@ -168,31 +138,16 @@ else
     skip zig "zig missing or build failed"
     c_zig="fail"
 fi
-c_cs="fail"
-if command -v dotnet >/dev/null 2>&1; then
-    dotnet restore bench/http/cs/HttpBench.csproj >/dev/null
-    if c_cs=$(time_sec dotnet publish bench/http/cs/HttpBench.csproj -c Release -o "$CS_DIR" --no-restore); then
-        HAVE_CS=1
-    else
-        skip csharp "dotnet publish failed"
-        c_cs="fail"
-    fi
-else
-    skip csharp "dotnet missing"
-fi
-
-printf 'compile_s slang=%s go=%s cc_O3_lto=%s rust_axum_release=%s javac=%s zig_ReleaseFast=%s dotnet_publish=%s\n' \
-    "$c_sl" "$c_go" "$c_cc" "$c_rs" "$c_java" "$c_zig" "$c_cs"
-echo "$c_sl $c_go $c_cc $c_rs $c_java $c_zig $c_cs" >"$OUT_DIR/compile.txt"
+printf 'compile_s slang=%s go=%s cc_O3_lto=%s rust_axum_release=%s zig_ReleaseFast=%s\n' \
+    "$c_sl" "$c_go" "$c_cc" "$c_rs" "$c_zig"
+echo "$c_sl $c_go $c_cc $c_rs $c_zig" >"$OUT_DIR/compile.txt"
 
 LANGS=""
 [ "$HAVE_SL" -eq 1 ] && LANGS="$LANGS slang"
 [ "$HAVE_GO" -eq 1 ] && LANGS="$LANGS go"
 [ "$HAVE_C" -eq 1 ] && LANGS="$LANGS c"
 [ "$HAVE_RS" -eq 1 ] && LANGS="$LANGS rust"
-[ "$HAVE_JAVA" -eq 1 ] && LANGS="$LANGS java"
 [ "$HAVE_ZIG" -eq 1 ] && LANGS="$LANGS zig"
-[ "$HAVE_CS" -eq 1 ] && LANGS="$LANGS csharp"
 LANGS=$(echo "$LANGS" | sed 's/^ *//')
 
 nproc=$(nproc 2>/dev/null || echo 4)
@@ -294,19 +249,9 @@ start_named() {
             HTTP_PORT="$RS_PORT" "$RS_BIN" >"$OUT_DIR/rust.log" 2>&1 &
             echo $!
             ;;
-        java)
-            kill_port "$JAVA_PORT"
-            HTTP_PORT="$JAVA_PORT" "$JAVA_WRAP" >"$OUT_DIR/java.log" 2>&1 &
-            echo $!
-            ;;
         zig)
             kill_port "$ZIG_PORT"
             HTTP_PORT="$ZIG_PORT" "$ZIG_BIN" >"$OUT_DIR/zig.log" 2>&1 &
-            echo $!
-            ;;
-        csharp)
-            kill_port "$CS_PORT"
-            HTTP_PORT="$CS_PORT" "$CS_BIN" >"$OUT_DIR/csharp.log" 2>&1 &
             echo $!
             ;;
     esac
@@ -319,9 +264,7 @@ port_for() {
         go) echo "$GO_PORT" ;;
         c) echo "$C_PORT" ;;
         rust) echo "$RS_PORT" ;;
-        java) echo "$JAVA_PORT" ;;
         zig) echo "$ZIG_PORT" ;;
-        csharp) echo "$CS_PORT" ;;
     esac
 }
 

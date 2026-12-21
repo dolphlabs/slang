@@ -18,7 +18,7 @@ export ROOT
 
 QUICK=${QUICK:-0}
 TIERS=${TIERS:-light,heavy}
-LANGS=${LANGS:-"slang go rust c csharp java python bun node"}
+LANGS=${LANGS:-"slang go rust c python bun"}
 ROUNDS=${ROUNDS:-3}
 RUN_ID=${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$(hostname -s)}
 OUT=${OUT:-$ROOT/bench/results/$RUN_ID}
@@ -227,8 +227,7 @@ env = {
              "cc_tasks": $CC_TASKS, "cc_work": $CC_WORK, "cc_alloc": $CC_ALLOC},
   "toolchains": {t: sh(c) for t, c in {
       "cc": "cc --version | head -1", "go": "go version", "rustc": "rustc --version", "cargo": "cargo --version",
-      "dotnet": "dotnet --version", "java": "java -version 2>&1 | head -1", "mvn": "mvn -v | head -1",
-      "python": "python3 --version", "bun": "bun --version", "node": "node --version",
+      "python": "python3 --version", "bun": "bun --version",
       "postgres": "psql '$DATABASE_URL' -At -c 'select version()'", "wrk": "wrk -v 2>&1 | head -1",
       "wrk2": "wrk2 -v 2>&1 | head -1"}.items()},
 }

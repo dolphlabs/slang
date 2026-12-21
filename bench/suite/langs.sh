@@ -12,14 +12,10 @@
 #   CC_TASKS CC_WORK CC_ALLOC         light/compute
 # and pins the process with taskset. batch takes the CSV path as argv[1].
 
-LANGS_ALL="slang go rust c csharp java python bun node"
+LANGS_ALL="slang go rust c python bun"
 
 : "${ROOT:?ROOT must be the repository root}"
 : "${BIN:?BIN must be the build output directory}"
-
-JAVA_API_OPTS="-XX:+UseParallelGC -Xmx2g"
-JAVA_BATCH_OPTS="-XX:+UseParallelGC -Xmx12g"
-JAVA_LIGHT_OPTS="-XX:+UseParallelGC"
 
 build_lang() {
     lang=$1
@@ -63,30 +59,12 @@ build_lang() {
             "$ROOT/bench/suite/api/c/server.c" $(pkg-config --libs libpq) -lpthread &&
         cc -O3 -march=native -flto -o "$out/batch" "$ROOT/bench/suite/batch/c/batch.c" -lpthread
         ;;
-    csharp)
-        dotnet publish "$ROOT/bench/suite/light/http/csharp/HttpRaw.csproj" -c Release -o "$out/http" --nologo -v q &&
-        dotnet publish "$ROOT/bench/compute/cs/Compute.csproj" -c Release -o "$out/compute" --nologo -v q \
-            -p:TargetFramework=net10.0 -p:ServerGarbageCollection=true -p:TieredPGO=true &&
-        dotnet publish "$ROOT/bench/suite/api/csharp/Api.csproj" -c Release -o "$out/api" --nologo -v q &&
-        dotnet publish "$ROOT/bench/suite/batch/csharp/Batch.csproj" -c Release -o "$out/batch" --nologo -v q
-        ;;
-    java)
-        mkdir -p "$out/http" "$out/compute" "$out/batch" &&
-        javac -d "$out/http" "$ROOT/bench/suite/light/http/HttpRaw.java" &&
-        javac -d "$out/compute" "$ROOT/bench/compute/Compute.java" &&
-        (cd "$ROOT/bench/suite/api/java" && mvn -q -B package -DskipTests) &&
-        cp "$ROOT/bench/suite/api/java/target/api.jar" "$out/api.jar" &&
-        javac -d "$out/batch" "$ROOT/bench/suite/batch/java/Batch.java"
-        ;;
     python)
         python3 -m venv "$out/venv" &&
         "$out/venv/bin/pip" install -q -r "$ROOT/bench/suite/api/python/requirements.txt"
         ;;
     bun)
         bun --version >/dev/null
-        ;;
-    node)
-        (cd "$ROOT/bench/suite/api/node" && npm ci --silent)
         ;;
     *)
         echo "unknown language: $lang" >&2
@@ -111,14 +89,6 @@ cmd() {
     slang/api)     echo "env WORKERS=$WORKERS SLANG_WORKERS=$WORKERS $out/api" ;;
     slang/batch)   echo "env WORKERS=$WORKERS SLANG_WORKERS=$WORKERS $out/batch" ;;
     go/*|rust/*|c/*) echo "$out/$workload" ;;
-    csharp/http)    echo "$out/http/HttpRaw" ;;
-    csharp/compute) echo "$out/compute/Compute" ;;
-    csharp/api)     echo "$out/api/Api" ;;
-    csharp/batch)   echo "$out/batch/Batch" ;;
-    java/http)    echo "java $JAVA_LIGHT_OPTS -cp $out/http HttpRaw" ;;
-    java/compute) echo "java $JAVA_LIGHT_OPTS -cp $out/compute Compute" ;;
-    java/api)     echo "java $JAVA_API_OPTS -jar $out/api.jar" ;;
-    java/batch)   echo "java $JAVA_BATCH_OPTS -cp $out/batch Batch" ;;
     python/http)    echo "$out/venv/bin/python $ROOT/bench/suite/light/http/python.py" ;;
     python/compute) echo "$out/venv/bin/python $ROOT/bench/suite/light/compute/compute.py" ;;
     python/api)     echo "$out/venv/bin/python $ROOT/bench/suite/api/python/server.py" ;;
@@ -127,10 +97,6 @@ cmd() {
     bun/compute) echo "bun $ROOT/bench/suite/light/compute/compute.mjs" ;;
     bun/api)     echo "bun $ROOT/bench/suite/api/bun/server.js" ;;
     bun/batch)   echo "bun $ROOT/bench/suite/batch/js/batch.mjs" ;;
-    node/http)    echo "node $ROOT/bench/suite/light/http/node.mjs" ;;
-    node/compute) echo "node $ROOT/bench/suite/light/compute/compute.mjs" ;;
-    node/api)     echo "node $ROOT/bench/suite/api/node/server.js" ;;
-    node/batch)   echo "node --max-old-space-size=16384 $ROOT/bench/suite/batch/js/batch.mjs" ;;
     *) echo "no command for $lang/$workload" >&2; return 2 ;;
     esac
 }

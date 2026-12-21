@@ -11,7 +11,7 @@ results back so they can go into the README and docs. Read
 |---|---|
 | Host | Hetzner Cloud **CCX33**: 8 dedicated AMD vCPU, 32 GB RAM, 240 GB local NVMe |
 | Image | **Ubuntu 24.04** (not 26.04: `setup_host.sh` installs `postgresql-16`, which 24.04 ships) |
-| Languages | **slang, Go, Rust, Java, Node** |
+| Languages | **slang, Go, Rust** |
 | Scale | full: 1M users / 20M orders in Postgres; batch 100M rows / 5M users |
 | Rounds and durations | `ROUNDS=3`, `API_DUR=20s`, `WARMUP=10s`, `HTTP_DUR=15s` |
 | Expected time | about 2h 15m, setup and the smoke test included |
@@ -29,7 +29,7 @@ in mind when reading results (see "Reading the results").
 - `bench/SPEC.md`: languages, workloads, endpoints, SQL, load profiles,
   response contracts, and the fixed stack per language.
 - `bench/suite/setup_host.sh`: provisions a bare Ubuntu 24.04 box with
-  pinned Go/Rust/.NET/JDK/Python/Node/Bun, Postgres 16 tuned for this
+  pinned Go/Rust/Python/Bun, Postgres 16 tuned for this
   workload, wrk and wrk2, and sysctl/ulimit tuning. It installs every
   toolchain even when `LANGS` names fewer, which costs a few minutes.
 - `bench/suite/langs.sh`: how each language is built and started; the
@@ -61,7 +61,7 @@ tmux new -s bench          # Ctrl-B D to detach; tmux attach -t bench to return
 ## 2. Smoke test first (~10 min)
 
 ```sh
-QUICK=1 LANGS="slang go rust java node" bench/suite/run.sh
+QUICK=1 LANGS="slang go rust" bench/suite/run.sh
 ```
 
 A tiny dataset, short durations, one round, but every phase: build, seed,
@@ -72,7 +72,7 @@ for every workload. If one is not, see the rules below; do not drop it.
 ## 3. Full run (~2 hours)
 
 ```sh
-LANGS="slang go rust java node" ROUNDS=3 \
+LANGS="slang go rust" ROUNDS=3 \
 API_DUR=20s WARMUP=10s HTTP_DUR=15s bench/suite/run.sh
 ```
 
@@ -104,8 +104,7 @@ Progress goes to `bench/results/<run id>/run.log` and stdout. Other
 overrides are listed at the top of `run.sh` (`TIERS`, `SERVER_CPUS` /
 `LOADGEN_CPUS` / `DB_CPUS`).
 
-**If batch runs out of memory** (32 GB with Postgres resident; Java runs
-with `-Xmx12g`): re-run that tier with `TIERS=heavy` and
+**If batch runs out of memory** (32 GB with Postgres resident): re-run that tier with `TIERS=heavy` and
 `BATCH_ROWS=50000000 BATCH_USERS=2500000`, and say so in the report.
 
 ## Rules for this run
@@ -120,9 +119,10 @@ with `-Xmx12g`): re-run that tier with `TIERS=heavy` and
    measured". Don't remove it to make the run look clean.
 3. **Don't hand-edit `bench/results/<run id>/`.** It is generated. If a
    number looks wrong, fix the harness and re-run.
-4. **Only the five languages above were measured.** C#, Bun, Python and C
+4. **Only the three languages above were measured.** Bun, Python and C
    are in the suite but not in this run: nothing from this run supports a
-   claim about them.
+   claim about them. Java, C# and Node.js were dropped from the suite
+   (runs before 2026-12 measured them; slang was ahead of all three).
 
 ## Reading the results
 
