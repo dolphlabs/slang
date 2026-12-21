@@ -5,15 +5,19 @@
 // everything those roots reach -- the whole list.
 //
 // Two bugs this pins. The walk recursed once per node, so a collection
-// over this list went 300,000 C frames deep and died in the task's guard
-// page. And the collection ran every 256 buffered roots however little it
-// freed, rescanning the whole list each time: filling a 200,000-entry
-// cache took 11 s. The walk now keeps its own stack, and an unproductive
-// collection raises the trigger.
+// over this list went 300,000 C frames deep (a SIGBUS before stacks grew
+// on a guard-page fault). And the collection ran every 256 buffered roots
+// however little it freed, rescanning the whole list each time: this
+// program took 37 s. The walk now keeps its own stack, and an
+// unproductive collection raises the trigger: about 0.5 s, 0.8 s under
+// ASan. The 15 s bound below fails the old behaviour with a wide margin
+// for slow hosts.
 //
 // Garbage cycles made after the list exists must still be found: the
 // last part drops 1,000 two-node cycles and checks, under --mem-verify
 // in the leak sweep, that nothing is left.
+import "time";
+
 gc struct Node {
     v: int,
     prev: opt[Node],
@@ -70,8 +74,11 @@ fn garbage_cycles(n: int) -> int {
     return made;
 }
 
+let t0 = time.mono();
 let head = build(300000);
 println(sum(head));
 println(churn(head, 2000));
+let secs = ((time.mono() - t0) as int) / 1000000000;
+assert(secs < 15, "building and churning the list took " + to_str(secs) + " s");
 println(garbage_cycles(1000));
 println(sum(head));
