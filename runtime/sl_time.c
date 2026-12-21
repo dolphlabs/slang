@@ -175,8 +175,8 @@ SL_API char *sl_time_http_date(void) {
     return out;
 }
 
-/* Tier 11 fifth slice: time.sleep now PARKS the calling task
- * (sl_task_park/sl_task_resume, runtime_pool.c) instead of blocking
+/* time.sleep PARKS the calling task
+ * (sl_task_park/sl_task_resume, sl_pool.c) instead of blocking
  * the OS thread in nanosleep. Unlike chan, nothing else ever
  * 'satisfies' a sleeping task's wait -- there's no other task to
  * hand off to -- so this package builds the one piece that's
@@ -184,8 +184,7 @@ SL_API char *sl_time_http_date(void) {
  * background thread that actively notices deadlines passing and
  * calls sl_task_resume on their behalf. Package-local (not core
  * scheduler infrastructure like sl_global_runq/sl_parked),
- * since only time.sleep needs it. See the Tier 11 plan for the full
- * design and the review findings -- notably: this machine's pthread
+ * since only time.sleep needs it. Note: macOS's pthread
  * has no pthread_condattr_setclock, so pthread_cond_timedwait's
  * absolute deadline is CLOCK_REALTIME-based here, unlike the old
  * nanosleep-based sleep (relative-duration, immune to wall-clock
@@ -212,14 +211,9 @@ static void sl_time_insert(sl_task *t, long long deadline_ns) {
 
 /* Runs until process exit, same convention sl_worker_loop's own
  * workers already follow -- no shutdown call exists for it either.
- * Deliberately NOT registered with the GC thread registry: it never
- * drives a task (no sl_ctx_switch calls of its own) and never
- * touches a GC-scanned field, only the plain, non-GC-managed
- * `next`/`sleep_deadline_ns` fields on an already-sl_parked-
- * rooted task, and sl_task_resume itself (which needs no caller
- * registration -- already proven safe from an unregistered caller
- * context in exactly this shape by sl_chan_send/recv's own
- * identical use of it). */
+ * It never drives a task (no sl_ctx_switch calls of its own): it only
+ * touches the `next`/`sleep_deadline_ns` fields of a parked task and
+ * calls sl_task_resume, which any thread may call. */
 static void *sl_time_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&sl_time_mu);
@@ -229,10 +223,9 @@ static void *sl_time_thread(void *arg) {
             sl_task *t = sl_time_sleepers;
             sl_time_sleepers = t->next;
             t->next = NULL;
-            sl_task_resume(t); /* safe while holding sl_time_mu -- only
-                touches sl_gc_mu and sl_global_runq.mu, a
-                deadlock-free ordering already proven by chan's
-                identical use of sl_task_resume */
+            sl_task_resume(t); /* safe while holding sl_time_mu: it
+                takes only t's parked shard and then a run-queue lock,
+                and neither path takes sl_time_mu */
         }
         long long wait_ns = sl_time_sleepers
             ? sl_time_sleepers->sleep_deadline_ns - now_ns : -1;
@@ -258,11 +251,10 @@ static void *sl_time_thread(void *arg) {
 }
 
 /* Called once from main() (program.c), gated on 'time' being
- * imported at all. Tier 11 sixth slice: no longer takes a
- * block_signals parameter -- SIGTERM/SIGINT are blocked exactly
+ * imported at all. SIGTERM/SIGINT are blocked exactly
  * ONCE, at the very top of main(), before any thread (including
  * this one) is created, so this thread inherits the blocked mask
- * automatically. See sl_pool_start's own comment (runtime_pool.c)
+ * automatically. See sl_pool_start's own comment (sl_pool.c)
  * for the full reasoning. */
 SL_API void sl_time_start(void) {
     pthread_t th;
@@ -273,9 +265,9 @@ SL_API void sl_time_start(void) {
 }
 
 SL_API void sl_time_sleep(long long ns) {
-    /* Tier 11 eighth slice: bracketed entry-to-return -- see
+    /* Bracketed entry-to-return -- see
      * sl_chan_send/recv's own identical bracket and comment
-     * (runtime_core.c) for the exact hazard this closes: sl_time_insert
+     * (sl_core.c) for the exact hazard this closes: sl_time_insert
      * below writes sl_rt_current_task->next to link into
      * sl_time_sleepers, and an async signal landing before
      * sl_task_park's own switch completes would let
@@ -291,7 +283,7 @@ SL_API void sl_time_sleep(long long ns) {
      * and once this body is inlined at -O2 the read lands inside that
      * loop where its thread-affine address can be hoisted above the
      * park a previous iteration performed. Same hazard, same fix, as
-     * sl_chan_send/sl_chan_recv (runtime_core.c). */
+     * sl_chan_send/sl_chan_recv (sl_core.c). */
     sl_task *self = sl_rt_cur();
     sl_task_set_wait(self, "sleep");
     sl_time_insert(self, sl_time_mono() + ns);
@@ -300,7 +292,7 @@ SL_API void sl_time_sleep(long long ns) {
         signal unconditionally, worst case a harmless extra
         wake-and-recheck */
     sl_task_park(&sl_time_mu); /* leaves sl_time_mu locked across the
-        switch -- see sl_task_park's own comment (runtime_pool.c) */
+        switch -- see sl_task_park's own comment (sl_pool.c) */
     /* resumes here once the timer thread confirms the deadline
        passed and calls sl_task_resume -- no loop/recheck needed,
        unlike chan: nothing else could ever resume a sleeping task

@@ -30,9 +30,8 @@
 #endif
 
 /* ---- net: TCP over bytes + fixed ints, parked (not blocked) on a
- * kqueue reactor -- Tier 11 sixth slice. See the design plan for the
- * full writeup and every review finding; this file's own comments
- * cover the load-bearing ones inline. */
+ * kqueue/epoll reactor. The comments below cover the load-bearing
+ * design decisions inline. */
 
 /* Every plain-TCP fd becomes non-blocking at the OS level
  * internally, always, unconditionally -- readiness notification via
@@ -485,7 +484,7 @@ static void sl_reactor_timer_nudge(void) {
  * requires). */
 /* Moves every waiter whose deadline has passed from its list onto
  * *ready (via next), for the caller to resume once no list lock is held:
- * a resume takes sl_gc_mu and a run-queue lock and may wake a worker,
+ * a resume takes a parked shard and a run-queue lock and may wake a worker,
  * none of which the lists' lock holders should wait behind. */
 /* Every waiter whose deadline has passed onto `ready`, and the soonest
  * deadline still to come (ns from `now`, -1 if none): one pass for both,
@@ -1096,10 +1095,8 @@ static void sl_net_poll_break(void) {
  * than when some worker next goes idle. Resumed tasks go to the run queues
  * as the reactor thread's would, and this worker pops one next.
  *
- * Blocked for the collector throughout, as a worker asleep on the run
- * queue is: it holds no task, and a resume takes sl_gc_mu, so it
- * serializes with a collection exactly as the reactor thread (which the
- * collector never waits for) always has. */
+ * It holds no task while it polls, as a worker asleep on the run queue
+ * does, and resumes through the same locks the reactor thread takes. */
 static int sl_net_worker_poll(int block) {
     int idle = 0;
     if (!atomic_compare_exchange_strong_explicit(&sl_poller_active, &idle, 1,
@@ -1240,7 +1237,7 @@ static void *sl_reactor_thread(void *arg) {
                                       (unsigned long long)n,
                                       memory_order_relaxed);
         /* Tasks to resume, collected under their lists' locks and
-           resumed after: a resume takes sl_gc_mu and a run-queue lock
+           resumed after: a resume takes a parked shard and a run-queue lock
            and may wake a worker, which no waiter should queue behind. */
         sl_task *ready = NULL;
         sl_reactor_take_events(events, n, &ready);
@@ -1780,11 +1777,9 @@ SL_API sl_res__str__str *sl_net_lookup_txt_until(const char *name,
 /* Called once from main() (program.c), gated on 'net' being imported
  * at all, BEFORE sl_proc_install_signal_handlers() so
  * sl_rt_shutdown_hook is guaranteed set before the signal thread
- * could ever consume a signal. No GC registration needed for
- * sl_reactor_thread, for the same reasons already established for
- * the timer thread: it never drives a task and never touches a
- * GC-scanned field, only sl_task.next and sl_task_resume itself
- * (already proven safe from an unregistered caller). */
+ * could ever consume a signal. sl_reactor_thread, like the timer
+ * thread, never drives a task: it touches only sl_task.next and calls
+ * sl_task_resume, which any thread may call. */
 #if defined(SL_REACTOR_EPOLL)
 /* Every eventfd the reactor's set holds is nonblocking. A worker polling
  * in the reactor's place (sl_net_worker_poll) and the reactor thread can
@@ -1870,13 +1865,8 @@ SL_API void sl_reactor_start(void) {
 
 /* ---- per-fd opt-in to synchronous "would block" (net.nonblock) ---- */
 
-/* sl_gc_set's own thread-safety (runtime_gc.c) comes entirely from
- * its callers always already holding sl_gc_mu -- none of its own
- * functions lock anything. net.*'s own call sites have no such
- * existing lock to piggyback on (they can now run on genuinely
- * different worker threads at once), so this reuses sl_gc_set's
- * linear-probing shape but is self-locking -- found and fixed
- * during this slice's own design review. */
+/* A linear-probing set of the fds net.nonblock opted in. It takes its
+ * own lock: net.* call sites run on different worker threads at once. */
 static void **sl_net_user_nonblock = NULL;
 static size_t sl_net_user_nonblock_cap = 0;
 static size_t sl_net_user_nonblock_count = 0;
@@ -1904,15 +1894,14 @@ static void sl_net_user_nonblock_grow(size_t min_cap) {
     sl_net_user_nonblock = nt;
     sl_net_user_nonblock_cap = newcap;
 }
-/* Tier 11 eighth slice: all three bracketed entry-to-return -- insert
- * transitively calls calloc/free (via _grow, same os_unfair_lock
- * class as sl_alloc's own comment describes), and all three hold
+/* All three bracketed entry-to-return -- insert transitively calls
+ * calloc/free (via _grow; see AGENTS.md on libc calls under async
+ * preemption), and all three hold
  * sl_net_user_nonblock_mu itself: an async-preempted, queued task
  * freezing THIS lock held would stall every other task calling
  * net.nonblock()/net.recv()'s own EAGAIN check until it's rescheduled
  * -- lower severity than an os_unfair_lock recursive abort, but the
- * same class of gap this whole slice's disable_depth bracket exists
- * to close. */
+ * same class of gap the preempt bracket exists to close. */
 static void sl_net_user_nonblock_insert(void *p) {
     sl_rt_preempt_disable();
     pthread_mutex_lock(&sl_net_user_nonblock_mu);
@@ -3950,12 +3939,8 @@ static void sl_recv_buf_put(void *p) {
 }
 
 /* What a recv returns: the n received bytes as a new value, built only
- * after the data is in. Never allocate it before the wait: a bytes
- * header made before the park and filled after it sat through the park,
- * where a minor collection promoted it, and the data then stored into
- * it was an old->young edge no barrier saw -- freed by the next minor
- * while the program still held it. Header and data are one allocation
- * (sl_bytes_alloc), made once the data is in. */
+ * after the data is in, so a timed-out or failed read allocates nothing.
+ * Header and data are one allocation (sl_bytes_alloc). */
 static sl_bytes *sl_net_recv_bytes(const unsigned char *scratch, long long n) {
     sl_bytes *b = sl_bytes_alloc_uninit(n);
     if (n > 0) memcpy(b->ptr, scratch, (size_t)n);
@@ -3975,8 +3960,8 @@ static sl_res_bytes_str *sl_net_recv_u(int fd, int max, sl_until u) {
         return sl_net_err_bytes("timeout");
     if (max <= 0) max = 4096;
     unsigned char *scratch = (unsigned char *)sl_recv_buf_get((size_t)max);
-    /* Nothing GC-held lives across the wait below: the result is built
-     * once the bytes are in (sl_net_recv_bytes says why). */
+    /* Nothing is allocated before the wait below: the result is built
+     * once the bytes are in (sl_net_recv_bytes). */
     int epoch = sl_reactor_close_epoch(fd);
     for (;;) {
         ssize_t n = recv(fd, scratch, (size_t)max, 0);

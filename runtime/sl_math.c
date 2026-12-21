@@ -4,7 +4,7 @@
  * the type's suffix (sl_math_abs_i32, sl_math_sqrt_f64): codegen picks the
  * instance from the call's T (pkg_math/dispatch.c). They are static inline
  * and compute only, so a call is usually the instruction itself after
- * inlining (sqrt, a compare for min) and never a safepoint
+ * inlining (sqrt, a compare for min) and never a checkpoint
  * (native_is_leaf). The format* family at the end is the exception: it
  * builds a str.
  *
