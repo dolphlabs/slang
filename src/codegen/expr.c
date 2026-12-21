@@ -2,7 +2,6 @@
  * internal.h for the shared CG state and cross-file API. */
 
 #include "internal.h"
-#include "liveness.h"
 
 #include <string.h>
 

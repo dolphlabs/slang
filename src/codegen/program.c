@@ -3,7 +3,6 @@
 
 #include "internal.h"
 #include "../diag.h"
-#include "liveness.h"
 #include "../rtpath.h"
 
 #include <setjmp.h>
@@ -2658,8 +2657,6 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->loop_depth = 0;
     cg->break_len = 0;
     cg->switch_depth = 0;
-    cg->cur_break_live_set = NULL;
-    cg->cur_continue_live_set = NULL;
     cg->fn_ndefers = 0;
     cg->in_defer_cleanup = 0;
     var_scope_reset(cg);
@@ -3374,23 +3371,15 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
         exit(1); /* every error found was reported by cg_error */
     cg->dry_done = 1;
 
-    /* Tier 10: populate Expr.live_set (used by gen_call's call-site
-     * safepoint brackets) once, before the real gen_whole_program pass
-     * below reads it -- codegen never mutates live_set, so computing
-     * it once and letting the real run read the same already-computed
-     * data is safe. Must run here, after the dry run and before the
+    /* The analysis passes run here, after the dry run and before the
      * glob-bookkeeping reset just below: package-level (non-main)
      * globals only exist in cg->globs once emit_globals (called from
      * gen_whole_program) has registered them via glob_push, and a
      * function body referencing one of its own package's globals
      * (e.g. httpkit's find_blank_line reading the package-level `CR`)
-     * needs that to already be resolvable, exactly like the real
-     * gen_function pass just below will. Running it any earlier
-     * (before the dry run ever populates cg->globs at all) makes
-     * compute_liveness reject any such program with a spurious
-     * "undefined variable" -- caught by demo/main.sl specifically,
-     * which is exactly this shape (httpkit.sl's CR/LF/SPACE). */
-    compute_liveness(cg, pkgs, npkgs, main_index);
+     * needs that to already be resolvable. Running them any earlier
+     * rejects such a program with a spurious "undefined variable"
+     * (demo/main.sl, httpkit.sl's CR/LF/SPACE). */
     compute_escape(cg, pkgs, npkgs, main_index);
     compute_moves(cg, pkgs, npkgs, main_index);
     compute_mir(cg, pkgs, npkgs, main_index);

@@ -3,7 +3,6 @@
 
 #include "internal.h"
 #include "../diag.h"
-#include "liveness.h"
 
 #include <string.h>
 

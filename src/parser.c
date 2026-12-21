@@ -17,8 +17,7 @@ typedef struct {
      * parse_statement is about to return. Used by compound assignment to
      * hoist a side-effecting index into its own `let`. It has to land in
      * the enclosing block as a sibling, not nested inside the assignment:
-     * liveness/escape/move all assume a `let` appears directly in a
-     * Block ("internal: ST_LET reached live_stmt directly"). */
+     * escape and move analysis assume a `let` appears directly in a Block. */
     Stmt *pending;
 } Parser;
 
@@ -1855,10 +1854,8 @@ static Stmt *parse_return_stmt(Parser *p) {
  * loop is a semantic question, not a syntactic one, so it's not
  * checked here -- matches this parser's own established convention
  * (e.g. 'return' outside a function isn't rejected here either; see
- * gen_stmt's cg->in_function check in stmt.c). Checked independently
- * in both stmt.c's codegen and liveness.c's own walk, since neither
- * is guaranteed to run before the other in every code path
- * (--dump-liveness never invokes codegen at all). */
+ * gen_stmt's cg->in_function check in stmt.c). Checked in stmt.c's
+ * codegen. */
 static Stmt *parse_break_stmt(Parser *p) {
     Token *kw = advance(p); /* 'break' */
     expect(p, T_SEMI, "';'");

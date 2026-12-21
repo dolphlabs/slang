@@ -541,8 +541,8 @@ struct CG {
      * `break`, a switch entry a `goto` to that switch's end label.
      * The end label is only emitted when some break actually used it
      * (break_used), keeping -Wall clean. ST_CONTINUE targets the
-     * nearest loop entry. loop_depth/cur_loop_has_bp keep their
-     * existing loop-only meanings. switch_depth mirrors break_len's
+     * nearest loop entry. loop_depth keeps its loop-only meaning.
+     * switch_depth mirrors break_len's
      * switch entries for quick checks. */
     int *break_kind;
     char **break_end;
@@ -550,17 +550,6 @@ struct CG {
     int *break_var_base; /* cg->vars.count where the loop/switch body starts */
     int break_len, break_cap;
     int switch_depth;
-    /* break/continue, liveness.c side: opaque LiveSet* (same idiom as
-     * Expr.live_set/Stmt.backedge_live_set) for the innermost
-     * enclosing loop's own break/continue target. cur_break_live_set
-     * is "whatever's live after the whole loop" (solve_loop_fixpoint's
-     * own live_out parameter, constant across its fixpoint
-     * iterations); cur_continue_live_set is "whatever's live going
-     * into the next iteration" (the fixpoint's own per-iteration
-     * cur_out, updated each pass). Save/restored around solve_loop_
-     * fixpoint's own processing. */
-    void *cur_break_live_set;
-    void *cur_continue_live_set;
     char **nat_pkgs; /* names of natively-implemented imported packages */
     int nnat;
     int want_tls; /* set once a net.tls_* function is type-checked */
@@ -587,7 +576,6 @@ struct CG {
     int fn_ndefers;
     int fn_defer_cap;
     int in_defer_cleanup;
-    void *exit_live_set;
     int split_emit_mode; /* 0 = single-TU, 1 = rt_out, 2 = prog_out, 3 = dev_units */
     StrBuf *hdr;         /* shared header buffer when split_emit_mode == 3 */
     DevUnits *dev_units; /* sharded units output when split_emit_mode == 3 */
