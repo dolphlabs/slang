@@ -46,11 +46,10 @@ difference: an `ISO-8859-1` declaration).
 name, a comment holding `--`, or a control character is an `err`, never
 a broken document. Declare namespaces as attributes (`xmlns:p`).
 
-**Cost.** On a 3.5 MB RSS feed of 20,000 items, `parse` took 410-470 ms
-here, against about 150 ms for Go's `encoding/xml` into a generic tree and 89
-ms for Python's ElementTree (C expat). Most of the gap is the collector
-tracing a large tree as it grows. Parse documents of that size off the
-request path.
+**Cost.** On a 3.7 MB RSS feed of 20,000 items, `parse` took about 73 ms,
+against about 101 ms for Go's `encoding/xml` into a generic tree and 61 ms
+for Python's ElementTree (C expat), on an Apple M1 Pro (`bench/pkg/xml`).
+Parse documents of that size off the request path.
 
 ## API
 

@@ -36,8 +36,8 @@ expansion ratio is unbounded — 65 KB of gzip holds 64 MB of output, and
 that ratio goes much further — so a program that decompresses anything
 it did not itself produce is one hostile input away from the OOM killer.
 The ceiling is enforced *before* the allocation that would cross it, not
-by inspecting the result afterwards: rejecting a 64 MB bomb was measured
-at 3.9 MB peak RSS against a 0.86 MB baseline. A default here would be a
+by inspecting the result afterwards: rejecting a 64 MB bomb at a 1 MB
+limit was measured at 5.4 MB peak RSS against a 3.4 MB baseline (Linux). A default here would be a
 number nobody chose, applied at every call site that never thought about
 it.
 

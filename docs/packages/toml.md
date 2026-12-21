@@ -41,10 +41,9 @@ and seeded random and mutated ones.
 **Cost.** One pass over the bytes builds a tree that holds each value's
 JSON text, so nothing is decoded twice. A string with nothing to escape
 and a plain decimal integer are a single copy of their source. On a 1.1
-MB document of 6,000 tables, `to_json` took about 220 ms against about
-180 ms for Go's BurntSushi/toml decoding into `map[string]any` and about
-550 ms for Python's `tomllib` (Linux container; ratios, the host was
-throttled). A config file of a few KB parses in microseconds.
+MB document of 6,000 tables, `to_json` took about 33 ms against about
+48 ms for Go's BurntSushi/toml decoding into `map[string]any` and about
+140 ms for Python's `tomllib` (Apple M1 Pro, `bench/pkg/toml`). A config file of a few KB parses in microseconds.
 
 ## API
 

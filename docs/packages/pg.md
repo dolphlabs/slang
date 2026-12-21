@@ -102,9 +102,10 @@ names use the first column for structs and the last for maps, as JSON
 decoding does. Scalar row targets are rejected; declare a row struct.
 
 The hermetic `bench/pg_rows_as/main.sl` compares this with the previous
-Zokor JSON adapter on the same 1,000-row fixture. Intel macOS, ABBA x4:
-3.792 ms versus 0.263 ms median per conversion; 23,040 versus 3,671
-allocations and 1,864,778 versus 255,780 allocated bytes per conversion.
+Zokor JSON adapter on the same 1,000-row fixture. Apple M1 Pro, ABBA x4,
+twice: 1.462 ms versus 0.210 ms median per conversion; 21,038 versus 2,670
+allocations and 1,494,272 versus 166,718 allocated bytes per conversion
+(counted in a `--mem-verify` build).
 These measure mapping alone, excluding database and request latency.
 
 ##### Pool

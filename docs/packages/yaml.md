@@ -60,8 +60,8 @@ package follows the spec.
 **Cost.** One pass builds a tree of each value's JSON text; a one-line
 plain scalar, a quoted string without escapes and a plain integer are a
 single copy of their source. On a 1.1 MB document of 5,000 entries,
-`to_json` took about 230 ms against about 160 ms for Go's `gopkg.in/yaml.v3`
-decoding into `any` (Linux container; ratios, the host was throttled). A
+`to_json` took about 46 ms against about 60 ms for Go's `gopkg.in/yaml.v3`
+decoding into `any` (Apple M1 Pro, `bench/pkg/yaml`). A
 config file of a few KB parses in well under a millisecond.
 
 ## API
