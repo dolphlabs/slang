@@ -81,14 +81,12 @@ static void emit_layout_check(CG *cg) {
     emit_line(cg, "    }");
 }
 
-/* The memory-mode macros the runtime is compiled under. They change struct
- * layouts (sl_task carries a Tier 2 arena under SL_MEM_TRITIER), so every
- * translation unit of one program must see the same set: the single-file
- * prelude, and in a split --dev build both the runtime unit and the common
- * header the user units include. */
+/* The memory-mode macro the runtime is compiled under: SL_MEM_VERIFY, under
+ * --mem-verify, turns on the allocator's live-block counting (sl_mem.h,
+ * sl_rc.c, sl_arena.c). Every translation unit of one program must see the
+ * same setting: the single-file prelude, and in a split --dev build both the
+ * runtime unit and the common header the user units include. */
 static void emit_mem_mode_defines(CG *cg) {
-    emit_line(cg, "#define SL_MEM_TRITIER 1");
-    emit_line(cg, "#define SL_ORC_ENABLED 1");
     if (g_mem_verify)
         emit_line(cg, "#define SL_MEM_VERIFY 1");
 }

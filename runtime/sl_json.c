@@ -208,10 +208,8 @@ SL_API char *sl_jparse_string_raw(sl_jparser *p) {
     return buf ? buf : sl_strdup("");
 fail:
     /* the string built so far is nobody's once the input is rejected */
-#ifdef SL_MEM_TRITIER
     if (buf)
         sl_rc_free_block(buf);
-#endif
     return NULL;
 }
 
@@ -430,9 +428,7 @@ static sl_json_val *sl_jparse_value(sl_jparser *p) {
         sl_jskip_ws(p);
         if (sl_jnext(p) != ':') {
             sl_jerr(p, "expected ':' after object key");
-#ifdef SL_MEM_TRITIER
             sl_release_str(k);
-#endif
             goto fail;
         }
         sl_jreserve(f);
@@ -469,7 +465,6 @@ fail:
  * tracing collector it was garbage once the decode returned; under RC it
  * leaked whole, on every json.decode the direct decoder declined. */
 SL_API void sl_json_tree_free(sl_json_val *root) {
-#ifdef SL_MEM_TRITIER
     if (!root)
         return;
     size_t cap = 64, n = 0;
@@ -527,9 +522,6 @@ SL_API void sl_json_tree_free(sl_json_val *root) {
     sl_rt_preempt_disable();
     free(stack);
     sl_rt_preempt_enable();
-#else
-    (void)root;
-#endif
 }
 
 SL_API sl_json_val *sl_json_parse(const char *s, long long len, char **errmsg) {
@@ -592,9 +584,7 @@ SL_API char *sl_json_wrap_err(const char *ctx, char *inner) {
     /* Every caller replaces `inner` with the result (*err = wrap(.., *err)):
        a deep path's message was rebuilt once per level and each copy
        leaked, 2 MB for one 511-deep error. */
-#ifdef SL_MEM_TRITIER
     sl_release_str(inner);
-#endif
     return m;
 }
 
@@ -624,10 +614,8 @@ SL_API bool sl_json_dec_str(sl_json_val *v, const char **out, char **err) {
         return false;
     }
     *out = v->as.str;
-#ifdef SL_MEM_TRITIER
     /* The tree keeps its own reference (sl_json_tree_free releases it). */
     sl_retain_str(v->as.str);
-#endif
     return true;
 }
 
@@ -962,9 +950,7 @@ static bool sl_json_b64(const char *s, sl_bytes **out) {
         if (a < 0 || b1 < 0 ||
             (s[i + 2] != '=' && c < 0) || (s[i + 3] != '=' && d < 0) ||
             (s[i + 2] == '=' && s[i + 3] != '=')) {
-#ifdef SL_MEM_TRITIER
             sl_release(b); /* not base64: the half-filled bytes are nobody's */
-#endif
             return false;
         }
         unsigned v24 = ((unsigned)a << 18) | ((unsigned)b1 << 12) |
@@ -1404,10 +1390,8 @@ SL_API bool sl_jd_key(sl_jparser *p, const char **k, long long *klen) {
         if (!s) return false;
         /* A key with escapes is a copy, only compared: the parser keeps
            the latest and frees it (sl_jd_done). It leaked per key. */
-#ifdef SL_MEM_TRITIER
         if (p->key)
             sl_rc_free_block(p->key);
-#endif
         p->key = s;
         *k = s;
         *klen = (long long)strlen(s);
@@ -1418,11 +1402,9 @@ SL_API bool sl_jd_key(sl_jparser *p, const char **k, long long *klen) {
 /* What a direct decode leaves on its parser: the last escaped key, and an
  * error the tree decoder reports again if it is retried. */
 SL_API void sl_jd_done(sl_jparser *p) {
-#ifdef SL_MEM_TRITIER
     if (p->key)
         sl_rc_free_block(p->key);
     sl_release_str(p->err);
-#endif
     p->key = NULL;
     p->err = NULL;
 }
@@ -1551,9 +1533,7 @@ SL_API bool sl_jd_bytes(sl_jparser *p, sl_bytes **out) {
         return false;
     bool ok = sl_json_b64(s, out);
     /* the text is only read: the bytes are a decoded copy */
-#ifdef SL_MEM_TRITIER
     sl_release_str(s);
-#endif
     return ok;
 }
 
@@ -1574,9 +1554,7 @@ SL_API bool sl_jd_time(sl_jparser *p, long long *sec, long long *nsec) {
     }
     char *s = sl_jparse_string_raw(p);
     int parsed = s && sl_jt_parse(s, strlen(s), sec, nsec) == 0;
-#ifdef SL_MEM_TRITIER
     sl_release_str(s);
-#endif
     if (parsed)
         return true;
     p->pos = save;

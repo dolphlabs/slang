@@ -277,9 +277,7 @@ typedef struct sl_task {
                                 (runtime_net.c), so a ready task leaves it
                                 in O(1); `next` is its forward link */
     int on_wq;               /* on a reactor waiter list now */
-#ifdef SL_MEM_TRITIER
     sl_t2_arena t2_arena;    /* Tier 2 per-task bump-pointer arena */
-#endif
     int wait_fd;             /* the (fd, direction) of its reactor wait, */
     int wait_rw;             /* so leaving by deadline frees its slot */
     int wait_closed;         /* its fd was closed while it waited */
@@ -1374,21 +1372,14 @@ static void sl_cpu_detect(void) {
 #endif
 }
 
-/* A development build (slangc --dev) is compiled at -O0, whose frames are
- * several times bigger (a 21k-line service: 464 functions over 1 KB at -O0,
- * 22 at -O3). On non-glibc Linux (musl, used by static zig cc builds),
- * printf_core (vfprintf.c) allocates a 7,704-byte (0x1e18) stack frame on
- * entry, so an 8 KB initial task stack / 2 KB guard margin overflows the guard
- * page on any printf/snprintf/vsnprintf/fprintf call. Give both builds a
- * 32 KB initial stack and 16 KB guard margin while keeping glibc Linux and
- * macOS at 8192 / 2048. */
-#if defined(SL_TSAN) || defined(SL_MEM_TRITIER)
+/* A spawned task's first stack: 4 MB, for every build. It was 8 KB (32 KB
+ * for --dev and musl builds) under the tracing collector; the reference-
+ * counted model raised it to 256 KB (5432c17c), then to 4 MB (a134c0fa).
+ * Either of the old sizes is too small for what still runs with no
+ * checkpoint in between: an -O0 --dev frame is several times bigger (a
+ * 21k-line service: 464 functions over 1 KB at -O0, 22 at -O3), and musl's
+ * printf_core (vfprintf.c) takes a 7,704-byte frame on entry. */
 #define SL_TASK_INITIAL_STACK_SIZE 4194304
-#elif defined(SL_DEV_BUILD) || (defined(__linux__) && !defined(__GLIBC__))
-#define SL_TASK_INITIAL_STACK_SIZE 32768
-#else
-#define SL_TASK_INITIAL_STACK_SIZE 8192
-#endif
 #define SL_TASK_FAT_STACK_SIZE 16384
 /* dyld -- reached through dlopen when OpenSSL loads a provider -- needs
  * far more stack than OpenSSL's own frames do. Measured, not guessed:

@@ -533,9 +533,7 @@ SL_API char *sl_strings_escape_html(const char *s) {
         if (k) extra += (size_t)sl_html_len[k] - 1;
     }
     if (!extra) {
-#ifdef SL_MEM_TRITIER
         sl_retain_str((void *)s);
-#endif
         return (char *)s;
     }
     char *out = (char *)sl_alloc_uninit(n + extra + 1);
@@ -597,9 +595,7 @@ SL_API char *sl_strings_escape_js(const char *s) {
         } else outn += 1;
     }
     if (outn == n) {
-#ifdef SL_MEM_TRITIER
         sl_retain_str((void *)s);
-#endif
         return (char *)s;
     }
     static const char hex[] = "0123456789abcdef";

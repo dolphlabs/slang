@@ -131,11 +131,7 @@ static char *sl_enc_msg(char *buf, size_t bufn, const char *what,
  * write every byte of it, so they allocate the same shape directly. */
 /* A decoder's output is released when the input turns out to be invalid:
  * it leaked on every rejected input. */
-#ifdef SL_MEM_TRITIER
 #define SL_ENC_DROP(b) sl_release((void *)(b))
-#else
-#define SL_ENC_DROP(b) ((void)(b))
-#endif
 
 static sl_bytes *sl_enc_bytes_raw(long long n) {
     return sl_bytes_alloc(n);

@@ -68,7 +68,6 @@ typedef struct {
 #define SL_ELEM_RC    3
 /* SL_DEV_DECL_END */
 
-#ifdef SL_MEM_TRITIER
 /* What a container does to one slot's contents under reference counting.
  * SL_ELEM_RC: the slot is one RC pointer (str, bytes, a gc struct, a list,
  * a map). SL_ELEM_VAL + i (sl_mem.h): the slot is an RC value -- an opt,
@@ -137,9 +136,7 @@ static void sl_slots_op(int kind, size_t sz, unsigned char *base,
     for (long long i = from; i < to; i++)
         sl_slot_op(kind, sz, base + (size_t)i * sz, op);
 }
-#endif
 
-#ifdef SL_MEM_TRITIER
 /* A channel, a mutex and a join exist to be reached from more than one
  * task, so each is born shared (atomic counts). They used to be raw
  * blocks that nothing released: make_chan leaked two blocks, make_mutex
@@ -158,16 +155,11 @@ SL_API void sl_drop_chan(void *p) {
     }
     pthread_mutex_destroy(&c->mu);
 }
-#endif
 
 SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
     if (cap < 1) cap = 1;
-#ifdef SL_MEM_TRITIER
     sl_chan *c = (sl_chan *)sl_rc_alloc(sizeof(sl_chan), SL_TID_CHAN,
                                         SL_HDR_SHARED);
-#else
-    sl_chan *c = (sl_chan *)sl_alloc(sizeof(sl_chan));
-#endif
     c->buf = (unsigned char *)sl_alloc(elemsz * (size_t)cap);
     c->elemsz = elemsz;
     c->cap = cap;
@@ -436,19 +428,13 @@ typedef struct {
 } sl_mutex;
 /* SL_DEV_DECL_END */
 
-#ifdef SL_MEM_TRITIER
 SL_API void sl_drop_mutex(void *p) {
     pthread_mutex_destroy(&((sl_mutex *)p)->mu);
 }
-#endif
 
 SL_API sl_mutex *sl_mutex_new(void) {
-#ifdef SL_MEM_TRITIER
     sl_mutex *m = (sl_mutex *)sl_rc_alloc(sizeof(sl_mutex), SL_TID_MUTEX,
                                           SL_HDR_SHARED);
-#else
-    sl_mutex *m = (sl_mutex *)sl_alloc(sizeof(sl_mutex));
-#endif
     m->held = 0;
     m->owner = NULL;
     m->waiters = NULL;
@@ -892,12 +878,8 @@ _Static_assert(sizeof(sl_bytes) == 2 * sizeof(void *) &&
                offsetof(sl_bytes, ptr) == sizeof(void *),
                "bytes: ptr at a fixed offset");
 SL_API sl_bytes *sl_bytes_alloc(long long n) {
-#ifdef SL_MEM_TRITIER
     sl_bytes *b = (sl_bytes *)sl_rc_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1),
                                           SL_TID_BYTES, 0);
-#else
-    sl_bytes *b = (sl_bytes *)sl_alloc(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1));
-#endif
     b->len = n;
     b->ptr = (unsigned char *)(b + 1);
     return b;
@@ -906,12 +888,8 @@ SL_API sl_bytes *sl_bytes_alloc(long long n) {
 /* sl_bytes_alloc for data the caller fills in full at once: the data is
  * not cleared (sl_alloc_uninit), only the header is set. */
 SL_API sl_bytes *sl_bytes_alloc_uninit(long long n) {
-#ifdef SL_MEM_TRITIER
     sl_bytes *b = (sl_bytes *)sl_rc_alloc_uninit(
         sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1), SL_TID_BYTES, 0);
-#else
-    sl_bytes *b = (sl_bytes *)sl_alloc_uninit(sizeof(sl_bytes) + (size_t)(n > 0 ? n : 1));
-#endif
     b->len = n;
     b->ptr = (unsigned char *)(b + 1);
     return b;
@@ -1142,7 +1120,6 @@ _Static_assert(sizeof(sl_arr) == 5 * sizeof(long long),
 #define SL_ARR_STACK_BUF (-2)
 /* SL_DEV_DECL_END */
 
-#ifdef SL_MEM_TRITIER
 SL_API void sl_drop_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     if (a->data && a->buf_kind != SL_ARR_STACK_BUF) {
@@ -1168,14 +1145,9 @@ SL_API void sl_share_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     sl_slots_op(a->elem_is_ptr, a->esz, a->data, 0, a->len, SL_SLOT_SHARE);
 }
-#endif
 
 SL_API sl_arr *sl_arr_new(size_t esz, int elem_is_ptr) {
-#ifdef SL_MEM_TRITIER
     sl_arr *a = (sl_arr *)sl_rc_alloc(sizeof(sl_arr), SL_TID_ARR, 0);
-#else
-    sl_arr *a = (sl_arr *)sl_alloc(sizeof(sl_arr));
-#endif
     a->len = 0;
     a->cap = 0;
     a->data = NULL;
@@ -1188,7 +1160,6 @@ SL_API void sl_arr_reserve(sl_arr *a, long long need) {
     if (need <= a->cap) return;
     long long cap = a->cap ? a->cap : 8;
     while (cap < need) cap *= 2;
-#ifdef SL_MEM_TRITIER
     if (a->buf_kind == SL_ARR_STACK_BUF) {
         unsigned char *nw = (unsigned char *)sl_rc_alloc((size_t)cap * a->esz, 0, 0);
         if (a->len > 0 && a->data)
@@ -1200,12 +1171,6 @@ SL_API void sl_arr_reserve(sl_arr *a, long long need) {
     }
     a->data = (unsigned char *)sl_realloc_buf(a->data, (size_t)cap * a->esz);
     a->cap = cap;
-#else
-    sl_rt_preempt_disable();
-    a->data = (unsigned char *)sl_realloc_buf(a->data, (size_t)cap * a->esz);
-    a->cap = cap;
-    sl_rt_preempt_enable();
-#endif
 }
 
 SL_API_INLINE void *sl_arr_get(sl_arr *a, long long i, size_t esz, const char *at) {
@@ -1256,9 +1221,7 @@ SL_API sl_arr *sl_arr_slice(sl_arr *a, long long s, long long e) {
     if (e > s) {
         memcpy(r->data, a->data + (size_t)s * a->esz,
                (size_t)(e - s) * a->esz);
-#ifdef SL_MEM_TRITIER
         sl_slots_op(r->elem_is_ptr, r->esz, r->data, 0, e - s, SL_SLOT_RETAIN);
-#endif
     }
     r->len = e - s;
     return r;
@@ -1275,9 +1238,7 @@ SL_API sl_arr *sl_arr_concat(sl_arr *a, sl_arr *b) {
         memcpy(r->data + (size_t)a->len * a->esz, b->data,
                (size_t)b->len * b->esz);
     r->len = a->len + b->len;
-#ifdef SL_MEM_TRITIER
     sl_slots_op(r->elem_is_ptr, r->esz, r->data, 0, r->len, SL_SLOT_RETAIN);
-#endif
     return r;
 }
 
@@ -1359,7 +1320,6 @@ static unsigned char sl_map_tag(unsigned long long h) {
     return (unsigned char)(0x80 | (h >> 57));
 }
 
-#ifdef SL_MEM_TRITIER
 /* The op on every live entry's key and value. The order array runs to
  * olen and holds -1 where a key was deleted: walking [0, count) instead,
  * as this did, read order[] == -1 -- the word before the keys buffer --
@@ -1417,15 +1377,10 @@ SL_API void sl_visit_map(void *p, void (*cb)(void *, void *), void *ctx) {
 SL_API void sl_share_map(void *p) {
     sl_map_entries_op((sl_map *)p, SL_SLOT_SHARE);
 }
-#endif
 
 SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
                            int key_is_ptr, int val_is_ptr) {
-#ifdef SL_MEM_TRITIER
     sl_map *m = (sl_map *)sl_rc_alloc(sizeof(sl_map), SL_TID_MAP, 0);
-#else
-    sl_map *m = (sl_map *)sl_alloc(sizeof(sl_map));
-#endif
     m->count = 0;
     m->cap = 8;
     m->ksz = ksz;
@@ -1531,13 +1486,11 @@ static void sl_map_grow(sl_map *m) {
         m->order[m->count++] = (int)s;
     }
     m->olen = m->count;
-#ifdef SL_MEM_TRITIER
     if (ok)     sl_rc_free_block(ok);
     if (ov)     sl_rc_free_block(ov);
     if (ost)    sl_rc_free_block(ost);
     if (oorder) sl_rc_free_block(oorder);
     if (opos)   sl_rc_free_block(opos);
-#endif
     sl_rt_preempt_enable();
 }
 
@@ -1582,7 +1535,6 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
         sl_map_grow(m);
     long long s = sl_map_probe(m, k, h);
     if (s >= 0) {
-#ifdef SL_MEM_TRITIER
         /* An update: the caller handed the map a reference to the key and
            to the value (retained, or fresh). The map keeps the key it
            already has, so the incoming one's reference is released, and so
@@ -1591,7 +1543,6 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
         sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
                    SL_SLOT_DROP);
         sl_slot_op(m->key_is_ptr, m->ksz, (void *)k, SL_SLOT_DROP);
-#endif
         memcpy(m->vals + (size_t)s * m->vsz, v, m->vsz);
         sl_rt_preempt_enable();
         return;
@@ -1655,14 +1606,12 @@ SL_API void sl_map_del(sl_map *m, const void *k) {
         sl_rt_preempt_enable();
         return;
     }
-#ifdef SL_MEM_TRITIER
     /* The map's own references to the entry. The caller's key is only
        borrowed for the lookup. */
     sl_slot_op(m->key_is_ptr, m->ksz, m->keys + (size_t)s * m->ksz,
                SL_SLOT_DROP);
     sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
                SL_SLOT_DROP);
-#endif
     m->order[m->pos[s]] = -1;
     m->count--;
     if (m->count == 0)
@@ -1965,9 +1914,7 @@ SL_API void sl_fault_print(sl_fault f, int newline) {
         puts(s);
     else
         fputs(s, stdout);
-#ifdef SL_MEM_TRITIER
     sl_release_str(s); /* built to print, nobody else's */
-#endif
 }
 
 /* SL_DEV_DECL_BEGIN */
@@ -1984,7 +1931,6 @@ typedef struct {
 } sl_join;
 /* SL_DEV_DECL_END */
 
-#ifdef SL_MEM_TRITIER
 /* The join owns the task's result (or its panic message) until the last
  * reference goes: the spawner's handle, and the task's own until it has
  * finished (the spawn site retains, the trampoline or a panic releases;
@@ -2005,25 +1951,16 @@ SL_API void sl_drop_join(void *p) {
         pthread_mutex_destroy(&j->mu);
     }
 }
-#endif
 
 /* The finished task's reference to its join (sl_core.c's panic path; the
  * trampoline releases it in generated code). */
 static void sl_join_task_done(void *j) {
-#ifdef SL_MEM_TRITIER
     sl_release(j);
-#else
-    (void)j;
-#endif
 }
 
 SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
-#ifdef SL_MEM_TRITIER
     sl_join *j = (sl_join *)sl_rc_alloc(sizeof(sl_join), SL_TID_JOIN,
                                         SL_HDR_SHARED);
-#else
-    sl_join *j = (sl_join *)sl_alloc(sizeof(sl_join));
-#endif
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
     j->val = (unsigned char *)sl_alloc(valsz > 0 ? valsz : 1);
@@ -2036,12 +1973,8 @@ SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
  * directly after the mutex-free prefix and skips pthread_mutex_init. */
 SL_API sl_join *sl_join_new_inline(size_t valsz, int val_is_ptr) {
     size_t base = (offsetof(sl_join, mu) + 15) & ~(size_t)15;
-#ifdef SL_MEM_TRITIER
     sl_join *j = (sl_join *)sl_rc_alloc(base + (valsz > 0 ? valsz : 1),
                                         SL_TID_JOIN, 0);
-#else
-    sl_join *j = (sl_join *)sl_alloc(base + (valsz > 0 ? valsz : 1));
-#endif
     j->inline_only = 1;
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
@@ -2101,9 +2034,7 @@ static void sl_join_fail(void *jp, const char *msg) {
         } else {
             /* An RC block (sl_strdup): this was free(err), a free() of a
                pointer into the middle of an allocation. */
-#ifdef SL_MEM_TRITIER
             sl_release_str(err);
-#endif
         }
         return;
     }
@@ -2132,9 +2063,7 @@ SL_API int sl_join_wait(sl_join *j, void *out) {
         int ok = !j->panicked;
         if (ok && out && j->valsz) {
             memcpy(out, j->val, j->valsz);
-#ifdef SL_MEM_TRITIER
             sl_slot_op(j->val_is_ptr, j->valsz, out, SL_SLOT_RETAIN);
-#endif
         }
         return ok;
     }
@@ -2151,9 +2080,7 @@ SL_API int sl_join_wait(sl_join *j, void *out) {
         memcpy(out, j->val, j->valsz);
         /* The caller's own reference: the join keeps its, so a second
            join_wait reads the same live value. */
-#ifdef SL_MEM_TRITIER
         sl_slot_op(j->val_is_ptr, j->valsz, out, SL_SLOT_RETAIN);
-#endif
     }
     pthread_mutex_unlock(&j->mu);
     sl_rt_preempt_enable();
@@ -2163,9 +2090,7 @@ SL_API int sl_join_wait(sl_join *j, void *out) {
 SL_API char *sl_join_err(sl_join *j) {
     if (!j->err)
         return sl_strdup("task panicked");
-#ifdef SL_MEM_TRITIER
     sl_retain_str(j->err); /* the join keeps its own */
-#endif
     return j->err;
 }
 

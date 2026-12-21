@@ -1267,12 +1267,8 @@ SL_API sl_bytes *sl_crypto_hmac_sha512(sl_bytes *key, sl_bytes *message) {
  * once copied into the result, and on every error return. It was neither:
  * hkdf, seal and open each leaked their output buffer per call, with its
  * secret still in it. */
-#ifdef SL_MEM_TRITIER
 #define SL_CRYPTO_SCRATCH_DROP(p, n) \
     do { OPENSSL_cleanse((p), (size_t)(n)); sl_release((void *)(p)); } while (0)
-#else
-#define SL_CRYPTO_SCRATCH_DROP(p, n) OPENSSL_cleanse((p), (size_t)(n))
-#endif
 
 static sl_res_bytes_str *sl_crypto_hkdf(int which, const char *mdname,
                                         sl_bytes *ikm, sl_bytes *salt,

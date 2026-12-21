@@ -29,9 +29,7 @@ static sl_res_rawptr_str *sl_net_err_rawptr(const char *msg) {
  * failed handshake. */
 static sl_res_rawptr_str *sl_net_err_rawptr_take(char *msg) {
     sl_res_rawptr_str *r = sl_net_err_rawptr(msg);
-#ifdef SL_MEM_TRITIER
     sl_release_str(msg);
-#endif
     return r;
 }
 
@@ -746,16 +744,12 @@ static sl_res_rawptr_str *sl_net_tls_dial_u(const char *host, int port,
        is released with it. */
     if (!dr->ok) {
         sl_res_rawptr_str *er = sl_net_err_rawptr(dr->e);
-#ifdef SL_MEM_TRITIER
         sl_release_str((void *)dr->e);
         sl_release(dr);
-#endif
         return er;
     }
     int fd = (int)dr->v;
-#ifdef SL_MEM_TRITIER
     sl_release(dr);
-#endif
     sl_res_rawptr_str *r = sl_tls_client_on_fd(fd, host, ctxv, u);
     if (!r->ok) {
         sl_reactor_forget(fd);
