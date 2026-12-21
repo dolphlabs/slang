@@ -642,6 +642,7 @@ struct CG {
     int cur_fn_arena_mark;     /* >= 0 if current function has a Tier 2 arena mark */
     int uw_on;                 /* the function being generated registers owned locals (uw_register) */
     int uw_max;                /* slots its panic-unwind frame needs */
+    int uw_tmp_top;            /* slots open temporaries hold (uw_tmp_open) */
     int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
     DeferInfo **fn_defers;
@@ -1031,6 +1032,16 @@ void emit_scope_drops(CG *cg, int from);
  * frame once its rc_owned is set; emit what a return must do. */
 void uw_register(CG *cg, VarSym *v);
 void uw_leave(CG *cg);
+void uw_register_drop(CG *cg, const char *name);
+/* A call's temporary argument, released after it: registered in the frame
+   for the call (uw_tmp_open returns its slot index, or -1), dropped from it
+   with the release (uw_tmp_close, given the first index the call opened). */
+int uw_tmp_open(CG *cg, StrBuf *prelude, const char *cname, const char *t);
+char *uw_tmp_close(CG *cg, int first);
+/* uw_tmp_open for `cname` if `e` is a temporary the caller releases after
+   the call (rc_is_tmp), keeping the first index opened in *first. */
+void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
+                  const char *t, const char *cname);
 #define UW_LEAVE_MARK "/*SL_UW_LEAVE*/"
 #define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
 

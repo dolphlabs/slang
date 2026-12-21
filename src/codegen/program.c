@@ -2525,6 +2525,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     size_t uw_at = cg->out->len;
     cg->uw_on = 1;
     cg->uw_max = 0;
+    cg->uw_tmp_top = 0;
     /* A parameter is borrowed from the caller. One the body reassigns
        (buf = buf + b"x") holds, after that, a value nothing else owns:
        it takes its own reference on entry and is an owned local from then
@@ -2558,8 +2559,10 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     } else {
         cg->cur_fn_arena_mark = -1;
     }
-    for (int j = 0; j < f->nparams; j++)
+    for (int j = 0; j < f->nparams; j++) {
         emit_drop_flag(cg, f->params[j]);
+        uw_register_drop(cg, f->params[j]);
+    }
     cg->fn_ndefers = 0;
     cg->in_defer_cleanup = 0;
     defer_collect_fn_defers(cg, f->body);
@@ -2623,6 +2626,7 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->open_backedge_brackets = 0;
     cg->uw_on = 0;
     cg->uw_max = 0;
+    cg->uw_tmp_top = 0;
     cg->loop_depth = 0;
     cg->cur_loop_has_bp = 0;
     cg->break_len = 0;

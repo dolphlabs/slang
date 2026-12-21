@@ -1424,6 +1424,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "sl_arr *%s = &_sl_sarr%d;",
                       sanitize_ident(s->as.let.name), id);
             emit_drop_flag(cg, s->as.let.name);
+            uw_register_drop(cg, s->as.let.name);
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
                 lv->rc_owned = 3; /* frees a->data only if push() spilled to heap */
@@ -1483,6 +1484,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                           sanitize_ident(s->as.let.name), id);
             }
             emit_drop_flag(cg, s->as.let.name);
+            uw_register_drop(cg, s->as.let.name);
             StructDef *sd_stk = struct_find_canon(cg, w == TW_GC ? inner : t);
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv && sd_stk && (sd_stk->is_gc || w == TW_GC) &&
@@ -1505,6 +1507,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "%s %s = %s;", ctype_of(cg, t),
                       sanitize_ident(s->as.let.name), init);
             emit_drop_flag(cg, s->as.let.name);
+            uw_register_drop(cg, s->as.let.name);
             StructDef *sd_ar = struct_find_canon(cg, t);
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv && sd_ar && sd_ar->is_gc && struct_has_rc_fields(cg, sd_ar)) {
@@ -1532,6 +1535,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "%s %s = %s;", ctype_of(cg, t),
                   sanitize_ident(s->as.let.name), init);
         emit_drop_flag(cg, s->as.let.name);
+        uw_register_drop(cg, s->as.let.name);
         if (type_is_rc_managed(cg, t)) {
             VarSym *lv = var_find(cg, s->as.let.name);
             if (lv) {
@@ -3769,6 +3773,7 @@ static void gen_guard_else_body(CG *cg, Stmt *s, int gid, const char *acc) {
         emit_drop_flag(cg, s->as.guard_let.err_name);
         emit_line(cg, "%s %s = _sl_g%d%se;", ec,
                   sanitize_ident(s->as.guard_let.err_name), gid, acc);
+        uw_register_drop(cg, s->as.guard_let.err_name);
     }
     emit_failed_result_err(cg, s->as.guard_let.expr,
                            infer_type(cg, s->as.guard_let.expr), gid, acc,
@@ -3815,6 +3820,7 @@ static void gen_if_let(CG *cg, Stmt *s) {
     emit_drop_flag(cg, s->as.if_let.name);
     emit_line(cg, "%s %s = _sl_g%d%sv;", ctype_of(cg, inner),
               sanitize_ident(s->as.if_let.name), id, acc);
+    uw_register_drop(cg, s->as.if_let.name);
     VarSym *ilv = var_find(cg, s->as.if_let.name);
     if (ilv && type_is_rc_managed(cg, inner)) {
         ilv->rc_owned = 1;
@@ -3842,6 +3848,7 @@ static void gen_if_let(CG *cg, Stmt *s) {
             emit_drop_flag(cg, s->as.if_let.err_name);
             emit_line(cg, "%s %s = _sl_g%d%se;", ctype_of(cg, tev),
                       sanitize_ident(s->as.if_let.err_name), id, acc);
+            uw_register_drop(cg, s->as.if_let.err_name);
         }
         emit_failed_result_err(cg, s->as.if_let.expr, et, id, acc,
                                s->as.if_let.err_name);
@@ -3944,6 +3951,7 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         emit_drop_flag(cg, s->as.guard_let.name);
         emit_line(cg, "%s %s = _sl_g%d%sv;", ic,
                   sanitize_ident(s->as.guard_let.name), id, acc);
+        uw_register_drop(cg, s->as.guard_let.name);
         VarSym *glv = var_find(cg, s->as.guard_let.name);
         if (glv && type_is_rc_managed(cg, inner)) {
             glv->rc_owned = 1;

@@ -865,7 +865,14 @@ void emit_drop_flag(CG *cg, const char *name) {
     if (!v || !v->drop)
         return;
     emit_line(cg, "int %s = 1;", drop_flag(name));
-    uw_register(cg, v);
+}
+
+/* A local with a drop flag, now declared: its panic-unwind slot. Called
+   after the declaration, which some sites emit after the flag. */
+void uw_register_drop(CG *cg, const char *name) {
+    VarSym *v = local_of(cg, name);
+    if (v && v->drop)
+        uw_register(cg, v);
 }
 
 void emit_drop_overwrite(CG *cg, const char *name) {
@@ -1000,6 +1007,16 @@ int expr_is_rc_fresh(Expr *e) {
  * is never dropped twice or after its C variable is gone; a return unlinks
  * the frame. gen_function declares the record, sized to the deepest slot,
  * only if something was registered. */
+/* The next free slot: above every registered local in scope and every
+   temporary open around the code being generated. */
+static int uw_next_slot(CG *cg) {
+    int d = cg->uw_tmp_top;
+    for (int i = 0; i < cg->vars.count; i++)
+        if (cg->vars.items[i].uw_idx >= d)
+            d = cg->vars.items[i].uw_idx + 1;
+    return d;
+}
+
 /* The SL_UW_DROP_BASE kind dropping a local of type `ty` (`stack`: an own
    box on the frame, its memory not freed): one generated function per
    (type, stack), emitted with the element table (emit_elem_ops_table). */
@@ -1042,10 +1059,7 @@ void uw_register(CG *cg, VarSym *v) {
     } else {
         return;
     }
-    int d = 0;
-    for (int i = 0; i < cg->vars.count; i++)
-        if (cg->vars.items[i].uw_idx >= d)
-            d = cg->vars.items[i].uw_idx + 1;
+    int d = uw_next_slot(cg);
     v->uw_idx = d;
     if (d + 1 > cg->uw_max)
         cg->uw_max = d + 1;
@@ -1054,6 +1068,51 @@ void uw_register(CG *cg, VarSym *v) {
                       "SL_SELF()->uw_top = &_sl_uw; _sl_uw.on = 1; }");
     emit_line(cg, "_sl_uws[%d] = (sl_uw_slot){ (void *)&%s, %d, %s }; _sl_uw.n = %d;",
               d, sanitize_ident(v->name), kind, size, d + 1);
+}
+
+int uw_tmp_open(CG *cg, StrBuf *prelude, const char *cname, const char *t) {
+    if (!cg->uw_on)
+        return -1;
+    int kind;
+    const char *size;
+    if (type_is_rc_managed(cg, t)) {
+        kind = 3;
+        size = "(uint32_t)sizeof(void *)";
+    } else if (type_is_rc_value(cg, t)) {
+        kind = elem_trace_flag(cg, t);
+        if (kind < CG_SL_ELEM_VAL)
+            return -1;
+        size = xasprintf("(uint32_t)sizeof(%s)", ctype_of(cg, t));
+    } else {
+        return -1;
+    }
+    int k = uw_next_slot(cg);
+    cg->uw_tmp_top = k + 1;
+    if (k + 1 > cg->uw_max)
+        cg->uw_max = k + 1;
+    if (k == 0)
+        sb_append(prelude, "if (!_sl_uw.on) { _sl_uw.prev = SL_SELF()->uw_top; "
+                           "SL_SELF()->uw_top = &_sl_uw; _sl_uw.on = 1; } ");
+    sb_append(prelude, xasprintf("_sl_uws[%d] = (sl_uw_slot){ (void *)&%s, %d, %s }; "
+                                 "_sl_uw.n = %d; ",
+                                 k, cname, kind, size, k + 1));
+    return k;
+}
+
+void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
+                  const char *t, const char *cname) {
+    if (!rc_is_tmp(cg, e, t) || cname[0] != '_')
+        return;
+    int k = uw_tmp_open(cg, prelude, cname, t);
+    if (k >= 0 && *first < 0)
+        *first = k;
+}
+
+char *uw_tmp_close(CG *cg, int first) {
+    if (first < 0)
+        return xstrdup("");
+    cg->uw_tmp_top = first;
+    return xasprintf("_sl_uw.n = %d; ", first);
 }
 
 /* Before a return: unlink the frame. A marker until the body is done,

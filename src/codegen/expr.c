@@ -1199,6 +1199,7 @@ char *gen_call(CG *cg, Expr *e) {
         sb_init(&pre);
         sb_init(&post);
         int ntmp = 0;
+        int uw_first = -1;
         for (int i = 0; i < e->as.call.nargs; i++) {
             Expr *a = e->as.call.args[i];
             /* Asked by name first: inferring an argument before its
@@ -1213,10 +1214,13 @@ char *gen_call(CG *cg, Expr *e) {
             sb_append(&pre, xasprintf("%s %s = %s; ", ctype_of(cg, at), tn,
                                       gen_expr(cg, a)));
             sb_append(&post, rc_tmp_release(cg, a, at, tn));
+            uw_tmp_track(cg, &pre, &uw_first, a, at, tn);
             a->c_tmp = tn;
             ntmp++;
         }
         char *r = gen_builtin_call(cg, e, &handled);
+        if (uw_first >= 0)
+            sb_append(&post, uw_tmp_close(cg, uw_first));
         for (int i = 0; i < e->as.call.nargs; i++)
             e->as.call.args[i]->c_tmp = NULL;
         if (handled && ntmp) {
@@ -1585,6 +1589,7 @@ have_sig:;
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
     int ambient_mark = cg->ambient_count;
+    int uw_first = -1;
     for (int i = 0; i < nargs; i++) {
         const char *pt = sig->param_slang[argi + i];
         const char *saved = expect_push(cg, pt);
@@ -1607,9 +1612,17 @@ have_sig:;
                                                       rc_release_fn(pt), names[i]));
                 else if (type_is_rc_value(cg, pt))
                     sb_append(&rc_epilogue, rc_val_op_str(cg, names[i], pt, 0));
+                /* held until the call returns: a panic in it drops it */
+                if (names[i][0] == '_') {
+                    int k = uw_tmp_open(cg, &prelude, names[i], pt);
+                    if (k >= 0 && uw_first < 0)
+                        uw_first = k;
+                }
             }
         }
     }
+    if (uw_first >= 0)
+        sb_append(&rc_epilogue, uw_tmp_close(cg, uw_first));
     StrBuf sb;
     sb_init(&sb);
     char *mangled = callee ? callee
@@ -1714,6 +1727,7 @@ char *gen_method(CG *cg, Expr *e) {
     int ambient_mark = cg->ambient_count;
     StrBuf prelude;
     sb_init(&prelude);
+    int uw_first = -1;
 
     char *selfexpr = NULL;
     char *callee = NULL;
@@ -1728,6 +1742,7 @@ char *gen_method(CG *cg, Expr *e) {
         callee = xasprintf("((%s)%s%s)", rtmp, struct_access(cg, recv_t),
                            sanitize_ident(name));
         sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
+        uw_tmp_track(cg, &prelude, &uw_first, recv, recv_t, rtmp);
     } else {
         char *si = NULL, *ri = NULL;
         TypeWrap sw = type_wrap(sig->param_slang[0], &si);
@@ -1778,6 +1793,7 @@ char *gen_method(CG *cg, Expr *e) {
                                           recv_t, gen_expr(cg, recv), recv,
                                           &prelude);
                 sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
+                uw_tmp_track(cg, &prelude, &uw_first, recv, recv_t, rtmp);
                 if (rw == TW_NONE)
                     selfexpr = xasprintf("(&(%s))", rtmp);
                 else
@@ -1790,6 +1806,7 @@ char *gen_method(CG *cg, Expr *e) {
                                       &prelude);
             selfexpr = maybe_cast(cg, sig->param_slang[0], recv_t, rtmp);
             sb_append(&rc_epilogue, rc_tmp_release(cg, recv, recv_t, rtmp));
+            uw_tmp_track(cg, &prelude, &uw_first, recv, recv_t, rtmp);
         }
         free(si);
         free(ri);
@@ -1810,9 +1827,15 @@ char *gen_method(CG *cg, Expr *e) {
         TypeWrap tw = type_wrap(pt, &tw_in);
         free(tw_in);
         if (!sig->is_extern && tw != TW_OWN)
+        {
             sb_append(&rc_epilogue,
                       rc_tmp_release(cg, e->as.method.args[i], pt, names[i]));
+            uw_tmp_track(cg, &prelude, &uw_first, e->as.method.args[i], pt,
+                         names[i]);
+        }
     }
+    if (uw_first >= 0)
+        sb_append(&rc_epilogue, uw_tmp_close(cg, uw_first));
 
     StrBuf sb;
     sb_init(&sb);
@@ -2080,6 +2103,13 @@ char *gen_index(CG *cg, Expr *e) {
         /* A temporary key (m["p" + to_str(i)]) is only looked up. */
         char *krel = rc_tmp_release(cg, e->as.index.index, k,
                                     xasprintf("_sl_k%d", id));
+        if (krel[0]) {
+            /* a missing key panics while the temporary key is held */
+            int uw_first = -1;
+            uw_tmp_track(cg, &prelude, &uw_first, e->as.index.index, k, ix);
+            if (uw_first >= 0)
+                krel = xasprintf("%s%s", krel, uw_tmp_close(cg, uw_first));
+        }
         if (krel[0])
             return xasprintf(
                 "({ %s%s _sl_k%d = %s; void *_sl_p%d = sl_map_get(%s, "
@@ -2768,6 +2798,9 @@ char *gen_expr(CG *cg, Expr *e) {
         sb_append(&b, xasprintf("({ %s %s = %s; %s %s = {0}; ",
                                 ctype_of(cg, st), svname, sv,
                                 ctype_of(cg, t), tname));
+        /* an arm can panic while a temporary scrutinee is held */
+        int uw_sv = -1;
+        uw_tmp_track(cg, &b, &uw_sv, e->as.switch_expr.scrut, st, svname);
         int tagged = is_tagged_enum(cg, st);
         EnumDef *ed = tagged ? enum_find_canon(cg, st) : NULL;
         for (int i = 0; i < e->as.switch_expr.ncases; i++) {
@@ -2835,6 +2868,8 @@ char *gen_expr(CG *cg, Expr *e) {
         /* A fresh scrutinee is released once an arm has taken its own
            reference to anything it returns (switch_arm_owned). */
         sb_append(&b, rc_tmp_release(cg, e->as.switch_expr.scrut, st, svname));
+        if (uw_sv >= 0)
+            sb_append(&b, uw_tmp_close(cg, uw_sv));
         sb_append(&b, xasprintf("%s; })", tname));
         return b.data;
     }
