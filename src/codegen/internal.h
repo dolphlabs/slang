@@ -565,28 +565,10 @@ struct CG {
     int collect_errors; /* dry run: an error in one function is reported and
                            the next is still checked (gen_function_checked) */
     int tmp_id;
-    /* Tier 10: how many loop back-edge safepoint brackets (stmt.c's
-     * emit_backedge_enter) are currently open in the C block ST_RETURN
-     * is about to emit a "return" from -- see ST_RETURN's own comment.
-     * Always balanced within a single function by construction
-     * (incremented/decremented symmetrically around each loop body),
-     * so no explicit per-function reset is needed, same as
-     * ambient_count. */
-    int open_backedge_brackets;
-    int last_backedge_id; /* the _sl_bpN id emit_backedge_enter last opened */
-    /* break/continue: cur_loop_has_bp tracks the INNERMOST enclosing
-     * loop's own bracket only (not the cumulative open_backedge_
-     * brackets count above, which return still uses unchanged) --
-     * break/continue must close exactly the loop they target, never
-     * an outer loop's still-needed bracket. loop_depth is codegen's
-     * own "am I inside a loop at all" check (independent of
-     * liveness.c's parallel cur_break_live_set/cur_continue_live_set
-     * check below -- neither pass is guaranteed to run before the
-     * other in every code path, see stmt.c's ST_BREAK/ST_CONTINUE).
-     * Both save/restored around each loop's own body processing,
-     * exactly like cg->expect/cg->cur_ret already are. */
+    /* Whether codegen is inside a loop at all: break/continue outside
+     * one are errors. Saved and restored around each loop's body, like
+     * cg->expect and cg->cur_ret. */
     int loop_depth;
-    int cur_loop_has_bp;
     /* The loop whose leaf eligibility stmt.c is deciding, so a `+` can
      * tell numeric operands from a concat without infer_type: the body
      * names every binding that could shadow an outer variable, and a

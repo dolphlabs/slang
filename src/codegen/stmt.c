@@ -924,56 +924,14 @@ void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
     cg->ambient_count = ambient_mark;
 }
 
-/* A loop's back edge: the preemption sample. Returns whether it opened a
- * safepoint bracket the loop must close, which it never does now -- RC
- * values need no rooting across a yield; the bracket rooted live GC
- * pointers for the tracing collector. */
-static int emit_backedge_enter(CG *cg, void *backedge_live_set,
-                                int direct_yield_ok, int edge_id,
-                                const char *extra_root) {
-    (void)backedge_live_set;
-    (void)extra_root;
+/* A loop's back edge: the preemption sample, one check in
+ * SL_PREEMPT_SAMPLE_MASK + 1 iterations, when the loop keeps a counter
+ * (edge_id) and may yield directly. */
+static void emit_backedge_sample(CG *cg, int direct_yield_ok, int edge_id) {
     if (direct_yield_ok && edge_id > 0)
         emit_line(cg, "if ((++_sl_ec%d & SL_PREEMPT_SAMPLE_MASK) == 0) "
                       "sl_rt_maybe_yield();",
                   edge_id);
-    return 0;
-}
-
-/* A bracket hoisted around a loop snapshots its roots' VALUES once, but
- * the body reassigns them: `for line in lines { body = body + line; }`
- * leaves the bracket holding the first `body`. Any check-in that relies
- * on that bracket alone -- the loop's own sampled yield, or a collection
- * run by another worker while this task is yielded -- then sweeps the
- * live string (a segfault or a silently truncated result). So the loop
- * copies the current values into the hoisted array, in the order the
- * bracket built it, right before each of its own check-ins: the sampled
- * yield, one iteration in SL_PREEMPT_SAMPLE_MASK + 1. Check-ins inside
- * the body open their own brackets of current values and need nothing. */
-static void emit_roots_refresh(CG *cg, void *backedge_live_set,
-                               const char *extra_root, const char *array) {
-    int nnames = live_set_nnamed(backedge_live_set);
-    int n = extra_root ? 1 : 0;
-    for (int i = 0; i < nnames; i++)
-        n += count_named_gc_roots(cg, live_set_named(backedge_live_set, i));
-    if (n == 0)
-        return;
-    int id = cg->tmp_id++;
-    StrBuf roots;
-    sb_init(&roots);
-    sb_append(&roots, xasprintf("{ void *_sl_rf%d[] = { ", id));
-    int wrote = 0;
-    for (int i = 0; i < nnames; i++)
-        append_named_gc_roots(cg, &roots, live_set_named(backedge_live_set, i),
-                              &wrote);
-    if (extra_root) {
-        if (wrote++)
-            sb_append(&roots, ", ");
-        sb_append(&roots, xasprintf("(void *)%s", extra_root));
-    }
-    sb_append(&roots, xasprintf("}; memcpy(%s, _sl_rf%d, sizeof(_sl_rf%d)); }",
-                                array, id, id));
-    emit_line(cg, "%s", roots.data);
 }
 
 /* A loop whose condition and body are leaves that allocate nothing
@@ -2260,11 +2218,9 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         emit_line(cg, "while (%s) {", strip_outer_parens(cond));
         cg->indent++;
-        int has_bp;
         /* A scalar loop's only code here is its sampled yield. */
         emit_poll_if(cg, scalar && quiet);
-        has_bp = emit_backedge_enter(cg, s->backedge_live_set, poll,
-                                     eid, NULL);
+        emit_backedge_sample(cg, poll, eid);
         emit_poll_endif(cg, scalar && quiet);
         int loop_am = -1;
         if (loop_block_has_arena(s->as.while_stmt.body)) {
@@ -2273,8 +2229,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         cg->loop_depth++;
         break_push(cg, 0, NULL, loop_am);
-        int saved_loop_bp = cg->cur_loop_has_bp;
-        cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
         {
             int from = cg->vars.count;
@@ -2287,11 +2241,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
-        cg->cur_loop_has_bp = saved_loop_bp;
-        if (has_bp) {
-            cg->open_backedge_brackets--;
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        }
         cg->indent--;
         emit_line(cg, "}");
         break;
@@ -2346,10 +2295,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "for (long long %s = %s; %s %s %s; %s++) {", vname,
                   start, vname, op, endvar, vname);
         cg->indent++;
-        int has_bp;
         emit_poll_if(cg, scalar && quiet);
-        has_bp = emit_backedge_enter(cg, s->backedge_live_set, 1, eid,
-                                     NULL);
+        emit_backedge_sample(cg, 1, eid);
         emit_poll_endif(cg, scalar && quiet);
         int loop_am = -1;
         if (loop_block_has_arena(s->as.for_stmt.body)) {
@@ -2358,8 +2305,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         cg->loop_depth++;
         break_push(cg, 0, NULL, loop_am);
-        int saved_loop_bp = cg->cur_loop_has_bp;
-        cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
         {
             int from = cg->vars.count;
@@ -2372,11 +2317,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
-        cg->cur_loop_has_bp = saved_loop_bp;
-        if (has_bp) {
-            cg->open_backedge_brackets--;
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        }
         cg->indent--;
         emit_line(cg, "}");
         cg->indent--;
@@ -2421,31 +2361,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_it%d->len; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "%s %s = (*(%s *)(void *)sl_arr_at(_sl_it%d, "
@@ -2458,20 +2378,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (it_owned) {
                 emit_scope_drops(cg, it_base);
                 cg->vars.count = it_base;
@@ -2501,31 +2414,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_bt%d->len; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)_sl_bt%d->ptr[_sl_i%d];",
@@ -2537,20 +2430,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (bt_owned) {
                 emit_scope_drops(cg, bt_base);
                 cg->vars.count = bt_base;
@@ -2573,32 +2459,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "char *_sl_bt%d = (char *)(%s);", id, iter);
-            char *iter_root = xasprintf("_sl_bt%d", id);
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_bt%d[_sl_i%d]; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)(unsigned char)_sl_bt%d[_sl_i%d];",
@@ -2610,20 +2475,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             cg->indent--;
             emit_line(cg, "}");
             var_scope_pop(cg);
@@ -2655,32 +2513,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            char *iter_root = xasprintf("_sl_m%d", id);
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_m%d->olen; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             /* -1 is a deleted key's gap (sl_map's order array). */
             emit_line(cg, "long long _sl_slot%d = _sl_m%d->order[_sl_i%d];",
                       id, id, id);
@@ -2700,20 +2537,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (mit_owned) {
                 emit_scope_drops(cg, mit_base);
                 cg->vars.count = mit_base;
@@ -2758,8 +2588,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (!s->as.ret.value) {
             if (cg->cur_ret)
                 cg_error(s->line, "missing return value");
-            for (int i = 0; i < cg->open_backedge_brackets; i++)
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, NULL, NULL);
             emit_scope_drops(cg, 0);
             uw_leave(cg);
@@ -2804,8 +2632,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
                 }
             }
-            for (int i = 0; i < cg->open_backedge_brackets; i++)
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
             emit_defers_exit(cg, cg->cur_ret, "_sl_rv");
             emit_scope_drops(cg, 0);
             uw_leave(cg);
@@ -2840,8 +2666,6 @@ void gen_stmt(CG *cg, Stmt *s) {
          * iteration's bracket is a fresh stack-allocated sl_safepoint,
          * so leaving it open across a jump out of the loop dangles it
          * the moment this C block's stack space is reused. */
-        if (cg->cur_loop_has_bp)
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* Every local declared in the loop body, not only the innermost
            block's: `let p = m[k]; if c { break; }` leaked p. */
         emit_scope_drops(cg, cg->break_var_base[top]);
@@ -2854,8 +2678,6 @@ void gen_stmt(CG *cg, Stmt *s) {
     case ST_CONTINUE: {
         if (cg->loop_depth == 0)
             cg_error(s->line, "'continue' outside a loop");
-        if (cg->cur_loop_has_bp)
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* Every local declared since the nearest loop's body began (see
            ST_BREAK). */
         for (int k = cg->break_len - 1; k >= 0; k--) {

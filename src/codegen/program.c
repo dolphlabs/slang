@@ -2651,13 +2651,11 @@ static void cg_reset_after_error(CG *cg, int indent) {
     cg->expect = NULL;
     cg->in_function = 0;
     cg->in_leaf_fn = 0;
-    cg->open_backedge_brackets = 0;
     cg->uw_on = 0;
     cg->uw_max = 0;
     cg->uw_tmp_top = 0;
     cg->uw_defer = 0;
     cg->loop_depth = 0;
-    cg->cur_loop_has_bp = 0;
     cg->break_len = 0;
     cg->switch_depth = 0;
     cg->cur_break_live_set = NULL;
