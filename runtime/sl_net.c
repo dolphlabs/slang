@@ -1648,28 +1648,21 @@ static void sl_dns_free(void *p) {
 }
 
 static sl_res__str__str *sl_net_dns_ok(sl_arr *values) {
-    void *roots[1] = {values};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     r->ok = true;
     r->v = values;
-    sl_rt_safepoint_exit();
     return r;
 }
 
 static sl_res__str__str *sl_net_dns_err(const char *message) {
-    void *roots[1] = {NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
-    roots[0] = r;
     r->ok = false;
     char *text = sl_strdup(message);
     sl_rt_preempt_disable();
     r->e = text;
     sl_rt_preempt_enable();
-    sl_rt_safepoint_exit();
     return r;
 }
 
@@ -1701,14 +1694,11 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
 
     const char *parse_error = NULL;
     sl_arr *values = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-    void *roots[2] = {values, NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 2);
+    sl_rt_checkpoint();
     if (qtype == ns_t_srv) {
         sl_dns_srv_record *records = (sl_dns_srv_record *)
             sl_dns_malloc(sizeof(sl_dns_srv_record) * SL_DNS_MAX_SRV_RECORDS);
         if (!records) {
-            sl_rt_safepoint_exit();
             sl_dns_free(packet);
             return sl_net_dns_err("DNS resolver allocation failure");
         }
@@ -1734,7 +1724,6 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
                     break;
                 }
                 char *value = sl_strdup(text);
-                roots[1] = value;
                 sl_arr_push(values, &value, sizeof(value));
             }
             if (count == 0) {
@@ -1743,7 +1732,6 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
             }
         }
         sl_dns_free(records);
-        sl_rt_safepoint_exit();
         sl_dns_free(packet);
         if (!valid) return sl_net_dns_err(parse_error);
         return sl_net_dns_ok(values);
@@ -1756,7 +1744,6 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
     if (!records || !storage) {
         sl_dns_free(records);
         sl_dns_free(storage);
-        sl_rt_safepoint_exit();
         sl_dns_free(packet);
         return sl_net_dns_err("DNS resolver allocation failure");
     }
@@ -1769,13 +1756,11 @@ static sl_res__str__str *sl_net_dns_query(const char *name, int qtype,
     if (valid) {
         for (size_t i = 0; i < count; i++) {
             char *value = sl_strdup(records[i].value);
-            roots[1] = value;
             sl_arr_push(values, &value, sizeof(value));
         }
     }
     sl_dns_free(records);
     sl_dns_free(storage);
-    sl_rt_safepoint_exit();
     sl_dns_free(packet);
     if (!valid) return sl_net_dns_err(parse_error);
     return sl_net_dns_ok(values);
@@ -5259,41 +5244,29 @@ SL_API sl_peer sl_link_peer(sl_link *l) {
  * Unix SOCK_DGRAM, socketpair, and SCM_RIGHTS FD passing. ---- */
 
 static sl_res_str_str *sl_net_ok_str(const char *s) {
-    void *roots[1] = {NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     const char *dup = sl_strdup(s ? s : "");
-    roots[0] = (void *)dup;
     sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = true;
     r->v = dup;
-    sl_rt_safepoint_exit();
     return r;
 }
 
 static sl_res_str_str *sl_net_err_str(const char *msg) {
-    void *roots[1] = {NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     const char *dup = sl_strdup(msg ? msg : "error");
-    roots[0] = (void *)dup;
     sl_res_str_str *r = (sl_res_str_str *)sl_alloc(sizeof(sl_res_str_str));
     r->ok = false;
     r->e = dup;
-    sl_rt_safepoint_exit();
     return r;
 }
 
 static sl_res__i32__str *sl_net_err_i32_arr(const char *msg) {
-    void *roots[1] = {NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     const char *dup = sl_strdup(msg ? msg : "error");
-    roots[0] = (void *)dup;
     sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(sizeof(sl_res__i32__str));
     r->ok = false;
     r->e = dup;
-    sl_rt_safepoint_exit();
     return r;
 }
 
@@ -5557,26 +5530,18 @@ SL_API sl_res__bytes__str *sl_net_recv_batch_until(int fd, int max_msgs,
     }
 #endif
 
-    void *roots[3] = {NULL, NULL, NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 3);
+    sl_rt_checkpoint();
     sl_arr *out = sl_arr_new(sizeof(sl_bytes *), SL_ELEM_RC);
-    roots[0] = out;
     for (int i = 0; i < got; i++) {
         sl_bytes *data = sl_net_recv_bytes(bufs + (size_t)i * (size_t)max_bytes,
                                            (long long)lens[i]);
-        roots[1] = data;
         sl_bytes *addr = sl_udp_addr_bytes(&addrs[i], addrlens[i]);
-        roots[2] = addr;
         sl_arr_push(out, &data, sizeof(sl_bytes *));
         sl_arr_push(out, &addr, sizeof(sl_bytes *));
-        roots[1] = NULL;
-        roots[2] = NULL;
     }
     sl_res__bytes__str *r = (sl_res__bytes__str *)sl_alloc(sizeof(sl_res__bytes__str));
     r->ok = true;
     r->v = out;
-    sl_rt_safepoint_exit();
 
     free(bufs); free(addrs); free(addrlens); free(lens);
     return r;
@@ -5629,11 +5594,8 @@ SL_API sl_res__i32__str *sl_net_unix_pair(void) {
         fcntl(fds[i], F_SETFD, FD_CLOEXEC);
         sl_net_set_nonblocking(fds[i]);
     }
-    void *roots[1] = {NULL};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     sl_arr *arr = sl_arr_new(sizeof(int32_t), SL_ELEM_NOPTR);
-    roots[0] = arr;
     int32_t a = (int32_t)fds[0];
     int32_t b = (int32_t)fds[1];
     sl_arr_push(arr, &a, sizeof(int32_t));
@@ -5641,7 +5603,6 @@ SL_API sl_res__i32__str *sl_net_unix_pair(void) {
     sl_res__i32__str *r = (sl_res__i32__str *)sl_alloc(sizeof(sl_res__i32__str));
     r->ok = true;
     r->v = arr;
-    sl_rt_safepoint_exit();
     return r;
 }
 

@@ -6,8 +6,7 @@
  * Why native rather than slang over `extern fn`: an extern call reaches
  * libm through an asm label (sl_x_sqrt __asm__("sqrt")), which C
  * compilers do not recognize as the builtin, so sqrt was a real call
- * instead of one instruction, never constant-folded or vectorized; and a
- * call with a live GC value in scope paid a safepoint bracket. Here every
+ * instead of one instruction, never constant-folded or vectorized. Here every
  * function except the format* family is a leaf (native_is_leaf): the C
  * reads its arguments, never allocates and never parks.
  *

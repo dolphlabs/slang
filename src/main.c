@@ -20,7 +20,6 @@
 #include "lexer.h"
 #include "parser.h"
 #include "codegen.h"
-#include "codegen/liveness.h"
 #include "codegen/mir.h"
 #include "rtpath.h"
 #include "project.h"
@@ -46,7 +45,7 @@ static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
           "              [--run] [--dev] [--race] [--asan] [--mem-verify]\n"
-          "              [--json] [--dump-liveness] [--dump-mir]\n"
+          "              [--json] [--dump-mir]\n"
           "       --target <t>: target triple or alias (linux-amd64, linux-arm64,\n"
           "                     linux-amd64-gnu, linux-arm64-gnu, darwin-arm64, darwin-amd64);\n"
           "                     also SLANG_TARGET\n"
@@ -90,8 +89,7 @@ static int static_build = 0;
 static int mem_verify = 0;
 
 static int build(const char *input, const char *outname, int emit_c,
-                 int keep_c, int run, int want_liveness_dump,
-                 int want_mir_dump);
+                 int keep_c, int run, int want_mir_dump);
 
 /* ---- slangc new -----------------------------------------------------
  *
@@ -897,7 +895,7 @@ static int cmd_test(int argc, char **argv) {
     loader_set_test_target(treal);
     frame_cache_test_key = xasprintf("%s\n%s", treal, filter ? filter : "");
     setenv("SLANG_TEST_RUNNER", "1", 1);
-    int rc = build(runner_src, runner_bin, 0, keep, 1, 0, 0);
+    int rc = build(runner_src, runner_bin, 0, keep, 1, 0);
 
     char gen[PATH_MAX];
     snprintf(gen, sizeof(gen), "%s.gen.c", runner_bin);
@@ -946,10 +944,10 @@ static int cmd_test(int argc, char **argv) {
  * for development only (zokor watch), never what is deployed.
  *
  * Unoptimized C has much bigger stack frames (say: 464 functions over 1 KB
- * at -O0, 22 at -O3; the largest 36 KB), and tasks start on small stacks
- * that grow only at safepoints. So a dev build is also compiled with
- * SL_DEV_BUILD, which gives tasks a bigger first stack and safepoint margin
- * (runtime/sl_core.c), and its frame-guard limit rises to half that margin:
+ * at -O0, 22 at -O3; the largest 36 KB), and a task's stack grows only at
+ * checkpoints. So a dev build is also compiled with SL_DEV_BUILD, which
+ * gives tasks a bigger checkpoint margin (SL_TASK_GUARD_MARGIN,
+ * runtime/sl_core.c), and its frame-guard limit rises to half that margin:
  * a function the guard does not cover, slang or the runtime's own, still
  * fits the margin with room to call others. */
 #define DEV_FRAME_LIMIT_DEFAULT 8192
@@ -1924,22 +1922,13 @@ static void prune_dev_cache(const char *obj_dir) {
 }
 
 static int build(const char *input, const char *outname, int emit_c,
-                 int keep_c, int run, int want_liveness_dump,
-                 int want_mir_dump) {
+                 int keep_c, int run, int want_mir_dump) {
     /* ---- frontend: load the main package and all imports ---- */
     PkgList pkgs;
     int main_index = load_packages(input, &pkgs);
 
     if (want_mir_dump) {
         dump_mir(pkgs.items, pkgs.count, main_index, stdout);
-        return 0;
-    }
-
-    if (want_liveness_dump) {
-        /* Tier 10's liveness analysis, fully decoupled from the real
-         * compile pipeline: never calls codegen_program, never emits
-         * C. See src/codegen/liveness.c. */
-        dump_liveness(pkgs.items, pkgs.count, main_index, stdout);
         return 0;
     }
 
@@ -2488,8 +2477,7 @@ static int build(const char *input, const char *outname, int emit_c,
 int main(int argc, char **argv) {
     const char *input = NULL;
     const char *outname = NULL;
-    int emit_c = 0, keep_c = 0, run = 0, want_liveness_dump = 0,
-        want_mir_dump = 0;
+    int emit_c = 0, keep_c = 0, run = 0, want_mir_dump = 0;
 
     /* SLANG_DEV=1 makes every build a development build, `slangc test`'s
        included: what zokor watch and a whole test suite in dev mode use. */
@@ -2618,8 +2606,6 @@ int main(int argc, char **argv) {
             codegen_set_mem_verify(mem_verify);
         } else if (!strcmp(argv[i], "--json")) {
             diag_json = 1;
-        } else if (!strcmp(argv[i], "--dump-liveness")) {
-            want_liveness_dump = 1;
         } else if (!strcmp(argv[i], "--dump-mir")) {
             want_mir_dump = 1;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -2672,6 +2658,5 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    return build(input, outname, emit_c, keep_c, run, want_liveness_dump,
-                 want_mir_dump);
+    return build(input, outname, emit_c, keep_c, run, want_mir_dump);
 }

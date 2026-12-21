@@ -2,7 +2,6 @@
  * internal.h for the shared CG state and cross-file API. */
 
 #include "internal.h"
-#include "liveness.h"
 #include "../diag.h"
 
 #include <setjmp.h>
@@ -339,8 +338,8 @@ const char *strip_outer_parens(const char *s) {
         return s; /* a GCC statement expression, ({ ...; v; }) -- the
                      parens are part of the construct, not redundant
                      grouping, and removing them leaves a bare block
-                     that is not an expression at all. Safepoint
-                     brackets are emitted in exactly this form, so
+                     that is not an expression at all. A call with a
+                     prelude is emitted in exactly this form, so
                      nearly every non-trivial condition hits this. */
     size_t n = strlen(s);
     if (n < 2 || s[n - 1] != ')')
@@ -690,7 +689,7 @@ const char *fn_var_type(CG *cg, const char *name) {
 
 /* A throwaway FuncSig describing a value of fn type, so that a call
  * THROUGH a variable reuses every arity check, assignability check,
- * argument-sequencing step and safepoint the existing named-call path
+ * argument-sequencing step and release the existing named-call path
  * already performs -- rather than growing a second, subtly different
  * copy of all of it. */
 FuncSig *fn_sig_of_type(CG *cg, const char *t, const char *name, int line) {
@@ -773,7 +772,7 @@ int is_arr(const char *t) { return t[0] == '['; }
 int is_map(const char *t) { return !strncmp(t, "map[", 4); }
 
 /* extern fn boundary: only types with an unambiguous, stable C
- * representation may cross into/out of foreign code. GC'd containers
+ * representation may cross into/out of foreign code. Reference-counted containers
  * (opt/result/map/struct/array) are deliberately excluded -- handing
  * their internal layout to arbitrary C would be unsafe and pointless. */
 void check_extern_type(const char *t, int line, const char *what) {
@@ -797,7 +796,7 @@ void check_extern_type(const char *t, int line, const char *what) {
  * their bytes as ints; with two names those three bind the index first
  * (`for i, b in s`). A map binds key and value. 0 when `it` cannot be
  * iterated. Every pass that declares the loop's names (escape, MIR, move,
- * liveness, codegen) asks here, so they cannot disagree. */
+ * codegen) asks here, so they cannot disagree. */
 int for_in_types(const char *it, int two, const char **t1, const char **t2) {
     *t1 = NULL;
     *t2 = NULL;
@@ -1067,9 +1066,9 @@ static const char *wrap_prefix(TypeWrap w, const char *inner) {
 
 static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
                        TypeWrap w, char *expr) {
-    /* The value first, then the box: see gen_ctor for why an
-     * allocation must never be held in an unregistered C local while
-     * an expression that can reach a safepoint runs. */
+    /* The value first, then the box, as a struct literal's fields come
+     * before its allocation (gen_structlit): a panic while the value is
+     * built leaves no half-built box behind. */
     if (w == TW_GC) {
         /* An RC block of T's type id: its type-table row drops and shares
            the fields, so releasing the last reference frees what the box
@@ -1086,12 +1085,11 @@ static char *box_expr(CG *cg, const char *inner_slang, const char *ic,
         ic, ic, ic, expr);
 }
 
-/* Is a value of this slang type a GC-managed heap pointer that a
- * precise stack scanner would need to treat as a root? Excludes
- * rawptr (foreign, never GC-owned -- see the README's C interop
- * safety notes) and every scalar type. `str` counts: it is always a
- * heap buffer (GC_strdup/sl_strdup), just a leaf one with no interior
- * pointers of its own to scan further. */
+/* Is a value of this slang type a pointer to a reference-counted heap
+ * block? (The name is the tracing collector's, for whom these were GC
+ * roots.) Excludes rawptr (foreign, never slang-owned -- see the README's
+ * C interop safety notes) and every scalar type. `str` counts: it is a
+ * heap buffer (sl_strdup) or a literal, with no interior pointers. */
 static int type_is_gc_ptr_uncached(CG *cg, const char *t) {
     char *inner;
     TypeWrap w = type_wrap(t, &inner);
@@ -1103,12 +1101,10 @@ static int type_is_gc_ptr_uncached(CG *cg, const char *t) {
         is_peer(t) || is_trip(t) || is_link(t) || !strcmp(t, "arena"))
         return 0;
     if (is_fn(t))
-        return 0; /* names code, never the heap -- nothing to trace */
-    /* A result is always held by value: a C struct { ok, v, e }. It was
-     * a heap object whenever a side held a GC pointer, so every ok()/
-     * err() of a result[T, str] -- one per fallible call -- allocated.
-     * Its pointers are rooted and traced through it instead, as a value
-     * struct's fields are (type_has_gc_roots, gc_value_parts). */
+        return 0; /* names code, never the heap */
+    /* A result is always held by value: a C struct { ok, v, e }, whose
+     * references are retained and dropped through it, as a value
+     * struct's fields are (type_has_gc_roots). */
     if (is_result(t) || is_opt(t))
         return 0;   /* an opt is held by value too: { has, v } */
     if (is_arr(t) || is_map(t) ||
@@ -1129,13 +1125,8 @@ int type_is_gc_ptr(CG *cg, const char *t) {
     return r;
 }
 
-/* Does this struct type have at least one GC-pointer field? Every
- * GC-tracked slang type is represented as exactly one C pointer (see
- * ctype_of), so this is exactly "does this struct need a trace
- * function, or can its allocation sites pass a NULL tracer." Shared
- * between emit_struct_tracers (which only emits a tracer when this is
- * true) and every struct allocation call site (which needs the same
- * answer to know whether to reference that tracer or pass NULL). */
+/* Is this a `gc struct` -- a reference-counted heap struct, held through
+ * a pointer -- rather than a value struct? */
 int struct_type_is_gc(CG *cg, const char *t) {
     StructDef *sd = struct_find_canon(cg, t);
     return sd && sd->is_gc;
@@ -1187,11 +1178,9 @@ static int type_has_gc_roots_rec(CG *cg, const char *t, const void **visiting,
         return 0;
     }
     char *inner = NULL;
-    /* An `own` box is malloc'd, but what it HOLDS may be live heap
-     * (a str, a list in an `own Rec`): without this, an own-typed
-     * local gets no LiveVar at all and is invisible to liveness, so
-     * no safepoint ever roots it. Only value structs can sit in an
-     * own box (type_is_boxable refuses the rest). */
+    /* An `own` box is malloc'd, but what it HOLDS may be references (a
+     * str, a list in an `own Rec`). Only value structs can sit in an own
+     * box (type_is_boxable refuses the rest). */
     if (type_wrap(t, &inner) == TW_OWN) {
         StructDef *sd = struct_find_canon(cg, inner);
         return sd && !sd->is_gc && struct_has_gc_fields(cg, sd);
@@ -1223,12 +1212,11 @@ int type_has_gc_roots(CG *cg, const char *t) {
     return r;
 }
 
-/* Can a value of this type hold no GC pointer, by construction? Numbers,
+/* Can a value of this type hold no pointer, by construction? Numbers,
  * bool, unit enums (an int32 ordinal), tagged enums whose payloads are all
- * pointer-free, and value structs made only of those.
- * A positive list on purpose: anything not named here, including types
- * type_has_gc_roots answers 0 for without proving it (a result of a value
- * struct, a runtime handle), keeps the word-by-word scan. */
+ * pointer-free, and value structs made only of those. A positive list on
+ * purpose: anything not named here gets element kind 0, not
+ * SL_ELEM_NOPTR (elem_trace_flag). */
 static int type_is_pointer_free_rec(CG *cg, const char *t,
                                     const void **visiting, int nvisiting) {
     if (is_num(t) || !strcmp(t, "bool"))
@@ -1270,10 +1258,6 @@ int type_is_pointer_free(CG *cg, const char *t) {
     return type_is_pointer_free_rec(cg, t, visiting, 0);
 }
 
-/* The flag a list, map, chan or join is built with for its elements
- * (runtime/sl_containers.c, sl_gc_mark_slot): 1 when they hold GC
- * pointers, SL_ELEM_NOPTR (2) when they provably hold none and are never
- * scanned, 0 when neither is known and every word is a candidate. */
 
 /* The element kind for an RC value (type_is_rc_value): SL_ELEM_VAL plus
  * the type's index in the program's element table, which is emitted once
@@ -1308,6 +1292,13 @@ char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
                      sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
 }
 
+/* The element kind a list, map, chan or join is built with for its slots
+ * (runtime/sl_containers.c, sl_slot_op): SL_ELEM_RC (3) for an RC pointer,
+ * SL_ELEM_VAL + i for an RC value, which the program's element table
+ * drops and shares. Every other slot holds nothing to retain or drop: 1
+ * (a type type_has_gc_roots names), SL_ELEM_NOPTR (2) when provably
+ * pointer-free, 0 otherwise -- three kinds the runtime treats alike, kept
+ * apart from when the tracing collector scanned them differently. */
 int elem_trace_flag(CG *cg, const char *t) {
     if (type_is_rc_managed(cg, t))
         return 3; /* SL_ELEM_RC */
@@ -1342,336 +1333,6 @@ int struct_has_gc_fields(CG *cg, StructDef *sd) {
         found = type_has_gc_roots(cg, sd->ftypes[j]);
     nvisiting--;
     return found;
-}
-
-static void append_gc_root_expr_guarded_rec(CG *cg, StrBuf *sb,
-                                            const char *guard,
-                                            const char *c_expr,
-                                            const char *slang_t, int *wrote,
-                                            const void **visiting,
-                                            int nvisiting) {
-    if (type_is_gc_ptr(cg, slang_t)) {
-        if ((*wrote)++)
-            sb_append(sb, ", ");
-        if (guard)
-            sb_append(sb, xasprintf("((%s) ? (void *)(%s) : NULL)", guard,
-                                    c_expr));
-        else
-            sb_append(sb, xasprintf("(void *)%s", c_expr));
-        return;
-    }
-    if (is_result(slang_t)) {
-        /* Both sides: every constructor zero-fills the one it does not
-         * set, and the collector ignores NULL. */
-        char *tv, *te;
-        result_te(slang_t, &tv, &te);
-        append_gc_root_expr_guarded_rec(cg, sb, guard,
-                                        xasprintf("%s.v", c_expr), tv, wrote,
-                                        visiting, nvisiting);
-        append_gc_root_expr_guarded_rec(cg, sb, guard,
-                                        xasprintf("%s.e", c_expr), te, wrote,
-                                        visiting, nvisiting);
-        return;
-    }
-    if (is_opt(slang_t)) {
-        /* none() zero-fills v, and the collector ignores NULL */
-        append_gc_root_expr_guarded_rec(cg, sb, guard,
-                                        xasprintf("%s.v", c_expr),
-                                        opt_inner(slang_t), wrote, visiting,
-                                        nvisiting);
-        return;
-    }
-    EnumDef *ed = enum_find_canon(cg, slang_t);
-    if (ed) {
-        if (!ed->has_payload)
-            return;
-        for (int i = 0; i < nvisiting; i++)
-            if (visiting[i] == ed)
-                return;
-        if (nvisiting == 64)
-            return;
-        visiting[nvisiting++] = ed;
-        for (int v = 0; v < ed->nvariants; v++) {
-            for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                const char *ft = ed->v_types[v][f];
-                if (!type_has_gc_roots(cg, ft))
-                    continue;
-                char *vg = guard
-                               ? xasprintf("(%s) && ((%s).tag == %d)", guard,
-                                           c_expr, (int)ed->values[v])
-                               : xasprintf("((%s).tag == %d)", c_expr,
-                                           (int)ed->values[v]);
-                char *fe = xasprintf("((%s).u.v%d._%d)", c_expr, v, f);
-                append_gc_root_expr_guarded_rec(cg, sb, vg, fe, ft, wrote,
-                                                visiting, nvisiting);
-            }
-        }
-        return;
-    }
-    char *inner = NULL;
-    if (type_wrap(slang_t, &inner) == TW_OWN) {
-        StructDef *sd = struct_find_canon(cg, inner);
-        free(inner);
-        if (!sd || sd->is_gc || !struct_has_gc_fields(cg, sd))
-            return;
-        for (int i = 0; i < nvisiting; i++)
-            if (visiting[i] == sd)
-                return;
-        if (nvisiting == 64)
-            return;
-        visiting[nvisiting++] = sd;
-        char *g2 = guard ? xasprintf("(%s) && (%s)", guard, c_expr)
-                         : xasprintf("(%s)", c_expr);
-        for (int j = 0; j < sd->nfields; j++) {
-            if (!type_has_gc_roots(cg, sd->ftypes[j]))
-                continue;
-            append_gc_root_expr_guarded_rec(
-                cg, sb, g2,
-                xasprintf("%s->%s", c_expr, sanitize_ident(sd->fields[j])),
-                sd->ftypes[j], wrote, visiting, nvisiting);
-        }
-        return;
-    }
-    StructDef *sd = struct_find_canon(cg, slang_t);
-    if (!sd || sd->is_gc)
-        return;
-    for (int i = 0; i < nvisiting; i++)
-        if (visiting[i] == sd)
-            return;
-    if (nvisiting == 64)
-        return;
-    visiting[nvisiting++] = sd;
-    for (int j = 0; j < sd->nfields; j++) {
-        if (!type_has_gc_roots(cg, sd->ftypes[j]))
-            continue;
-        append_gc_root_expr_guarded_rec(
-            cg, sb, guard,
-            xasprintf("%s.%s", c_expr, sanitize_ident(sd->fields[j])),
-            sd->ftypes[j], wrote, visiting, nvisiting);
-    }
-}
-
-static void append_gc_root_expr_guarded(CG *cg, StrBuf *sb, const char *guard,
-                                        const char *c_expr,
-                                        const char *slang_t, int *wrote) {
-    const void *visiting[64];
-    append_gc_root_expr_guarded_rec(cg, sb, guard, c_expr, slang_t, wrote,
-                                    visiting, 0);
-}
-
-static void append_gc_root_expr(CG *cg, StrBuf *sb, const char *c_expr,
-                                const char *slang_t, int *wrote) {
-    append_gc_root_expr_guarded(cg, sb, NULL, c_expr, slang_t, wrote);
-}
-
-/* The roots a C expression of slang type `slang_t` holds, appended to a
- * root array: itself if it is a GC pointer, each GC pointer inside it if
- * it is a value struct (recursively), nothing otherwise. Pairs with
- * count_gc_root_exprs, which counts exactly what this appends. */
-void append_gc_roots_of(CG *cg, StrBuf *sb, const char *c_expr,
-                        const char *slang_t, int *wrote) {
-    append_gc_root_expr(cg, sb, c_expr, slang_t, wrote);
-}
-
-static int count_gc_root_exprs_rec(CG *cg, const char *slang_t,
-                                   const void **visiting, int nvisiting) {
-    if (type_is_gc_ptr(cg, slang_t))
-        return 1;
-    if (is_result(slang_t)) {
-        char *tv, *te;
-        result_te(slang_t, &tv, &te);
-        return count_gc_root_exprs_rec(cg, tv, visiting, nvisiting) +
-               count_gc_root_exprs_rec(cg, te, visiting, nvisiting);
-    }
-    if (is_opt(slang_t))
-        return count_gc_root_exprs_rec(cg, opt_inner(slang_t), visiting,
-                                       nvisiting);
-    EnumDef *ed = enum_find_canon(cg, slang_t);
-    if (ed) {
-        if (!ed->has_payload)
-            return 0;
-        for (int i = 0; i < nvisiting; i++)
-            if (visiting[i] == ed)
-                return 0;
-        if (nvisiting == 64)
-            return 0;
-        visiting[nvisiting++] = ed;
-        int n = 0;
-        for (int v = 0; v < ed->nvariants; v++) {
-            for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                if (type_has_gc_roots(cg, ed->v_types[v][f]))
-                    n += count_gc_root_exprs_rec(cg, ed->v_types[v][f],
-                                                 visiting, nvisiting);
-            }
-        }
-        return n;
-    }
-    char *inner = NULL;
-    if (type_wrap(slang_t, &inner) == TW_OWN) {
-        StructDef *sd = struct_find_canon(cg, inner);
-        free(inner);
-        if (!sd || sd->is_gc || !struct_has_gc_fields(cg, sd))
-            return 0;
-        for (int i = 0; i < nvisiting; i++)
-            if (visiting[i] == sd)
-                return 0;
-        if (nvisiting == 64)
-            return 0;
-        visiting[nvisiting++] = sd;
-        int n = 0;
-        for (int j = 0; j < sd->nfields; j++) {
-            if (type_has_gc_roots(cg, sd->ftypes[j]))
-                n += count_gc_root_exprs_rec(cg, sd->ftypes[j], visiting,
-                                             nvisiting);
-        }
-        return n;
-    }
-    StructDef *sd = struct_find_canon(cg, slang_t);
-    if (!sd || sd->is_gc)
-        return 0;
-    for (int i = 0; i < nvisiting; i++)
-        if (visiting[i] == sd)
-            return 0;
-    if (nvisiting == 64)
-        return 0;
-    visiting[nvisiting++] = sd;
-    int n = 0;
-    for (int j = 0; j < sd->nfields; j++) {
-        if (type_has_gc_roots(cg, sd->ftypes[j]))
-            n += count_gc_root_exprs_rec(cg, sd->ftypes[j], visiting,
-                                         nvisiting);
-    }
-    return n;
-}
-
-int count_gc_root_exprs(CG *cg, const char *slang_t) {
-    const void *visiting[64];
-    return count_gc_root_exprs_rec(cg, slang_t, visiting, 0);
-}
-
-/* A variable escape analysis kept on the stack (`let x = Outer { ... }`
- * that never leaves the function) points at a stack slot, not a heap
- * object. Rooting the pointer roots nothing -- the collector ignores
- * addresses it never allocated -- so the heap objects its FIELDS hold (a
- * list, a string, another gc struct) would be freed while the variable is
- * still in use. Root the fields instead, as a by-value struct's are.
- *
- * Returns the type whose contents are the roots, or NULL when `v` is not a
- * stack box or holds nothing the collector owns. */
-static const char *stack_box_pointee(CG *cg, VarSym *v) {
-    if (!v || !v->stack)
-        return NULL;
-    char *inner;
-    TypeWrap w = type_wrap(v->slang, &inner);
-    if (w == TW_GC)
-        return type_has_gc_roots(cg, inner) ? inner : NULL;
-    if (w == TW_NONE && struct_type_is_gc(cg, v->slang))
-        return v->slang;
-    return NULL;
-}
-
-/* The roots of the pointee of a stack-boxed variable: the gc-pointer
- * fields of a gc struct (the struct itself is not a root, it is on the
- * stack), or whatever a by-value `gc T` payload holds. */
-static void stack_box_roots(CG *cg, StrBuf *sb, const char *c_name,
-                            const char *pointee, int *wrote, int *count) {
-    const char *expr = xasprintf("(*%s)", c_name);
-    StructDef *sd = struct_find_canon(cg, pointee);
-    if (sd && sd->is_gc) {
-        for (int j = 0; j < sd->nfields; j++) {
-            if (!type_has_gc_roots(cg, sd->ftypes[j]))
-                continue;
-            const char *fe = xasprintf("%s.%s", expr,
-                                       sanitize_ident(sd->fields[j]));
-            if (sb)
-                append_gc_root_expr(cg, sb, fe, sd->ftypes[j], wrote);
-            *count += count_gc_root_exprs(cg, sd->ftypes[j]);
-        }
-        return;
-    }
-    if (sb)
-        append_gc_root_expr(cg, sb, expr, pointee, wrote);
-    *count += count_gc_root_exprs(cg, pointee);
-}
-
-void append_named_gc_roots(CG *cg, StrBuf *sb, const char *name, int *wrote) {
-    VarSym *v = var_find(cg, name);
-    const char *t = v ? v->slang : NULL;
-    char *c_name = sanitize_ident(name);
-    /* An `own` box is malloc'd, so rooting the box pointer roots
-     * nothing -- the collector ignores addresses it never allocated.
-     * But the box's FIELDS may hold live heap objects (a str, a list
-     * in an `own Rec`), which a collection between uses would free
-     * while the box is still live. Root the fields through the box
-     * instead, the same way a stack box roots its pointee's. Only
-     * value structs can sit in an own box (type_is_boxable refuses
-     * everything else), so `->field` is always the right shape.
-     * Checked before the stack-box case below on purpose: a box is a
-     * box no matter what flag escape analysis left on the binding. */
-    if (t) {
-        char *inner = NULL;
-        if (type_wrap(t, &inner) == TW_OWN) {
-            StructDef *sd = struct_find_canon(cg, inner);
-            free(inner);
-            if (sd && !sd->is_gc && struct_has_gc_fields(cg, sd)) {
-                const char *grd = NULL;
-                if (v && v->defer_id >= 0)
-                    grd = xasprintf("_sl_def_act_%d", v->defer_id);
-                else if (v && v->drop)
-                    grd = xasprintf("_sl_d_%s", c_name);
-                append_gc_root_expr_guarded(cg, sb, grd, c_name, t, wrote);
-                return;
-            }
-        }
-        free(inner);
-    }
-    if (v && v->stack) {
-        const char *boxed = stack_box_pointee(cg, v);
-        int count = 0;
-        if (boxed)
-            stack_box_roots(cg, sb, c_name, boxed, wrote, &count);
-        return;
-    }
-    if (t && type_has_gc_roots(cg, t) && !type_is_gc_ptr(cg, t)) {
-        const char *grd = NULL;
-        if (v && v->defer_id >= 0)
-            grd = xasprintf("_sl_def_act_%d", v->defer_id);
-        else if (v && v->drop)
-            grd = xasprintf("_sl_d_%s", c_name);
-        append_gc_root_expr_guarded(cg, sb, grd, c_name, t, wrote);
-    } else {
-        if ((*wrote)++)
-            sb_append(sb, ", ");
-        sb_append(sb, xasprintf("(void *)%s", c_name));
-    }
-}
-
-int count_named_gc_roots(CG *cg, const char *name) {
-    VarSym *v = var_find(cg, name);
-    /* Own-box first, for the same reason as above: a box is a box no
-     * matter the flag. Mirror of the emit branch: count exactly what
-     * it emits, or the root array overruns. */
-    if (v) {
-        char *inner = NULL;
-        if (type_wrap(v->slang, &inner) == TW_OWN) {
-            StructDef *sd = struct_find_canon(cg, inner);
-            free(inner);
-            if (sd && !sd->is_gc && struct_has_gc_fields(cg, sd))
-                return count_gc_root_exprs(cg, v->slang);
-        }
-        free(inner);
-    }
-    if (v && v->stack) {
-        const char *boxed = stack_box_pointee(cg, v);
-        int count = 0;
-        if (boxed)
-            stack_box_roots(cg, NULL, sanitize_ident(name), boxed, NULL,
-                            &count);
-        return count;
-    }
-    if (v && type_has_gc_roots(cg, v->slang) && !type_is_gc_ptr(cg, v->slang))
-        return count_gc_root_exprs(cg, v->slang);
-    return 1;
 }
 
 /* "opt[T]" -> T (heap-allocated). Caller must pass an opt type. */
@@ -1966,7 +1627,6 @@ SpawnShape *spawn_shape_for(CG *cg, FuncSig *sig) {
                                  sanitize_ident(sig->name));
     s->sname = xasprintf("sl_spawn_args_%s", base);
     s->tname = xasprintf("sl_spawn_tramp_%s", base);
-    s->has_tracer = 1;
     return s;
 }
 
@@ -2027,7 +1687,6 @@ SpawnShape *spawn_shape_for_fn(CG *cg, const char *fntype) {
     s->sig = NULL; /* recovered from fntype instead */
     s->sname = xasprintf("sl_spawn_argsv_%d", cg->spawns.count - 1);
     s->tname = xasprintf("sl_spawn_trampv_%d", cg->spawns.count - 1);
-    s->has_tracer = 1;
     return s;
 }
 
@@ -2150,178 +1809,28 @@ VarSym *var_find(CG *cg, const char *name) {
     return NULL;
 }
 
-void expr_tmp_register(CG *cg, Expr *e, const char *name, const char *type) {
-    if (cg->expr_tmps.count == cg->expr_tmps.cap) {
-        cg->expr_tmps.cap = cg->expr_tmps.cap ? cg->expr_tmps.cap * 2 : 16;
-        cg->expr_tmps.items = (ExprTmp *)xrealloc(
-            cg->expr_tmps.items, cg->expr_tmps.cap * sizeof(ExprTmp));
-    }
-    cg->expr_tmps.items[cg->expr_tmps.count].key = e;
-    cg->expr_tmps.items[cg->expr_tmps.count].name = (char *)name;
-    cg->expr_tmps.items[cg->expr_tmps.count].type = type;
-    cg->expr_tmps.count++;
-}
-
-static const ExprTmp *expr_tmp_entry(CG *cg, Expr *e) {
-    for (int i = cg->expr_tmps.count - 1; i >= 0; i--) {
-        if (cg->expr_tmps.items[i].key == e)
-            return &cg->expr_tmps.items[i];
-    }
-    return NULL;
-}
-
-const char *expr_tmp_find(CG *cg, Expr *e) {
-    const ExprTmp *t = expr_tmp_entry(cg, e);
-    return t ? t->name : NULL;
-}
-
 /* Evaluates one already-generated C expression (`text`, of C type
- * `ctype`) into its own named temporary via a real, ordered C
- * statement appended to *prelude -- guaranteeing left-to-right
- * evaluation among a group of `seq_id` siblings, unlike embedding raw
- * expression text directly into one fused C expression, where C
- * leaves the relative order between sub-expressions of a function
- * call, an aggregate initializer, or a binary operator unspecified
- * (Tier 10's liveness pass assumes left-to-right order; this is what
- * makes that assumption actually true of the generated C, not just of
- * the analysis).
+ * `ctype`) into its own named temporary via a real, ordered C statement
+ * appended to *prelude -- guaranteeing left-to-right evaluation among a
+ * group of `seq_id` siblings, unlike embedding raw expression text
+ * directly into one fused C expression, where C leaves the relative
+ * order between sub-expressions of a function call, an aggregate
+ * initializer, or a binary operator unspecified.
  *
- * Called once per sibling, in source (left-to-right) order, as each
- * is generated -- not once in a batch after all siblings already
- * exist. That ordering is load-bearing, not stylistic: Tier 10's
- * liveness pass (process_children_reverse, shared by EX_BINARY/
- * EX_INDEX/EX_SLICE/EX_LIST/EX_MAPLIT/EX_STRUCTLIT/EX_CALL alike --
- * see liveness.c) can mark any earlier sibling as a "pending" value a
- * LATER sibling's own nested call-site safepoint bracket must protect
- * (`[mk_a(), mk_b()]`: mk_b()'s own bracket needs mk_a()'s temp), and
- * a bare-identifier sibling needs the same protection via
- * ambient_root_push even though liveness.c itself doesn't pending-
- * track it (`combine(xs, baz())`: baz() needs xs's temp too -- see
- * gen_call's own comment on this). Both only work if the earlier
- * sibling's temp already exists and is registered by the time the
- * later sibling is generated, which requires the caller to interleave
- * generation with calls to this function, one sibling at a time.
- *
- * `expr_node` is the source Expr this temp materializes (registered
- * via expr_tmp_register and pushed onto cg->ambient_roots so a nested
- * call can find it), or NULL for a synthesized, non-source slot (e.g.
- * gen_slice's implicit end) -- never pending-tracked by liveness.c,
- * so never looked up either way. `slang_type` is this value's own
- * slang type (as sequenced, i.e. after any cast the caller already
- * applied) -- registration/ambient-push only happens when it's
- * type_is_gc_ptr-true, matching exactly what liveness.c itself would
- * ever track or a nested call's root list would ever need: a scalar
- * (int/float/bool/...) sibling gets sequenced for evaluation-order
- * (Risk 1 applies to every type, not just GC pointers) but never
- * registered -- registering it anyway would silently cast a plain
- * integer to (void*) into some later sibling's root array, wrong
- * regardless of whether anything reads it yet (caught by -Wint-to-
- * void-pointer-cast on a struct literal with scalar+GC-pointer
- * fields mixed, e.g. demo/main.sl's RollResult). The caller must
- * snapshot cg->ambient_count before the first sibling and restore it
- * after the last, exactly like cg->expect's own save/restore (see
- * every call site). A no-op (returns `text` unchanged, *prelude*
- * untouched, no registration) when `seq_id < 0` -- the caller's
- * signal that there's only one sibling, with no one to be unsequenced
- * relative to. */
-char *sequence_one(CG *cg, int seq_id, int idx, const char *ctype,
-                   const char *slang_type, char *text, Expr *expr_node,
+ * Called once per sibling, in source (left-to-right) order, as each is
+ * generated, so an earlier sibling's temp exists before a later one is
+ * generated. Returns the temp's name; a no-op (returns `text`
+ * unchanged, *prelude untouched) when `seq_id < 0` -- the caller's
+ * signal that there is only one sibling. */
+char *sequence_one(int seq_id, int idx, const char *ctype, char *text,
                    StrBuf *prelude) {
     if (seq_id < 0)
         return text;
     char *name = xasprintf("_sl_seq%d_%d", seq_id, idx);
     sb_append(prelude, xasprintf("%s %s = %s; ", ctype, name, text));
-    if (expr_node && type_has_gc_roots(cg, slang_type)) {
-        expr_tmp_register(cg, expr_node, name, slang_type);
-        ambient_push_value_roots(cg, name, slang_type);
-    }
     return name;
 }
 
-/* Keep every GC pointer a C value holds rooted while it sits in a temp:
- * the value itself when it is one, else each pointer inside it -- a value
- * struct's fields and a result's two sides, recursively. A value struct
- * nested in another used to be pushed as if it were a single pointer. */
-void ambient_push_guarded_value_roots(CG *cg, const char *guard,
-                                        const char *expr, const char *t) {
-    if (type_is_gc_ptr(cg, t)) {
-        if (guard)
-            ambient_root_push(cg, xasprintf("((%s) ? (void *)(%s) : NULL)",
-                                            guard, expr));
-        else
-            ambient_root_push(cg, expr);
-        return;
-    }
-    char *inner = NULL;
-    if (type_wrap(t, &inner) == TW_OWN) {
-        StructDef *sd = struct_find_canon(cg, inner);
-        if (sd && !sd->is_gc && struct_has_gc_fields(cg, sd)) {
-            char *g2 = guard ? xasprintf("(%s) && (%s)", guard, expr)
-                             : xasprintf("(%s)", expr);
-            for (int j = 0; j < sd->nfields; j++) {
-                if (type_has_gc_roots(cg, sd->ftypes[j]))
-                    ambient_push_guarded_value_roots(
-                        cg, g2,
-                        xasprintf("%s->%s", expr,
-                                  sanitize_ident(sd->fields[j])),
-                        sd->ftypes[j]);
-            }
-        }
-        return;
-    }
-    if (is_result(t)) {
-        char *tv, *te;
-        result_te(t, &tv, &te);
-        ambient_push_guarded_value_roots(cg, guard, xasprintf("%s.v", expr), tv);
-        ambient_push_guarded_value_roots(cg, guard, xasprintf("%s.e", expr), te);
-        return;
-    }
-    if (is_opt(t)) {
-        ambient_push_guarded_value_roots(cg, guard, xasprintf("%s.v", expr),
-                                         opt_inner(t));
-        return;
-    }
-    if (is_tagged_enum(cg, t)) {
-        EnumDef *ed = enum_find_canon(cg, t);
-        for (int v = 0; v < ed->nvariants; v++) {
-            for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                const char *ft = ed->v_types[v][f];
-                if (!type_has_gc_roots(cg, ft))
-                    continue;
-                char *vg = guard
-                               ? xasprintf("(%s) && ((%s).tag == %d)", guard,
-                                           expr, (int)ed->values[v])
-                               : xasprintf("((%s).tag == %d)", expr,
-                                           (int)ed->values[v]);
-                char *fe = xasprintf("((%s).u.v%d._%d)", expr, v, f);
-                ambient_push_guarded_value_roots(cg, vg, fe, ft);
-            }
-        }
-        return;
-    }
-    StructDef *sd = struct_find_canon(cg, t);
-    if (!sd || sd->is_gc)
-        return;
-    for (int j = 0; j < sd->nfields; j++)
-        if (type_has_gc_roots(cg, sd->ftypes[j]))
-            ambient_push_guarded_value_roots(
-                cg, guard,
-                xasprintf("%s.%s", expr, sanitize_ident(sd->fields[j])),
-                sd->ftypes[j]);
-}
-
-void ambient_push_value_roots(CG *cg, const char *expr, const char *t) {
-    ambient_push_guarded_value_roots(cg, NULL, expr, t);
-}
-
-void ambient_root_push(CG *cg, const char *name) {
-    if (cg->ambient_count == cg->ambient_cap) {
-        cg->ambient_cap = cg->ambient_cap ? cg->ambient_cap * 2 : 8;
-        cg->ambient_roots = (char **)xrealloc(
-            cg->ambient_roots, cg->ambient_cap * sizeof(char *));
-    }
-    cg->ambient_roots[cg->ambient_count++] = (char *)name;
-}
 /* The FuncSig a plain or package-qualified call names, when it is a
  * slang function (not a method, native or extern), else NULL. */
 /* The declared method `recv.m(..)` calls for a receiver of type
@@ -2436,10 +1945,8 @@ static int expr_can_alloc_or_park(CG *cg, Expr *e) {
     case EX_SPAWN:
         return 1;
     case EX_SWITCH:
-        /* An arm value may allocate or park; the arms carry their
-         * own safepoint brackets, so the switch itself needs none --
-         * but callers asking "can this park" get the conservative
-         * answer. */
+        /* An arm value may allocate or park: callers asking "can this
+         * park" get the conservative answer. */
         return 1;
     case EX_METHOD:
         /* a user method: like the dotted-call case below, it may allocate
@@ -2493,79 +2000,12 @@ static int expr_can_alloc_or_park(CG *cg, Expr *e) {
     return 1;
 }
 
-int safepoint_elidable(CG *cg, Expr *e) {
-    if (!e || e->kind != EX_CALL)
-        return 0;
-    /* A leaf native over arguments that cannot collect is no collection
-     * point, so nothing -- live, pending or ambient -- needs rooting at
-     * it (its own arguments are registered as ambient roots, which the
-     * check below would otherwise take for a reason to keep the
-     * bracket). */
-    if (native_leaf_call(cg, e) || user_leaf_call(cg, e))
-        return 1;
-    if (cg->ambient_count != 0)
-        return 0;
-    if (!expr_can_alloc_or_park(cg, e))
-        return 1;
-    if (live_set_nnamed(e->live_set) != 0 || live_set_npending(e->live_set) != 0)
-        return 0;
-    const char *name = e->as.call.name;
-    if (!strcmp(name, "len") || !strcmp(name, "until_never") ||
-        !strcmp(name, "until_hit") || !strcmp(name, "fault_kind") ||
-        !strcmp(name, "fault_code") || !strcmp(name, "fault_op") ||
-        !strcmp(name, "peer_port") || !strcmp(name, "bytes_ptr") ||
-        !strcmp(name, "wire_put") || !strcmp(name, "wire_put_bytes"))
-        return 1;
-    char *left, *right;
-    if (split_dotted(name, &left, &right)) {
-        const char *pkg = import_try(cg, left);
-        if (pkg && is_native_pkg(cg, pkg))
-            return 0;
-        const char *recv_t = NULL;
-        if (!pkg)
-            recv_t = infer_ident_name(cg, left, e->line);
-        if (recv_t && type_is_arena(recv_t) &&
-            (!strcmp(right, "reset") || !strcmp(right, "left")))
-            return 1;
-        if (recv_t && type_is_trip(recv_t) && !strcmp(right, "down"))
-            return 1;
-        if (recv_t && type_is_link(recv_t) &&
-            (!strcmp(right, "peer") || !strcmp(right, "port")))
-            return 1;
-    }
-    return 0;
-}
 
-
-/* Tier 10: wraps `inner` (already-generated C expression text for
- * node `e`, of C type `result_ctype`, or NULL if void) with a
- * safepoint bracket built from e->live_set (named + pending) plus
- * whatever's currently on cg->ambient_roots -- generalizes the
- * bracket gen_call originally built inline for its own user/method
- * calls, so every EX_CALL-shaped codegen path (gen_call itself,
- * gen_ctor, gen_builtin_call, native_gen, json_call_gen, and the
- * `none` literal, which liveness.c treats as a 4th safepoint kind
- * alongside CALL/LIST/MAPLIT/STRUCTLIT) shares one implementation
- * instead of duplicating it. `prelude` is optional priming C
- * statements (e.g. a caller's own argument-sequencing temps) to
- * splice in ahead of the bracket -- pass NULL or "" when there are
- * none. Caller is responsible for having already popped its own
- * ambient contributions (if it pushed any while sequencing its own
- * arguments) before calling this -- cg->ambient_count is read as-is,
- * exactly like gen_call's own tail used to read its local
- * ambient_mark once already restored to that value. sl_rt_safepoint_top
- * is what the mark-sweep collector (runtime_gc.c) walks for roots, so
- * every root this bracket protects is real, load-bearing GC state, not
- * inert bookkeeping. Returns `inner` unchanged (or, with a prelude but
- * nothing to protect, just the prelude spliced ahead of it) if there's
- * nothing to protect. */
-char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
-                     const char *prelude, char *inner) {
-    /* RC values need no rooting across a call; the bracket rooted live
-       GC pointers for the tracing collector. Only the prelude is left. */
-    (void)cg;
-    (void)e;
-    (void)result_ctype;
+/* `inner` (generated C expression text) with `prelude` -- C statements
+ * that must run first, such as an argument list's sequencing temps --
+ * spliced ahead of it in one statement expression; `inner` alone when
+ * there is no prelude (NULL or ""). */
+char *with_prelude(const char *prelude, char *inner) {
     if (!prelude || prelude[0] == '\0')
         return inner;
     return xasprintf("({ %s%s; })", prelude, inner);

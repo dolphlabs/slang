@@ -25,7 +25,7 @@ const NatSig NET_SIGS[] = {
      * deadline passed with the operation incomplete. Without these a
      * server has no defence against a peer that opens a connection and
      * then neither sends nor reads -- the task parks on the reactor
-     * forever, holding its stack and its GC roots. */
+     * forever, holding its stack and everything it references. */
     {"net", "recv_until", 3, {NA_INT, NA_INT, NA_UNTIL}, "result[bytes,str]", 0},
     {"net", "send_until", 3, {NA_INT, NA_BYTES, NA_UNTIL}, "result[i32,str]", 0},
     {"net", "close", 1, {NA_INT}, NULL, 0},

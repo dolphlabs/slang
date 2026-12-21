@@ -111,9 +111,7 @@ SL_API bool sl_pgr_bytes(sl_pgr_cell *cell, sl_bytes **out, char **err) {
         int hi = sl_enc_hex_digit((unsigned char)cell->data[2 + 2 * i]);
         int lo = sl_enc_hex_digit((unsigned char)cell->data[3 + 2 * i]);
         if (hi < 0 || lo < 0) {
-#ifdef SL_MEM_TRITIER
             sl_release(value);
-#endif
             *err = sl_strdup("invalid bytea hex digit"); return false;
         }
         value->ptr[i] = (unsigned char)((hi << 4) | lo);
@@ -151,10 +149,8 @@ SL_API void sl_pgr_value_done(sl_json_val *v, sl_json_val *scratch) {
         sl_json_tree_free(v);
         return;
     }
-#ifdef SL_MEM_TRITIER
     if (scratch->kind == SL_JV_STR)
         sl_release_str(scratch->as.str);
-#endif
 }
 
 /* A view for the existing typed JSON codecs, never an encoded row. */
@@ -176,9 +172,7 @@ SL_API sl_json_val *sl_pgr_value(sl_pgr_cell *cell, sl_json_val *scratch, char *
         sl_bytes *value = NULL;
         if (!sl_pgr_bytes(cell, &value, err)) return NULL;
         scratch->kind = SL_JV_STR; scratch->as.str = sl_encoding_base64_encode(value);
-#ifdef SL_MEM_TRITIER
         sl_release(value); /* only its base64 text is decoded */
-#endif
         return scratch;
     }
     }

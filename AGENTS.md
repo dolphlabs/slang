@@ -47,7 +47,7 @@ The bar for every change:
 | Path | What it is |
 |---|---|
 | `src/loader.c`, `lexer.c`, `parser.c`, `ast.h` | imports, tokens, AST |
-| `src/codegen/` | type checking, passes and C emission: `infer.c`, `expr.c`, `stmt.c`, `program.c` (entry points, spawn trampolines), `liveness.c` (GC roots), `escape.c`, `move.c`, `borrow.c`, `generics.c`, `mir.c`, `native.c` + `pkg_<name>/` (native package signatures) |
+| `src/codegen/` | type checking, passes and C emission: `infer.c`, `expr.c`, `stmt.c`, `program.c` (entry points, spawn trampolines), `escape.c`, `move.c`, `borrow.c`, `generics.c`, `mir.c`, `native.c` + `pkg_<name>/` (native package signatures) |
 | `src/main.c` | the driver: `cc` invocation, frame guards, `slangc new/get/test` |
 | `runtime/` | C spliced into every program as ONE translation unit, in order: `sl_core` (tasks, preemption, thread-locals), `sl_gc`, `sl_containers`, …, `sl_sched` (context switch, trampolines, stacks), `sl_pool` (workers, run queues, signals) |
 | `stdlib/` | slang-source packages (`http`, `pg`, `redis`, `httpc`, `http2`, …) |

@@ -63,11 +63,8 @@ static sl_res_opt_str__str *sl_io_res_line(char *s, bool present) {
      * is the only allocation. */
     sl_res_opt_str__str *r;
     {
-        void *roots[] = { (void *)s };
-        sl_safepoint sp;
-        sl_rt_safepoint_enter(&sp, roots, 1);
+        sl_rt_checkpoint();
         r = (sl_res_opt_str__str *)sl_alloc(sizeof(sl_res_opt_str__str));
-        sl_rt_safepoint_exit();
     }
     r->ok = true;
     r->v.has = present;
@@ -78,11 +75,8 @@ static sl_res_opt_str__str *sl_io_res_line(char *s, bool present) {
 static sl_res_opt_str__str *sl_io_err_line(const char *msg) {
     char *e = sl_strdup(msg);
     sl_res_opt_str__str *r;
-    void *roots[] = { (void *)e };
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     r = (sl_res_opt_str__str *)sl_alloc(sizeof(sl_res_opt_str__str));
-    sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
     return r;
@@ -98,11 +92,8 @@ static sl_res_bytes_str *sl_io_ok_bytes(sl_bytes *b) {
 static sl_res_bytes_str *sl_io_err_bytes(const char *msg) {
     char *e = sl_strdup(msg);
     sl_res_bytes_str *r;
-    void *roots[] = { (void *)e };
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     r = (sl_res_bytes_str *)sl_alloc(sizeof(sl_res_bytes_str));
-    sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
     return r;
@@ -528,11 +519,8 @@ static sl_res_bool_str *sl_io_ok_bool(bool v) {
 static sl_res_bool_str *sl_io_err_bool(const char *msg) {
     char *e = sl_strdup(msg);
     sl_res_bool_str *r;
-    void *roots[] = { (void *)e };
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     r = (sl_res_bool_str *)sl_alloc(sizeof(sl_res_bool_str));
-    sl_rt_safepoint_exit();
     r->ok = false;
     r->e = e;
     return r;

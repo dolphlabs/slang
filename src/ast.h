@@ -130,13 +130,6 @@ struct Expr {
        temporary argument, src/codegen/expr.c: gen_call). */
     const char *c_tmp;
     int in_unsafe;
-    void *live_set; /* LiveSet*, filled by the Tier 10 liveness pass
-                      * (src/codegen/liveness.c); non-NULL only on
-                      * safepoint kinds (EX_CALL, EX_STRUCTLIT, EX_LIST,
-                      * EX_MAPLIT -- every GC_malloc call site -- plus
-                      * the one EX_IDENT case that also allocates: the
-                      * 'none' literal, unlike 'nullptr'). NULL and
-                      * unused unless that pass has run. */
     union {
         /* enum_ty is NULL for an ordinary int literal; the resolve_enum_refs
          * pass (src/codegen/enum.c) sets it to the canonical enum type name
@@ -267,12 +260,6 @@ struct Stmt {
     StmtKind kind;
     int line;
     const char *file; /* source file it was parsed from, for diagnostics */
-    void *backedge_live_set; /* LiveSet*, filled by the Tier 10 liveness
-                               * pass; non-NULL only for ST_WHILE/
-                               * ST_FOR/ST_FOR_IN -- the live set at the
-                               * loop's back-edge, for Tier 11's future
-                               * cooperative preemption checks. NULL and
-                               * unused unless that pass has run. */
     union {
         struct {
             char *name;
@@ -403,7 +390,7 @@ struct FuncDecl {
     /* Where this declaration was parsed from. A method of a generic struct
      * is parsed AGAIN, once per instance, from exactly here: an instance
      * needs its own AST, because every annotation a pass leaves (inf_ty,
-     * live_set, the expression-temp keys) is per node and two instances
+     * c_tmp) is per node and two instances
      * disagree about what `T` is. Re-parsing, rather than cloning, also
      * means a field added to the AST later cannot silently fail to be
      * copied. The token array is never freed (see the loader and main). */

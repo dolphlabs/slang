@@ -174,7 +174,7 @@ static char *json_omit_cond(const char *t, const char *val) {
     return xasprintf("(%s) != 0", val);
 }
 
-/* Both struct kinds have codecs (fix-gc.md 2.1). */
+/* Both struct kinds, value and gc, have codecs. */
 static const char *json_field_sel(StructDef *sd) {
     return sd->is_gc ? "->" : ".";
 }
@@ -654,10 +654,10 @@ static void emit_json_dec_body(CG *cg, JsonInst *it) {
 }
 
 /* The direct decoder for a composite type. Values are decoded before the
- * object that holds them is allocated, and the object is filled at once:
- * a collection in between could otherwise promote the holder and leave it
- * pointing at young values with no barrier. Lists and maps are the
- * exception, filled through sl_arr_push/sl_map_put, which barrier. */
+ * object that holds them is allocated, and the object is filled at once,
+ * so a decode that fails partway leaves no half-built object behind.
+ * Lists and maps are the exception, filled through sl_arr_push and
+ * sl_map_put as they go. */
 static void emit_json_fast_body(CG *cg, JsonInst *it) {
     const char *t = it->slang_type;
     const char *ct = ctype_of(cg, t);
@@ -1114,28 +1114,15 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
         const char *fct = ctype_of(cg, tv);
         const char *at = infer_type(cg, e->as.call.args[0]);
         char *argexpr = gen_expr(cg, e->as.call.args[0]);
-        /* Bind the argument's VALUE once, via the same sequence_one/
-         * ambient-root mechanism gen_call's own arguments use, rather
-         * than embedding argexpr's text twice (once as-is, once inside
-         * strlen(...) for the str case). A non-trivial argument --
-         * json.decode(snake_keys(body)), not a pre-bound local -- is
-         * an allocating expression with its OWN nested safepoint
-         * bracket; embedding it twice ran that bracket twice, and the
-         * FIRST call's result was unrooted (its own bracket had
-         * already exited) by the time the SECOND call's bracket did
-         * its own safepoint check-in -- a GC landing there could sweep
-         * the first result before sl_json_parse below ever read it.
-         * Reproduced directly: concurrent load against a route
-         * decoding a generic-typed body intermittently answered a
-         * validation error, "unexpected character '?' (at byte 0)" --
-         * a stale/reused byte where the real first character of a
-         * once-valid, already-freed string used to be. */
+        /* Bind the argument's VALUE once, via sequence_one, rather than
+         * embedding argexpr's text twice (once as-is, once inside
+         * strlen(...) for the str case): a non-trivial argument --
+         * json.decode(snake_keys(body)) -- would run twice. */
         StrBuf prelude;
         sb_init(&prelude);
-        int ambient_mark = cg->ambient_count;
         int seq_id = cg->tmp_id++;
-        char *name = sequence_one(cg, seq_id, 0, ctype_of(cg, at), at,
-                                  argexpr, e->as.call.args[0], &prelude);
+        char *name = sequence_one(seq_id, 0, ctype_of(cg, at),
+                                  argexpr, &prelude);
         char *data, *len;
         if (is_bytes(at)) {
             data = xasprintf("(const char *)(%s)->ptr", name);
@@ -1181,21 +1168,7 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
             /* A temporary input (json.decode(strings.slice(..))) is only
                read: decoded values are copies. It leaked once per call. */
             rc_tmp_release(cg, e->as.call.args[0], at, name));
-        /* Tier 10: json.decode allocates (the result[T,E] wrapper,
-         * plus whatever the monomorphized decoder itself
-         * allocates) -- a real safepoint, same as any other call
-         * liveness.c computes e->live_set for. Single argument, no
-         * sibling to protect against (the sequence_one binding above
-         * is about protecting THIS argument's own value across the
-         * call, not about ordering against a second argument). */
-        char *result = wrap_safepoint(cg, e, resname,
-                                      prelude.data, inner);
-        /* Pop the ambient root sequence_one may have pushed: it must
-         * not leak into whatever safepoint-wrapped code gets emitted
-         * next, which does not declare (and would not find in scope)
-         * this call's own C temp. */
-        cg->ambient_count = ambient_mark;
-        return result;
+        return with_prelude(prelude.data, inner);
     }
     /* encode */
     const char *at = infer_type(cg, e->as.call.args[0]);
@@ -1219,5 +1192,5 @@ char *json_call_gen(CG *cg, const char *fname, Expr *e) {
         "({ %ssl_json_sb _sl_jsb; sl_json_sb_init(&_sl_jsb); %s%s(%s, "
         "&_sl_jsb); %s(const char *)(_sl_jsb.data ? _sl_jsb.data : \"\"); })",
         bind, pre, encfn, arg, rel);
-    return wrap_safepoint(cg, e, ctype_of(cg, "str"), NULL, inner);
+    return with_prelude(NULL, inner);
 }

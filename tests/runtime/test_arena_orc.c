@@ -1,7 +1,7 @@
 /* Unit tests for runtime/sl_arena.c (Tier 2) and runtime/sl_orc.c (Cycle collector). */
 
 #define SL_MEM_VERIFY 1
-#define SL_ORC_ENABLED 1
+#define SL_RC_STANDALONE 1
 #include "sl_rc.c"
 #include "sl_arena.c"
 #include "sl_orc.c"

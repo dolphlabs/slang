@@ -18,12 +18,10 @@ static const NatSig *find_sig(const NatSig *sigs, int len, const char *pkg,
 }
 
 /* Every signature of native package pkg, in table order (slangc doc). */
-/* Whether pkg.name is a pure C leaf. A call to one is not a
- * safepoint: nothing in it can collect, so the bracket that roots live
- * values and checks for a stop is pure cost (about 16 ns a call on the
- * request path, where http checks header names with strings.has_prefix).
- * A task async-preempted inside one is scanned conservatively, like any
- * other C code in the program's text. */
+/* Whether pkg.name is a pure C leaf: it allocates nothing, parks
+ * nothing and reaches no checkpoint, so a loop calling only leaves can
+ * skip its poll (expr_is_leaf, stmt.c) and a slang function calling one
+ * can still be a leaf (compute_leaf_fns). */
 int native_is_leaf(const char *pkg, const char *name) {
     /* All of math reads its arguments and computes (runtime/sl_math.c),
      * except the format* family, which builds a str. */
@@ -61,8 +59,7 @@ int native_is_leaf(const char *pkg, const char *name) {
         /* runtime/sl_unicode.c: valid, valid_bytes and count read the
            str or bytes in place and allocate nothing. is_nfc and
            equal_fold allocate only scratch from malloc (preempt-
-           bracketed, freed before return), never GC memory, so nothing
-           in them can collect either. */
+           bracketed, freed before return), never an RC block. */
         "unicode.valid", "unicode.valid_bytes", "unicode.count",
         "unicode.is_nfc", "unicode.equal_fold",
     };
@@ -314,22 +311,14 @@ const char *native_check(CG *cg, const char *pkg, const char *fname,
     return t ? math_ret_type(ns, t) : ns->ret;
 }
 
-/* Tier 10: arguments would otherwise be embedded directly as sibling
- * call arguments to the runtime helper, whose relative evaluation
- * order C leaves unspecified -- this site never went through the
- * original sequencing fix (found while extending safepoint brackets
- * to native calls; every native function with 2+ arguments, across
- * net/time/proc, had this latent Risk 1 gap already). Sequenced one
- * argument at a time via sequence_one, same as gen_call's own
- * arguments, so a nested call in a later argument can see an earlier
- * one's already-registered temp. The whole call is then wrapped with
- * a safepoint bracket built from e->live_set, closing the "native
- * calls bypass gen_call's bracket entirely" gap: infer_type(cg, e)
- * is consulted for the result type, guarded against BOTH void
- * conventions in this compiler -- infer_call's hand-written builtin
- * cases return the string "void", but native_check (this file)
- * returns a NatSig->ret field that's genuinely NULL for void
- * (confirmed directly: time.sleep's own table entry, pkg_time/sigs.c). */
+/* Arguments would otherwise be embedded directly as sibling call
+ * arguments to the runtime helper, whose relative evaluation order C
+ * leaves unspecified: sequenced one argument at a time via sequence_one,
+ * as gen_call's are. infer_type(cg, e) gives the result type, guarded
+ * against BOTH void conventions in this compiler -- infer_call's
+ * hand-written builtin cases return the string "void", but native_check
+ * (this file) returns a NatSig->ret field that's genuinely NULL for void
+ * (time.sleep's own table entry, pkg_time/sigs.c). */
 char *native_gen(CG *cg, const char *pkg, const char *fname,
                         Expr *e) {
     StrBuf sb;
@@ -385,7 +374,6 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
     int uw_first = -1;
-    int ambient_mark = cg->ambient_count;
     for (int i = 0; i < nargs; i++) {
         if (i)
             sb_append(&sb, ", ");
@@ -428,8 +416,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
             cast_t = !strcmp(pkg, "time") ? "int" : "i32";
             a = maybe_cast(cg, cast_t, at, a);
         }
-        a = sequence_one(cg, seq_id, i, ctype_of(cg, cast_t), cast_t, a,
-                         e->as.call.args[i], &prelude);
+        a = sequence_one(seq_id, i, ctype_of(cg, cast_t), a, &prelude);
         if (e->as.call.args[i]->kind != EX_STRING &&
             (converted || expr_is_rc_fresh(e->as.call.args[i]))) {
             if (type_is_rc_managed(cg, cast_t))
@@ -471,8 +458,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
                 "_sl_mo%d; })",
                 ctype_of(cg, inner), id, id, call, rc, id, id, id, id, id, id,
                 id));
-            char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
-            cg->ambient_count = ambient_mark;
+            char *result = with_prelude(prelude.data, sb.data);
             return result;
         }
     }
@@ -502,19 +488,5 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         sb_init(&sb);
         sb_append(&sb, wrapped);
     }
-    /* Tier 10: wrap_safepoint must see every sequenced argument's
-     * ambient registration -- a native function (net/time/proc) has no
-     * safepoint bracket of its own to protect them once "passed" the
-     * way a real slang callee would; THIS call's own bracket (built
-     * here) is the only thing that can. Popping ambient before this
-     * call (mirroring gen_call's tail, safe there only because a real
-     * slang callee protects its own params once entered) left any
-     * multi-argument native call's later arguments unrooted at this
-     * bracket's own entry checkin whenever an earlier argument wasn't
-     * independently live afterward -- the same class of bug found via
-     * a stress test forcing a real collection through push/chan_send/
-     * has/del (expr.c). */
-    char *result = wrap_safepoint(cg, e, rc, prelude.data, sb.data);
-    cg->ambient_count = ambient_mark;
-    return result;
+    return with_prelude(prelude.data, sb.data);
 }

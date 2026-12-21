@@ -165,29 +165,6 @@ typedef struct {
     int cap;
 } VarTable;
 
-/* Tier 10: maps an EX_CALL argument Expr* to the C temp name gen_call
- * assigned it, so a LATER sibling argument's own call-site safepoint
- * bracket can reference an EARLIER sibling's already-materialized
- * value (the liveness pass's "pending" tracking, made concrete).
- * Append-only, scanned backward like VarTable/var_find -- codegen_
- * program runs gen_whole_program twice (dry run then real run), and
- * a backward scan naturally prefers the current pass's registration
- * without needing any per-function or per-pass reset. */
-typedef struct {
-    Expr *key;
-    char *name;
-    /* the value's slang type as sequenced: a safepoint reads it rather
-     * than re-inferring `key`, whose type can depend on the cg->expect
-     * it was generated under, not the one current at the safepoint */
-    const char *type;
-} ExprTmp;
-
-typedef struct {
-    ExprTmp *items;
-    int count;
-    int cap;
-} ExprTmpTable;
-
 typedef struct {
     char *name;
     char *pkg;               /* owning package name */
@@ -209,8 +186,8 @@ typedef struct {
      * instantiations of one function never share a name. */
     const char *inst_key;
     /* A leaf (compute_leaf_fns): its body cannot allocate, park, loop or
-     * call anything but builtins and leaf natives, so a call to it is no
-     * collection point and gets no safepoint bracket. */
+     * call anything but builtins and leaf natives, so it reaches no
+     * checkpoint. */
     int leaf;
     /* Interprocedural escape summary (compute_escape, escape.c):
      * bit i == 1 => parameter i (0 <= i < 64) never escapes this function.
@@ -381,9 +358,6 @@ typedef struct {
     FuncSig *sig;
     char *sname;  /* C struct type name, e.g. sl_spawn_args_main_handle */
     char *tname;  /* C trampoline function name */
-    int has_tracer; /* Tier 10: does sname's args struct have at least
-                        one GC-pointer field? decides whether call sites
-                        reference sl_gc_trace_<sname> or pass NULL */
 } SpawnShape;
 
 typedef struct {
@@ -460,28 +434,6 @@ struct CG {
     int *var_scopes;
     int var_scope_sp;
     int var_scope_cap;
-    ExprTmpTable expr_tmps;
-    /* Tier 10: a single global stack (shared across every nesting
-     * level, save/restored per gen_call the same way cg->expect is)
-     * of C temp names an EARLIER sibling argument of a call currently
-     * being generated has already materialized. Closes a gap
-     * liveness.c itself doesn't cover: its pending-value tracking
-     * (Expr.live_set) deliberately excludes bare-identifier arguments
-     * (a named local doesn't need an anonymous "pending" marker, only
-     * a stable slot -- see liveness.c's is_bare_ident), which is
-     * correct for the pass's own per-statement backward analysis but
-     * leaves nothing protecting that local across a *later sibling's*
-     * own nested call within the same argument list (`combine(xs,
-     * baz())` -- xs must survive baz()'s call, but baz()'s own
-     * live_set, seeded from process_children_reverse, doesn't know
-     * about xs at all). gen_call pushes every argument's temp name
-     * here unconditionally (not just bare idents) as it registers it,
-     * so any nested call generated for a later sibling can fold the
-     * current contents into its own safepoint bracket alongside its
-     * real live_set -- a strict superset, safe even where it's
-     * redundant with an already-pending-tracked entry. */
-    char **ambient_roots;
-    int ambient_count, ambient_cap;
     SigTable sigs;
     GlobTable globs;
     ImportTable imports;
@@ -558,35 +510,16 @@ struct CG {
     FuncDecl *noret_fn;
     const char *cur_func;
     int in_function;
-    /* The function being generated is a leaf (compute_leaf_fns): its
-     * callers skip their safepoint brackets on the promise that it has no
-     * collection point, so wrap_safepoint emits none inside it. */
+    /* The function being generated is a leaf (compute_leaf_fns): it
+     * promises its callers no checkpoint (gen_function checks). */
     int in_leaf_fn;
     int collect_errors; /* dry run: an error in one function is reported and
                            the next is still checked (gen_function_checked) */
     int tmp_id;
-    /* Tier 10: how many loop back-edge safepoint brackets (stmt.c's
-     * emit_backedge_enter) are currently open in the C block ST_RETURN
-     * is about to emit a "return" from -- see ST_RETURN's own comment.
-     * Always balanced within a single function by construction
-     * (incremented/decremented symmetrically around each loop body),
-     * so no explicit per-function reset is needed, same as
-     * ambient_count. */
-    int open_backedge_brackets;
-    int last_backedge_id; /* the _sl_bpN id emit_backedge_enter last opened */
-    /* break/continue: cur_loop_has_bp tracks the INNERMOST enclosing
-     * loop's own bracket only (not the cumulative open_backedge_
-     * brackets count above, which return still uses unchanged) --
-     * break/continue must close exactly the loop they target, never
-     * an outer loop's still-needed bracket. loop_depth is codegen's
-     * own "am I inside a loop at all" check (independent of
-     * liveness.c's parallel cur_break_live_set/cur_continue_live_set
-     * check below -- neither pass is guaranteed to run before the
-     * other in every code path, see stmt.c's ST_BREAK/ST_CONTINUE).
-     * Both save/restored around each loop's own body processing,
-     * exactly like cg->expect/cg->cur_ret already are. */
+    /* Whether codegen is inside a loop at all: break/continue outside
+     * one are errors. Saved and restored around each loop's body, like
+     * cg->expect and cg->cur_ret. */
     int loop_depth;
-    int cur_loop_has_bp;
     /* The loop whose leaf eligibility stmt.c is deciding, so a `+` can
      * tell numeric operands from a concat without infer_type: the body
      * names every binding that could shadow an outer variable, and a
@@ -604,8 +537,8 @@ struct CG {
      * `break`, a switch entry a `goto` to that switch's end label.
      * The end label is only emitted when some break actually used it
      * (break_used), keeping -Wall clean. ST_CONTINUE targets the
-     * nearest loop entry. loop_depth/cur_loop_has_bp keep their
-     * existing loop-only meanings. switch_depth mirrors break_len's
+     * nearest loop entry. loop_depth keeps its loop-only meaning.
+     * switch_depth mirrors break_len's
      * switch entries for quick checks. */
     int *break_kind;
     char **break_end;
@@ -613,17 +546,6 @@ struct CG {
     int *break_var_base; /* cg->vars.count where the loop/switch body starts */
     int break_len, break_cap;
     int switch_depth;
-    /* break/continue, liveness.c side: opaque LiveSet* (same idiom as
-     * Expr.live_set/Stmt.backedge_live_set) for the innermost
-     * enclosing loop's own break/continue target. cur_break_live_set
-     * is "whatever's live after the whole loop" (solve_loop_fixpoint's
-     * own live_out parameter, constant across its fixpoint
-     * iterations); cur_continue_live_set is "whatever's live going
-     * into the next iteration" (the fixpoint's own per-iteration
-     * cur_out, updated each pass). Save/restored around solve_loop_
-     * fixpoint's own processing. */
-    void *cur_break_live_set;
-    void *cur_continue_live_set;
     char **nat_pkgs; /* names of natively-implemented imported packages */
     int nnat;
     int want_tls; /* set once a net.tls_* function is type-checked */
@@ -650,7 +572,6 @@ struct CG {
     int fn_ndefers;
     int fn_defer_cap;
     int in_defer_cleanup;
-    void *exit_live_set;
     int split_emit_mode; /* 0 = single-TU, 1 = rt_out, 2 = prog_out, 3 = dev_units */
     StrBuf *hdr;         /* shared header buffer when split_emit_mode == 3 */
     DevUnits *dev_units; /* sharded units output when split_emit_mode == 3 */
@@ -712,7 +633,7 @@ typedef enum {
     NA_WIRE,      /* an arena `wire` view: passed as sl_wire by value, no
                      allocation. Lets a native read directly out of the
                      caller's buffer (http head scan, wire-range str copy)
-                     instead of via an intermediate GC bytes. */
+                     instead of via an intermediate bytes. */
     NA_NUM,       /* math: any numeric type, T. Every NA_NUM* argument of
                      one call shares T, and a return of "@" is T
                      (pkg_math/dispatch.c). */
@@ -892,11 +813,6 @@ void emit_elem_ops_decl(CG *cg);
 void emit_elem_ops_table(CG *cg);
 void emit_elem_ops_register(CG *cg);
 int struct_has_gc_fields(CG *cg, StructDef *sd);
-int count_gc_root_exprs(CG *cg, const char *slang_t);
-void append_gc_roots_of(CG *cg, StrBuf *sb, const char *c_expr,
-                        const char *slang_t, int *wrote);
-int count_named_gc_roots(CG *cg, const char *name);
-void append_named_gc_roots(CG *cg, StrBuf *sb, const char *name, int *wrote);
 int struct_type_is_gc(CG *cg, const char *t);
 const char *struct_access(CG *cg, const char *t);
 StructDef *struct_of_type(CG *cg, const char *t);
@@ -932,17 +848,9 @@ void var_scope_push(CG *cg);
 void var_scope_pop(CG *cg);
 void var_redecl_check(CG *cg, const char *name, int line);
 VarSym *var_find(CG *cg, const char *name);
-void expr_tmp_register(CG *cg, Expr *e, const char *name, const char *type);
-const char *expr_tmp_find(CG *cg, Expr *e);
-void ambient_root_push(CG *cg, const char *name);
-void ambient_push_value_roots(CG *cg, const char *expr, const char *t);
-void ambient_push_guarded_value_roots(CG *cg, const char *guard, const char *expr, const char *t);
-char *sequence_one(CG *cg, int seq_id, int idx, const char *ctype,
-                   const char *slang_type, char *text, Expr *expr_node,
+char *sequence_one(int seq_id, int idx, const char *ctype, char *text,
                    StrBuf *prelude);
-int safepoint_elidable(CG *cg, Expr *e);
-char *wrap_safepoint(CG *cg, Expr *e, const char *result_ctype,
-                     const char *prelude, char *inner);
+char *with_prelude(const char *prelude, char *inner);
 FuncSig *sig_find_in(CG *cg, const char *pkg, const char *name);
 void *cg_cache_get(CGCache *c, const char *key);
 void cg_cache_put(CGCache *c, const char *key, void *val);
@@ -1140,7 +1048,7 @@ void defer_emit_fn_decls_at(CG *cg, size_t decl_at);
 char *defer_uw_fn_decls(CG *cg, size_t decl_at, const char *sym);
 void defer_uw_emit_runner(CG *cg, const char *sym);
 void defer_collect_fn_defers(CG *cg, Block *b);
-void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr);
+void emit_defers_exit(CG *cg);
 void defer_add_borrow_var(CG *cg, DeferInfo *d, const char *rname, int line);
 int expr_lvalue_for_borrow(Expr *e);
 int block_leaves_scope(CG *cg, Block *b);

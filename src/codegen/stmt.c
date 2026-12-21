@@ -3,41 +3,8 @@
 
 #include "internal.h"
 #include "../diag.h"
-#include "liveness.h"
 
 #include <string.h>
-
-/* Tier 10: emits the root-array + sl_safepoint + enter statements for
- * a loop's back-edge, from its already-computed backedge_live_set
- * (named entries only -- liveness.c's solve_loop_fixpoint unions live
- * sets via ls_union_named_into, which never touches the "pending"
- * (anonymous, intra-expression) side of a LiveSet at all, so unlike
- * gen_call's own bracket there's no temp to materialize here: every
- * entry is already a real, stably-addressable, already-declared
- * local). Called right after the loop's own C `{`, wrapping the
- * per-iteration body (and, for ST_FOR_IN, the per-iteration bound-
- * variable statements too) so it re-executes every iteration --
- * protects a loop-carried GC pointer even when nothing inside the
- * loop body happens to go through gen_call's own bracket (a tight
- * loop with no calls at all, or a call to a builtin/native function,
- * neither of which get one -- see todo.md's Tier 10 notes). Returns
- * 1 (bracket opened; caller must emit "sl_rt_safepoint_exit_s(SL_SELF());"
- * after the body) or 0 (empty set, nothing emitted but for the direct
- * yield-check call below, nothing to close) -- matching every other
- * bracket built so far, skipped entirely when there's nothing to
- * protect (the common case for a purely numeric loop).
- *
- * Tier 11 seventh slice (cooperative preemption v1): when n == 0, no
- * bracket opens and (before this slice) NOTHING was emitted at all --
- * meaning a purely-scalar tight loop (e.g. demo/stress/stress.sl's
- * count_primes_range, the exact motivating case) had zero checkpoints
- * of any kind, GC or preemption. `direct_yield_ok` lets most such
- * loops get one anyway: call sl_rt_maybe_yield() directly, unbracketed,
- * right at loop-body entry. ST_FOR_IN hoists one bracket around the
- * whole C for-loop and roots the iterable alias there, so it does not
- * use this per-iteration enter. ST_WHILE/ST_FOR have no hidden alias
- * -- a numeric range loop's bounds are plain `long long`s -- so they
- * pass 1. */
 
 static const char *defer_root_ident(CG *cg, Expr *e) {
     if (!e)
@@ -696,7 +663,7 @@ void defer_uw_emit_runner(CG *cg, const char *sym) {
     free(mb.data);
     int saved_indent = cg->indent;
     cg->indent = 1;
-    emit_defers_exit(cg, NULL, NULL);
+    emit_defers_exit(cg);
     cg->indent = saved_indent;
     StrBuf eb;
     sb_init(&eb);
@@ -706,60 +673,6 @@ void defer_uw_emit_runner(CG *cg, const char *sym) {
     if (!cg->dry_skip_emit)
         sb_append_n(cg->out, eb.data, eb.len);
     free(eb.data);
-}
-
-void push_defer_gc_roots(CG *cg, DeferInfo *d) {
-    char *act = xasprintf("_sl_def_act_%d", d->id);
-    if (d->has_recv && type_has_gc_roots(cg, d->recv_ty))
-        ambient_push_guarded_value_roots(
-            cg, act, xasprintf("_sl_def_%d_r", d->id), d->recv_ty);
-    for (int i = 0; i < d->nargs; i++) {
-        if (i == 0 && d->is_send_static)
-            continue;
-        if (type_has_gc_roots(cg, d->arg_tys[i]))
-            ambient_push_guarded_value_roots(
-                cg, act, xasprintf("_sl_def_%d_a%d", d->id, i), d->arg_tys[i]);
-    }
-    for (int i = 0; i < d->nborrows; i++) {
-        VarSym *bv = var_find(cg, d->borrow_vars[i]);
-        if (!bv)
-            continue;
-        char *cn = sanitize_ident(d->borrow_vars[i]);
-        char *bw_inner = NULL;
-        TypeWrap bw = type_wrap(d->borrow_tys[i], &bw_inner);
-        free(bw_inner);
-        const char *grd =
-            bv->drop ? xasprintf("%s && _sl_d_%s", act, cn) : act;
-        if (bv->stack && bw != TW_OWN) {
-            char *iw = NULL;
-            TypeWrap w = type_wrap(bv->slang, &iw);
-            const char *boxed = NULL;
-            if (w == TW_GC)
-                boxed = type_has_gc_roots(cg, iw) ? iw : NULL;
-            else if (w == TW_NONE && struct_type_is_gc(cg, bv->slang))
-                boxed = bv->slang;
-            if (boxed) {
-                StructDef *sd = struct_find_canon(cg, boxed);
-                if (sd && sd->is_gc) {
-                    for (int j = 0; j < sd->nfields; j++) {
-                        if (!type_has_gc_roots(cg, sd->ftypes[j]))
-                            continue;
-                        ambient_push_guarded_value_roots(
-                            cg, grd,
-                            xasprintf("(*%s).%s", cn,
-                                      sanitize_ident(sd->fields[j])),
-                            sd->ftypes[j]);
-                    }
-                } else {
-                    ambient_push_guarded_value_roots(
-                        cg, grd, xasprintf("(*%s)", cn), boxed);
-                }
-            }
-            free(iw);
-        } else {
-            ambient_push_guarded_value_roots(cg, grd, cn, d->borrow_tys[i]);
-        }
-    }
 }
 
 static Expr *defer_make_ident(const char *name, int line) {
@@ -887,19 +800,13 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
         var_scope_pop(cg);
 }
 
-void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
+void emit_defers_exit(CG *cg) {
     if (cg->fn_ndefers == 0)
         return;
-    int ambient_mark = cg->ambient_count;
-    if (ret_ty && ret_expr && type_has_gc_roots(cg, ret_ty))
-        ambient_push_value_roots(cg, ret_expr, ret_ty);
     int saved_cleanup = cg->in_defer_cleanup;
     cg->in_defer_cleanup = 1;
     for (int idx = cg->fn_ndefers - 1; idx >= 0; idx--) {
         DeferInfo *d = cg->fn_defers[idx];
-        int inner_mark = cg->ambient_count;
-        for (int j = 0; j <= idx; j++)
-            push_defer_gc_roots(cg, cg->fn_defers[j]);
         emit_line(cg, "if (_sl_def_act_%d) {", d->id);
         cg->indent++;
         /* 1: armed; 2: called, its saved arguments still held. Set to 2
@@ -918,72 +825,27 @@ void emit_defers_exit(CG *cg, const char *ret_ty, const char *ret_expr) {
         emit_line(cg, "_sl_def_act_%d = 0;", d->id);
         cg->indent--;
         emit_line(cg, "}");
-        cg->ambient_count = inner_mark;
     }
     cg->in_defer_cleanup = saved_cleanup;
-    cg->ambient_count = ambient_mark;
 }
 
-/* A loop's back edge: the preemption sample. Returns whether it opened a
- * safepoint bracket the loop must close, which it never does now -- RC
- * values need no rooting across a yield; the bracket rooted live GC
- * pointers for the tracing collector. */
-static int emit_backedge_enter(CG *cg, void *backedge_live_set,
-                                int direct_yield_ok, int edge_id,
-                                const char *extra_root) {
-    (void)backedge_live_set;
-    (void)extra_root;
+/* A loop's back edge: the preemption sample, one check in
+ * SL_PREEMPT_SAMPLE_MASK + 1 iterations, when the loop keeps a counter
+ * (edge_id) and may yield directly. */
+static void emit_backedge_sample(CG *cg, int direct_yield_ok, int edge_id) {
     if (direct_yield_ok && edge_id > 0)
         emit_line(cg, "if ((++_sl_ec%d & SL_PREEMPT_SAMPLE_MASK) == 0) "
                       "sl_rt_maybe_yield();",
                   edge_id);
-    return 0;
-}
-
-/* A bracket hoisted around a loop snapshots its roots' VALUES once, but
- * the body reassigns them: `for line in lines { body = body + line; }`
- * leaves the bracket holding the first `body`. Any check-in that relies
- * on that bracket alone -- the loop's own sampled yield, or a collection
- * run by another worker while this task is yielded -- then sweeps the
- * live string (a segfault or a silently truncated result). So the loop
- * copies the current values into the hoisted array, in the order the
- * bracket built it, right before each of its own check-ins: the sampled
- * yield, one iteration in SL_PREEMPT_SAMPLE_MASK + 1. Check-ins inside
- * the body open their own brackets of current values and need nothing. */
-static void emit_roots_refresh(CG *cg, void *backedge_live_set,
-                               const char *extra_root, const char *array) {
-    int nnames = live_set_nnamed(backedge_live_set);
-    int n = extra_root ? 1 : 0;
-    for (int i = 0; i < nnames; i++)
-        n += count_named_gc_roots(cg, live_set_named(backedge_live_set, i));
-    if (n == 0)
-        return;
-    int id = cg->tmp_id++;
-    StrBuf roots;
-    sb_init(&roots);
-    sb_append(&roots, xasprintf("{ void *_sl_rf%d[] = { ", id));
-    int wrote = 0;
-    for (int i = 0; i < nnames; i++)
-        append_named_gc_roots(cg, &roots, live_set_named(backedge_live_set, i),
-                              &wrote);
-    if (extra_root) {
-        if (wrote++)
-            sb_append(&roots, ", ");
-        sb_append(&roots, xasprintf("(void *)%s", extra_root));
-    }
-    sb_append(&roots, xasprintf("}; memcpy(%s, _sl_rf%d, sizeof(_sl_rf%d)); }",
-                                array, id, id));
-    emit_line(cg, "%s", roots.data);
 }
 
 /* A loop whose condition and body are leaves that allocate nothing
- * ("quiet") needs no per-iteration poll where the runtime stops threads by
- * signal (SL_ASYNC_STOP, sl_core.c): nothing in it can request a
- * collection, a collection another thread requests preempts it
- * (sl_gc_stw_sync), and so does the ticker when others are waiting to
- * run. The poll was a counter and a branch per iteration, 20-35% of a
- * sort's partition loop. Its code stays, under #if, for platforms where
- * the handler cannot redirect a task. These bracket that code. */
+ * ("quiet") needs no per-iteration poll where the runtime preempts by
+ * signal (SL_ASYNC_STOP, sl_core.c): the ticker preempts it when others
+ * are waiting to run. The poll was a counter and a branch per iteration,
+ * 20-35% of a sort's partition loop. Its code stays, under #if, for
+ * platforms where the handler cannot redirect a task. These two wrap
+ * that code in the #if. */
 static void emit_poll_if(CG *cg, int quiet) {
     if (quiet)
         emit_line(cg, "#if !SL_ASYNC_STOP");
@@ -1096,10 +958,9 @@ static void break_pop(CG *cg) { cg->break_len--; }
 static void check_guard_else_leaves(CG *cg, Block *body, int line);
 static void gen_if_let(CG *cg, Stmt *s);
 
-/* Tier 12 (leaf-loop poll): whether an expression can run without any
- * call, allocation, or park. Conservative: anything unrecognized
- * returns 0 (full safepoint, today's behavior). Every EX_CALL returns
- * 0 — even len(), which lowers to a bracketed expression. */
+/* Leaf-loop poll: whether an expression can run without any call,
+ * allocation, or park. Conservative: anything unrecognized returns 0.
+ * Every EX_CALL returns 0 but len() and calls to leaves (below). */
 static int expr_is_leaf(CG *cg, Expr *e);
 static int block_is_leaf(CG *cg, Block *b);
 static int stmt_is_leaf(CG *cg, Stmt *s);
@@ -1233,15 +1094,15 @@ static int expr_is_leaf(CG *cg, Expr *e) {
         return expr_is_leaf(cg, e->as.field.base);
     case EX_INDEX: {
         /* Bounds-checked but non-allocating, non-parking: the check
-         * panics (never returns) on failure, so no safepoint is needed
-         * on that path. FIELD-INDEXING (hd.cl_lo etc. — the parser
+         * panics (never returns) on failure, so that path needs no
+         * checkpoint. FIELD-INDEXING (hd.cl_lo etc. — the parser
          * folds `p.x` into EX_IDENT, resolved via var_find) is NOT
          * covered here; this is only container indexing.
          * NOTE: no infer_type here (scope reason — see EX_BINARY):
          * every index form codegen lowers without a call (bytes,
          * list, str, wire) is leaf-eligible; map indexing contains a
          * call to the miss reporter on the failure path — but that
-         * path never returns, so it needs no safepoint; treat ALL
+         * path never returns, so it needs no checkpoint; treat ALL
          * indexing as leaf iff base and index are. */
         return expr_is_leaf(cg, e->as.index.base) &&
                expr_is_leaf(cg, e->as.index.index);
@@ -1254,28 +1115,24 @@ static int expr_is_leaf(CG *cg, Expr *e) {
     case EX_CALL:
     case EX_METHOD:
     case EX_SPAWN: {
-        /* Every call lowers to code with its own bracket or a park —
-         * never a leaf. One exception: len(x) is a pure read of an
-         * already-live value (a field load: ->len), bracketed only
-         * because every builtin is uniformly wrapped. Treating it as
-         * a leaf is sound: it allocates nothing, parks nothing, and
-         * its argument was already evaluated. All other calls —
-         * user, native, method, ctor, print — return 0. */
+        /* A call may allocate, park or reach a checkpoint -- never a
+         * leaf. One exception: len(x) is a pure read of an already-live
+         * value (a field load: ->len). It allocates nothing, parks
+         * nothing, and its argument was already evaluated. All other
+         * calls -- user, native, method, ctor, print -- return 0, but
+         * for calls to leaves (below). */
         if (e->kind == EX_CALL && e->as.call.name &&
             !strcmp(e->as.call.name, "len") && e->as.call.nargs == 1 &&
             !e->as.call.callee)
             return expr_is_leaf(cg, e->as.call.args[0]);
         /* A call to a leaf -- a slang function compute_leaf_fns proved
-         * cannot collect (no loop, allocation, park, index or slang call),
-         * or a leaf native (math.sqrt, strings.find) -- is already emitted
-         * with no bracket, so it is as much a leaf as the arithmetic
-         * around it. Refusing it put every loop that called one on the
-         * per-iteration bracket: sort's partition loop (lt_f per
-         * comparison) and any loop of math, about 2x per element.
-         * The name is looked up from the loop head, where a local
-         * function value bound inside the body is not yet in scope; such
-         * a call is generated as a function-value call with its own
-         * bracket anyway, a safepoint inside the hoisted one. */
+         * has no checkpoint (no loop, allocation, park, index or slang
+         * call), or a leaf native (math.sqrt, strings.find) -- is as much
+         * a leaf as the arithmetic around it. Refusing it put a poll in
+         * every loop that called one: sort's partition loop (lt_f per
+         * comparison) and any loop of math, about 2x per element. The
+         * name is looked up from the loop head, where a local function
+         * value bound inside the body is not yet in scope. */
         if (e->kind == EX_CALL &&
             (user_leaf_call(cg, e) || native_leaf_call(cg, e))) {
             for (int i = 0; i < e->as.call.nargs; i++)
@@ -1327,37 +1184,21 @@ static int stmt_is_leaf(CG *cg, Stmt *s) {
     case ST_WHILE:
     case ST_FOR:
     case ST_FOR_IN:
-        /* Nested loops contain an inner back-edge safepoint (their own
-         * bracket or poll): the outer loop is NOT a leaf. Without this
-         * the outer would hoist its bracket across the inner loop's
-         * own enter/exit — sound but the inner's per-iteration
-         * enter/exit already pays the full cost, so the outer poll
-         * saves nothing and doubles bracket traffic. More importantly
-         * the inner loop's own bracket management (has_bp,
-         * open_backedge_brackets) composes correctly only when the
-         * outer uses the standard path. Revisit if profiles show
-         * doubly-nested scan loops matter. (ST_FOR_IN as an OUTER
-         * loop keeps the standard hoisted-iterable bracket below —
-         * this only governs the leaf-poll path.) */
+        /* Nested loops contain an inner back-edge poll of their own:
+         * the outer loop is NOT a leaf. The rule dates from when a leaf
+         * loop hoisted one safepoint bracket around itself, which the
+         * inner loop's brackets did not compose with; it is kept as it
+         * was. */
         return 0;
     case ST_RETURN:
         return s->as.ret.value ? expr_is_leaf(cg, s->as.ret.value) : 1;
     case ST_BREAK:
     case ST_CONTINUE:
-        /* break/continue THEMSELVES emit no call/alloc/park — but inside
-         * a leaf loop they close the HOISTED bracket (cur_loop_has_bp
-         * is set, ST_BREAK emits sl_rt_safepoint_exit). A leaf loop
-         * whose body can break/continue would then double-exit: once
-         * at the break/continue, once at the loop-end exit. The
-         * per-iteration bracket has the same shape (break closes that
-         * iteration's bracket, loop-end exit closes... no — for the
-         * per-iteration bracket the loop-end exit is INSIDE the loop,
-         * so break's exit + loop-end exit are DIFFERENT brackets).
-         * For the hoisted bracket they are the SAME bracket → a body
-         * containing break/continue disqualifies the loop. The common
-         * scan loops (batch parser, http header scan... except the
-         * router's sp2 loop, which breaks) don't break; the router
-         * loop correctly falls back (verified below). */
+        /* break/continue themselves emit no call/alloc/park, but a body
+         * containing one disqualifies the loop: under the tracing
+         * collector they closed a leaf loop's hoisted safepoint bracket,
+         * which the loop's end closed again. The rule is kept as it
+         * was. */
         return 0;
     case ST_EXPR: {
         Expr *e = s->as.expr_stmt.expr;
@@ -1378,11 +1219,8 @@ static int stmt_is_leaf(CG *cg, Stmt *s) {
          * split) vs the loop body's actual generation (inside the
          * split) disagree about block structure. The common byte-scan
          * loops don't use guard-let; the lt2 linked-list walk does,
-         * and it correctly falls back to the per-iteration bracket
-         * (verified: lt2 prints 6 under verifier + forced preemption).
-         * NOTE: this is about codegen SHAPE, not soundness — a guard
-         * whose else body is break/continue/return would unwind the
-         * hoisted bracket exactly like the per-iteration one. */
+         * and it correctly falls back to the per-iteration poll. This is
+         * about codegen SHAPE, not soundness. */
         return 0;
     case ST_IF_LET:
         return expr_is_leaf(cg, s->as.if_let.expr) &&
@@ -1443,9 +1281,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             var_redecl_check(cg, s->as.let.name, s->line);
             var_push(cg, s->as.let.name, ann);
             emit_drop_flag(cg, s->as.let.name);
-            /* Same elem_is_ptr fix as gen_list (see expr.c): use
-             * type_has_gc_roots so [ValueStruct] empties trace interior
-             * pointers on minor collections. */
+            /* the element kind is gen_list's (expr.c) */
             emit_line(cg, "%s %s = sl_arr_new(sizeof(%s), %d);",
                       ctype_of(cg, ann), sanitize_ident(s->as.let.name),
                       ctype_of(cg, elem), elem_trace_flag(cg, elem));
@@ -1597,8 +1433,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                 (sd_hdr->is_gc || w == TW_GC)) {
                 /* A gc struct on this frame still gets the header every RC
                    block has, flagged SL_HDR_ARENA, so whatever reaches it
-                   through the pointer -- a callee's store barrier reading
-                   the parent's flags, a retain, a release -- reads a real
+                   through the pointer -- a store reading the parent's
+                   flags, a retain, a release -- reads a real
                    header and does nothing. Without one, `r.buf = v` in a
                    function given a stack struct read the caller's stack
                    just below it (ASan: stack-buffer-underflow in
@@ -1749,7 +1585,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
-                    /* Same barrier as the EX_FIELD case. */
                 }
                 break;
             }
@@ -1871,8 +1706,7 @@ void gen_stmt(CG *cg, Stmt *s) {
              * to, so store through its address instead. Base, index and
              * value are sequenced first, in that order; the address is
              * taken only then, since the value may grow the list and move
-             * its buffer. The store is into the list's buffer, so it takes
-             * the list's barrier. */
+             * its buffer. */
             if (!strcmp(struct_access(cg, bt), ".")) {
                 Expr *cur = tgt->as.field.base;
                 char *mid = xstrdup("");
@@ -1887,8 +1721,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 /* m[k].f = v: the same store through the value's slot.
                  * The address is taken after the value is evaluated, since
                  * the value may insert into the map and grow it. A missing
-                 * key fails as reading m[k] does. The store takes the
-                 * barrier an update through sl_map_put takes. */
+                 * key fails as reading m[k] does. */
                 if (lt && is_map(lt)) {
                     char *mk, *mv;
                     map_kv(lt, &mk, &mv);
@@ -1898,22 +1731,17 @@ void gen_stmt(CG *cg, Stmt *s) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int lid = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     char *mb = gen_expr(cg, cur->as.index.base);
-                    mb = sequence_one(cg, lid, 0, ctype_of(cg, lt), lt, mb,
-                                      cur->as.index.base, &prelude);
+                    mb = sequence_one(lid, 0, ctype_of(cg, lt), mb, &prelude);
                     const char *ikt = infer_type(cg, cur->as.index.index);
                     char *key = maybe_cast(cg, mk, ikt,
                                            gen_expr(cg, cur->as.index.index));
-                    key = sequence_one(cg, lid, 1, kc, mk, key,
-                                       cur->as.index.index, &prelude);
+                    key = sequence_one(lid, 1, kc, key, &prelude);
                     const char *se8 = expect_push(cg, ft);
                     char *val = maybe_cast(cg, ft, vt,
                                            gen_expr(cg, s->as.assign.value));
                     cg->expect = se8;
-                    val = sequence_one(cg, lid, 2, ctype_of(cg, ft), ft, val,
-                                       s->as.assign.value, &prelude);
-                    cg->ambient_count = ambient_mark;
+                    val = sequence_one(lid, 2, ctype_of(cg, ft), val, &prelude);
                     move_consume(cg, s->as.assign.value);
                     int id = cg->tmp_id++;
                     char *kname = xasprintf("_sl_k%d", id);
@@ -1943,20 +1771,15 @@ void gen_stmt(CG *cg, Stmt *s) {
                     StrBuf prelude;
                     sb_init(&prelude);
                     int lid = cg->tmp_id++;
-                    int ambient_mark = cg->ambient_count;
                     char *lb = gen_expr(cg, cur->as.index.base);
-                    lb = sequence_one(cg, lid, 0, ctype_of(cg, lt), lt, lb,
-                                      cur->as.index.base, &prelude);
+                    lb = sequence_one(lid, 0, ctype_of(cg, lt), lb, &prelude);
                     char *li = gen_expr(cg, cur->as.index.index);
-                    li = sequence_one(cg, lid, 1, map_type("int"), "int", li,
-                                      cur->as.index.index, &prelude);
+                    li = sequence_one(lid, 1, map_type("int"), li, &prelude);
                     const char *se7 = expect_push(cg, ft);
                     char *val = maybe_cast(cg, ft, vt,
                                            gen_expr(cg, s->as.assign.value));
                     cg->expect = se7;
-                    val = sequence_one(cg, lid, 2, ctype_of(cg, ft), ft, val,
-                                       s->as.assign.value, &prelude);
-                    cg->ambient_count = ambient_mark;
+                    val = sequence_one(lid, 2, ctype_of(cg, ft), val, &prelude);
                     move_consume(cg, s->as.assign.value);
                     char *at = panic_at(cg, s->line);
                     char *aslot = xasprintf(
@@ -2032,9 +1855,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         StrBuf prelude;
         sb_init(&prelude);
         int bi_id = cg->tmp_id++;
-        int ambient_mark = cg->ambient_count;
         char *b = gen_expr(cg, tgt->as.index.base);
-        b = sequence_one(cg, bi_id, 0, bc, bt, b, tgt->as.index.base,
+        b = sequence_one(bi_id, 0, bc, b,
                          &prelude);
 
         if (is_map(bt)) {
@@ -2058,67 +1880,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                          vt, v);
             char *ix =
                 maybe_cast(cg, k, ikt, gen_expr(cg, tgt->as.index.index));
-            ix = sequence_one(cg, bi_id, 1, ctype_of(cg, k), k, ix,
-                              tgt->as.index.index, &prelude);
+            ix = sequence_one(bi_id, 1, ctype_of(cg, k), ix, &prelude);
             char *val = maybe_cast(cg, v, vt, gen_expr(cg, s->as.assign.value));
-            cg->ambient_count = ambient_mark;
-            /* Tier 11 eighth slice: sl_map_put itself was never wrapped in
-             * a safepoint bracket, unlike every other GC-triggering call
-             * this codegen ever emits (gen_call's own wrap_safepoint
-             * covers every ordinary user/method/builtin call) -- this is
-             * a hand-emitted statement, not an EX_CALL-shaped node, so it
-             * never went through that path at all. _sl_k/_sl_v are
-             * genuinely unrooted between here (prelude's own inner
-             * brackets, if any -- e.g. around a call that produced ix --
-             * have already closed) and sl_map_put's own internal use of
-             * them; sl_map_put can itself call sl_alloc (via
-             * sl_map_grow), and does not root the new key/value in its
-             * own table until after that grow completes. Cooperative
-             * preemption alone never exposed this -- nothing calls
-             * sl_rt_gc_checkin between here and sl_map_put returning, and
-             * sl_map_put/sl_map_grow are hand-written runtime functions
-             * with no checkin call of their own -- but async preemption
-             * can interrupt at any instruction boundary, including deep
-             * inside sl_map_grow, with no such guarantee. Root-caused via
-             * concurrent_compute's own map[str]int-building loop
-             * (m[to_str(i)] = i), confirmed directly with AddressSanitizer
-             * (heap-use-after-free in sl_hash_str, reading a str key that
-             * had already been swept). Fixed the same way every other
-             * risky call site in this codebase already is: an explicit
-             * bracket around the call, rooting whichever of _sl_k/_sl_v
-             * are actually GC pointers (a plain int/bool/float one is
-             * never registered -- same discipline sequence_one's own
-             * comment states for exactly this reason). */
-            /* ...and the map itself, plus every local live after this
-             * statement. The bracket's enter is a safepoint and can
-             * collect; rooting only _sl_k/_sl_v let a collection there
-             * free the map, when nothing else referenced it --
-             * httpc.run's per-request `headers`, built one put after
-             * another, was swept between two of them. Hidden while the
-             * collector treated each task's recent allocations as
-             * roots. */
-            /* _sl_k/_sl_v are rooted by their type, not only when they
-             * are themselves GC pointers: a value struct holding a str
-             * (map[str]P) was not rooted at all, so a collection at this
-             * bracket's enter freed the str and sl_map_put stored a
-             * dangling pointer (tests/value_struct_containers). */
-            int k_roots = count_gc_root_exprs(cg, k);
-            int v_roots = count_gc_root_exprs(cg, v);
-            void *after = tgt->live_set;
-            int nroots = 1 + k_roots + v_roots + cg->ambient_count;
-            for (int li = 0; li < live_set_nnamed(after); li++)
-                nroots += count_named_gc_roots(cg, live_set_named(after, li));
-            StrBuf roots;
-            sb_init(&roots);
-            sb_append(&roots, "(void *)_sl_mpm");
-            int wrote = 1;
-            append_gc_roots_of(cg, &roots, "_sl_k", k, &wrote);
-            append_gc_roots_of(cg, &roots, "_sl_v", v, &wrote);
-            for (int li = 0; li < live_set_nnamed(after); li++)
-                append_named_gc_roots(cg, &roots, live_set_named(after, li),
-                                      &wrote);
-            for (int ai = 0; ai < cg->ambient_count; ai++)
-                sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
             /* Keys hold a reference only when they are RC pointers:
                the map's drop releases only those (SL_ELEM_RC). */
             int rk = type_is_rc_managed(cg, k);
@@ -2138,28 +1901,16 @@ void gen_stmt(CG *cg, Stmt *s) {
                       prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
                       val, ret_k, share_k, ret_stmt, share_stmt);
             break;
-            emit_line(cg,
-                      "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
-                      "void *_sl_mp_roots[] = { %s }; sl_safepoint _sl_mp_sp; "
-                      "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_mp_sp, _sl_mp_roots, %d); "
-                      "sl_map_put(_sl_mpm, &_sl_k, &_sl_v); "
-                      "sl_rt_safepoint_exit_s(SL_SELF()); });",
-                      prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
-                      val, roots.data, nroots);
-            break;
         }
         char *i = gen_expr(cg, tgt->as.index.index);
-        i = sequence_one(cg, bi_id, 1, map_type("int"), "int", i,
-                         tgt->as.index.index, &prelude);
+        i = sequence_one(bi_id, 1, map_type("int"), i, &prelude);
         if (is_bytes(bt)) {
             if (!is_int(vt))
                 cg_error(s->line,
                          "byte assignment requires an integer (got %s)",
                          vt);
             char *val = gen_expr(cg, s->as.assign.value);
-            val = sequence_one(cg, bi_id, 2, map_type("int"), "int", val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, map_type("int"), val, &prelude);
             emit_line(cg, "%ssl_bytes_set(%s, %s, (unsigned char)(%s));",
                       prelude.data, b, i, val);
             break;
@@ -2170,9 +1921,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                          "wire assignment requires an integer (got %s)",
                          vt);
             char *val = gen_expr(cg, s->as.assign.value);
-            val = sequence_one(cg, bi_id, 2, map_type("int"), "int", val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, map_type("int"), val, &prelude);
             emit_line(cg, "%ssl_wire_set(%s, %s, (unsigned char)(%s));",
                       prelude.data, b, i, val);
             break;
@@ -2186,9 +1935,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                          vt, elem);
             const char *ec = ctype_of(cg, elem);
             char *val = maybe_cast(cg, elem, vt, gen_expr(cg, s->as.assign.value));
-            val = sequence_one(cg, bi_id, 2, ec, elem, val,
-                               s->as.assign.value, &prelude);
-            cg->ambient_count = ambient_mark;
+            val = sequence_one(bi_id, 2, ec, val, &prelude);
             char *at = panic_at(cg, s->line);
             const char *ret_s =
                 rc_store_retain(cg, elem, val,
@@ -2218,7 +1965,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                       prelude.data, ec, b, i, ec, at, ec, val);
             break;
         }
-        cg->ambient_count = ambient_mark;
         cg_error(s->line, "invalid assignment target");
         break;
     }
@@ -2260,11 +2006,9 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         emit_line(cg, "while (%s) {", strip_outer_parens(cond));
         cg->indent++;
-        int has_bp;
         /* A scalar loop's only code here is its sampled yield. */
         emit_poll_if(cg, scalar && quiet);
-        has_bp = emit_backedge_enter(cg, s->backedge_live_set, poll,
-                                     eid, NULL);
+        emit_backedge_sample(cg, poll, eid);
         emit_poll_endif(cg, scalar && quiet);
         int loop_am = -1;
         if (loop_block_has_arena(s->as.while_stmt.body)) {
@@ -2273,8 +2017,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         cg->loop_depth++;
         break_push(cg, 0, NULL, loop_am);
-        int saved_loop_bp = cg->cur_loop_has_bp;
-        cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
         {
             int from = cg->vars.count;
@@ -2287,11 +2029,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
-        cg->cur_loop_has_bp = saved_loop_bp;
-        if (has_bp) {
-            cg->open_backedge_brackets--;
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        }
         cg->indent--;
         emit_line(cg, "}");
         break;
@@ -2316,14 +2053,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "long long %s = %s;", endvar, end);
         int scalar = 1;
         /* ST_FOR bounds are evaluated once into C locals (sl_end_N)
-         * BEFORE the loop — under the caller's bracket, not the
-         * hoisted one. A call in bounds runs before the hoisted enter
-         * and nests its own bracket fine, so bounds calls are SOUND
-         * either way; but the range-loop shape that matters (len(t),
-         * plain ints) is always leaf. Conservative: bounds must be
-         * leaf (rules out calls in bounds; rare and not worth the
-         * audit). The per-iteration condition reads sl_end_N (an
-         * int, needs no root) plus the induction var (an int). */
+         * before the loop. Conservative: bounds must be leaf for the
+         * loop to be (rules out calls in bounds; rare). */
         /* Bounds are evaluated before the loop variable exists, so
          * only the body sees it as the range's int. */
         int body_leaf = expr_is_leaf(cg, s->as.for_stmt.start) &&
@@ -2346,10 +2077,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         emit_line(cg, "for (long long %s = %s; %s %s %s; %s++) {", vname,
                   start, vname, op, endvar, vname);
         cg->indent++;
-        int has_bp;
         emit_poll_if(cg, scalar && quiet);
-        has_bp = emit_backedge_enter(cg, s->backedge_live_set, 1, eid,
-                                     NULL);
+        emit_backedge_sample(cg, 1, eid);
         emit_poll_endif(cg, scalar && quiet);
         int loop_am = -1;
         if (loop_block_has_arena(s->as.for_stmt.body)) {
@@ -2358,8 +2087,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         cg->loop_depth++;
         break_push(cg, 0, NULL, loop_am);
-        int saved_loop_bp = cg->cur_loop_has_bp;
-        cg->cur_loop_has_bp = has_bp;
         var_scope_push(cg);
         {
             int from = cg->vars.count;
@@ -2372,11 +2099,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         var_scope_pop(cg);
         cg->loop_depth--;
         break_pop(cg);
-        cg->cur_loop_has_bp = saved_loop_bp;
-        if (has_bp) {
-            cg->open_backedge_brackets--;
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-        }
         cg->indent--;
         emit_line(cg, "}");
         cg->indent--;
@@ -2421,31 +2143,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_it%d->len; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "%s %s = (*(%s *)(void *)sl_arr_at(_sl_it%d, "
@@ -2458,20 +2160,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (it_owned) {
                 emit_scope_drops(cg, it_base);
                 cg->vars.count = it_base;
@@ -2501,31 +2196,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_bt%d->len; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)_sl_bt%d->ptr[_sl_i%d];",
@@ -2537,20 +2212,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (bt_owned) {
                 emit_scope_drops(cg, bt_base);
                 cg->vars.count = bt_base;
@@ -2573,32 +2241,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "char *_sl_bt%d = (char *)(%s);", id, iter);
-            char *iter_root = xasprintf("_sl_bt%d", id);
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_bt%d[_sl_i%d]; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
             emit_line(cg, "long long %s = (long long)(unsigned char)_sl_bt%d[_sl_i%d];",
@@ -2610,20 +2257,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             cg->indent--;
             emit_line(cg, "}");
             var_scope_pop(cg);
@@ -2655,32 +2295,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
-            char *iter_root = xasprintf("_sl_m%d", id);
-            int has_bp = emit_backedge_enter(cg, s->backedge_live_set, 0, 0,
-                                            iter_root);
-            int bp_id = cg->last_backedge_id;
-            int eid = 0;
-            if (has_bp) {
-                eid = cg->tmp_id++;
-                emit_line(cg, "unsigned long _sl_ec%d = 0;", eid);
-            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_m%d->olen; "
                       "_sl_i%d++) {",
                       id, id, id, id);
             cg->indent++;
-            if (has_bp) {
-                emit_line(cg,
-                          "if (__builtin_expect((++_sl_ec%d & "
-                          "SL_PREEMPT_SAMPLE_MASK) == 0, 0)) {",
-                          eid);
-                cg->indent++;
-                emit_roots_refresh(cg, s->backedge_live_set, iter_root,
-                                   xasprintf("_sl_bp%d_roots", bp_id));
-                emit_line(cg, "sl_rt_maybe_yield();");
-                cg->indent--;
-                emit_line(cg, "}");
-            }
             /* -1 is a deleted key's gap (sl_map's order array). */
             emit_line(cg, "long long _sl_slot%d = _sl_m%d->order[_sl_i%d];",
                       id, id, id);
@@ -2700,20 +2319,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             cg->loop_depth++;
             break_push(cg, 0, NULL, loop_am);
-            int saved_loop_bp = cg->cur_loop_has_bp;
-            cg->cur_loop_has_bp = 0;
             gen_scoped_block(cg, s->as.for_in.body);
             if (loop_am >= 0)
                 emit_line(cg, "sl_t2_arena_rewind_fast(sl_task_arena(), _sl_am%d);", loop_am);
             cg->loop_depth--;
             break_pop(cg);
-            cg->cur_loop_has_bp = saved_loop_bp;
             cg->indent--;
             emit_line(cg, "}");
-            if (has_bp) {
-                cg->open_backedge_brackets--;
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            }
             if (mit_owned) {
                 emit_scope_drops(cg, mit_base);
                 cg->vars.count = mit_base;
@@ -2730,37 +2342,10 @@ void gen_stmt(CG *cg, Stmt *s) {
     case ST_RETURN: {
         if (!cg->in_function)
             cg_error(s->line, "'return' outside of a function");
-        /* Tier 10: a return from inside one or more loop bodies (this
-         * language has no break/continue, so guard-let's "else {
-         * return; }" -- extremely common -- is the normal way to
-         * leave a loop early) exits past every loop back-edge
-         * bracket's own closing sl_rt_safepoint_exit() (emitted at
-         * the BOTTOM of the loop body, see emit_backedge_enter's call
-         * sites below), skipping it entirely. Left unclosed, that
-         * bracket's own stack-allocated sl_safepoint dangles the
-         * instant this function's C frame is popped -- and on a
-         * long-lived worker-pool thread (Tier 9) that never resets
-         * this thread-local chain between requests, the *next*
-         * safepoint operation on the SAME thread walks straight into
-         * it. Caught the hard way: demo/main.sl's http_worker (a
-         * `while true { ... guard let cfd = v else { return; } ... }`
-         * loop) crashed on a request *after* the one whose guard
-         * fired, deep inside an unrelated sl_rt_safepoint_exit() call,
-         * exactly this dangling-chain shape. Closing every currently-
-         * open bracket right before the actual "return" (after the
-         * return value, if any, is fully evaluated below -- its own
-         * evaluation may still need those brackets' protection), in
-         * the correct (LIFO) order via a plain count, restores the
-         * invariant before control actually leaves the function --
-         * sl_rt_safepoint_exit() itself takes no argument (just pops
-         * one level), so N calls correctly unwind N levels regardless
-         * of which loops they belonged to. */
         if (!s->as.ret.value) {
             if (cg->cur_ret)
                 cg_error(s->line, "missing return value");
-            for (int i = 0; i < cg->open_backedge_brackets; i++)
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            emit_defers_exit(cg, NULL, NULL);
+            emit_defers_exit(cg);
             emit_scope_drops(cg, 0);
             uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
@@ -2804,9 +2389,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
                 }
             }
-            for (int i = 0; i < cg->open_backedge_brackets; i++)
-                emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
-            emit_defers_exit(cg, cg->cur_ret, "_sl_rv");
+            emit_defers_exit(cg);
             emit_scope_drops(cg, 0);
             uw_leave(cg);
             if (cg->cur_fn_arena_mark >= 0)
@@ -2821,9 +2404,8 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg_error(s->line, "'break' outside a loop or switch");
         int top = cg->break_len - 1;
         if (cg->break_kind[top] == 1) {
-            /* Inside a `switch` arm: no loop bracket to close
-             * (switches open none), just drop arm locals and jump to
-             * the switch end. The label itself is only emitted when
+            /* Inside a `switch` arm: drop arm locals and jump to the
+             * switch end. The label itself is only emitted when
              * some break used it (see ST_SWITCH). */
             cg->break_used[top] = 1;
             emit_scope_drops(cg, cg->var_scope_sp ? cg->var_scopes[cg->var_scope_sp - 1] : 0);
@@ -2832,16 +2414,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
         if (cg->loop_depth == 0)
             cg_error(s->line, "'break' outside a loop or switch");
-        /* Only the INNERMOST enclosing loop's own bracket, never an
-         * outer one -- cur_loop_has_bp (unlike open_backedge_brackets,
-         * which ST_RETURN uses above) tracks exactly that, save/
-         * restored around each loop's own body by the 5 call sites
-         * above. Same reasoning as ST_RETURN's own unwind: each
-         * iteration's bracket is a fresh stack-allocated sl_safepoint,
-         * so leaving it open across a jump out of the loop dangles it
-         * the moment this C block's stack space is reused. */
-        if (cg->cur_loop_has_bp)
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* Every local declared in the loop body, not only the innermost
            block's: `let p = m[k]; if c { break; }` leaked p. */
         emit_scope_drops(cg, cg->break_var_base[top]);
@@ -2854,8 +2426,6 @@ void gen_stmt(CG *cg, Stmt *s) {
     case ST_CONTINUE: {
         if (cg->loop_depth == 0)
             cg_error(s->line, "'continue' outside a loop");
-        if (cg->cur_loop_has_bp)
-            emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* Every local declared since the nearest loop's body began (see
            ST_BREAK). */
         for (int k = cg->break_len - 1; k >= 0; k--) {
@@ -2897,7 +2467,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             break;
         }
         /* Cast to void: a statement call whose value is discarded is
-           usually a GC-bracketed statement expression -- ({ ...; x; })
+           usually a statement expression -- ({ ...; x; })
            -- and clang's default -Wunused-value fires on every one of
            them. The cast says "discarding is intended", which it is:
            the slang program wrote the call as a statement. */
@@ -2916,24 +2486,13 @@ void gen_stmt(CG *cg, Stmt *s) {
          * ONCE here, before anything can block. Evaluating them lazily
          * per arm would mean re-running side effects on every trip round
          * sl_select_run's internal retry loop, and would make "which
-         * channel did this arm mean" depend on when it fired.
-         *
-         * One safepoint covers sl_select_run AND the opt allocation for
-         * whichever arm fires. It has to: the received value lands in an
-         * ordinary C temp, and allocating the opt is exactly the thing
-         * that can trigger a collection while that temp is the only
-         * reference to it. Allocating all n opts up front instead would
-         * be simpler but would produce n-1 pieces of garbage per pass
-         * through a select loop. Only the arm that fired allocates, so
-         * at most one allocation happens inside the bracket and nothing
-         * is unrooted across it. This is the same hazard chan_recv's own
-         * codegen documents, in the same shape. */
+         * channel did this arm mean" depend on when it fired. A
+         * checkpoint comes before sl_select_run, which may block; the
+         * fired arm's opt is a value built from its slot afterwards. */
         int n = s->as.select_stmt.ncases;
         int id = cg->tmp_id++;
-        int i, nroots = 0;
+        int i;
         char **elems = (char **)xmalloc((size_t)n * sizeof(char *));
-        StrBuf roots;
-        int ambient_mark = cg->ambient_count;
 
         emit_line(cg, "{");
         cg->indent++;
@@ -2980,8 +2539,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 }
                 char *ch = gen_expr(cg, sc->ch);
                 emit_line(cg, "_sl_selh%d_%d = %s;", id, i, ch);
-                ambient_push_value_roots(
-                    cg, xasprintf("_sl_selh%d_%d", id, i), ct);
                 if (sc->is_send) {
                     const char *saved = expect_push(cg, elems[i]);
                     char *v = gen_expr(cg, sc->val);
@@ -3002,9 +2559,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                     cg->indent--;
                     emit_line(cg, "}");
                 }
-                if (type_has_gc_roots(cg, elems[i]))
-                    ambient_push_value_roots(
-                        cg, xasprintf("_sl_selv%d_%d", id, i), elems[i]);
             } else {
                 const char *vt = infer_type(cg, sc->val);
                 if (sc->kind == 2) {
@@ -3045,7 +2599,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 }
             }
         }
-        cg->ambient_count = ambient_mark;
 
         emit_line(cg, "sl_sel_case _sl_selc%d[%d];", id, n);
         emit_line(cg, "sl_waiter _sl_seln%d[%d];", id, n);
@@ -3070,51 +2623,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
         }
 
-        sb_init(&roots);
-        int sel_wrote = 0;
-        for (i = 0; i < n; i++) {
-            SelectCase *sc = &s->as.select_stmt.cases[i];
-            if (sc->kind >= 2)
-                continue;
-            sb_append(&roots, sel_wrote++ ? ", " : "");
-            sb_append(&roots, xasprintf("(void *)_sl_selh%d_%d", id, i));
-            nroots++;
-            /* a value received by value (struct, result) roots each
-               pointer inside it */
-            append_gc_roots_of(cg, &roots, xasprintf("_sl_selv%d_%d", id, i),
-                               elems[i], &sel_wrote);
-            nroots = sel_wrote;
-        }
-        int sel_nlive = live_set_nnamed(s->backedge_live_set);
-        for (i = 0; i < sel_nlive; i++) {
-            const char *lname = live_set_named(s->backedge_live_set, i);
-            int cnt = count_named_gc_roots(cg, lname);
-            if (cnt > 0) {
-                nroots += cnt;
-                append_named_gc_roots(cg, &roots, lname, &sel_wrote);
-            }
-        }
-        if (nroots > 0) {
-            emit_line(cg, "void *_sl_selr%d[] = { %s };", id, roots.data);
-            emit_line(cg, "sl_safepoint _sl_selsp%d;", id);
-            emit_line(
-                cg,
-                "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_selsp%d, _sl_selr%d, %d);",
-                id, id, nroots);
-        } else {
-            emit_line(cg, "sl_safepoint _sl_selsp%d;", id);
-            emit_line(
-                cg,
-                "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_selsp%d, NULL, 0);",
-                id);
-        }
+        emit_line(cg, "sl_rt_checkpoint_s(SL_SELF());");
         emit_line(cg,
                   "int _sl_seli%d = sl_select_run(_sl_selc%d, "
                   "_sl_seln%d, %d, %d);",
                   id, id, id, n, s->as.select_stmt.def ? 1 : 0);
-        /* The bound opt is a value, built in the arm from the received
-         * slot: nothing to allocate inside this bracket. */
-        emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* A send arm that did not fire still holds the reference taken for
            its value (published and retained above): nothing else will drop
            it. Its temp is zeroed when its guard was off. A value rebuilt on
@@ -3184,11 +2697,7 @@ void gen_stmt(CG *cg, Stmt *s) {
          * with !strcmp. A single ladder keeps one obviously-correct
          * path instead of two; clang builds the jump table itself at
          * -O2 for dense integer arms. The scrutinee runs once into a
-         * temp. Deliberately NOT ambient-rooted (unlike ??'s _sl_qN):
-         * every read of it sits in the if-ladder conditions, which
-         * are pure comparisons with no calls, and the last one runs
-         * before any arm body does -- by the time an allocating call
-         * executes, the temp is dead. No fallthrough: every arm ends
+         * temp. No fallthrough: every arm ends
          * its own block. `break` in an arm jumps to the end label
          * (see ST_BREAK); `continue` still targets the enclosing
          * loop. */
@@ -3322,7 +2831,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                       call->as.call.callee
                           ? gen_expr(cg, call->as.call.callee)
                           : gen_ident_name(cg, name, s->line));
-        int ambient_mark = cg->ambient_count;
         for (int i = 0; i < nargs; i++) {
             const char *saved = expect_push(cg, sig->param_slang[i]);
             const char *at = infer_type(cg, call->as.call.args[i]);
@@ -3345,16 +2853,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 if (rc[0])
                     emit_line(cg, "%s", rc);
             }
-            ambient_push_value_roots(cg, xasprintf("_sl_sa%d.a%d", id, i),
-                                     sig->param_slang[i]);
-            /* the temp a later argument's safepoint roots this one by:
-             * see the EX_SPAWN arguments in expr.c */
-            if (type_has_gc_roots(cg, sig->param_slang[i]))
-                expr_tmp_register(cg, call->as.call.args[i],
-                                  xasprintf("_sl_sa%d.a%d", id, i),
-                                  sig->param_slang[i]);
         }
-        cg->ambient_count = ambient_mark;
         move_consume(cg, call);
         char *spawn_loc = spawn_loc_literal(s->file, s->line,
                                             sft ? "<fn>" : name);
@@ -3384,7 +2883,6 @@ void gen_stmt(CG *cg, Stmt *s) {
         defer_push_fn(cg, d);
 
         Expr *call = s->as.defer_stmt.call;
-        int ambient_mark = cg->ambient_count;
         const char *saved_exp = cg->expect;
         cg->expect = NULL;
 
@@ -3439,16 +2937,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                 (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->recv_ty), rn);
             }
-            if (type_has_gc_roots(cg, d->recv_ty)) {
-                ambient_push_value_roots(cg, rn, d->recv_ty);
-                if (d->is_method_expr)
-                    expr_tmp_register(cg, call->as.method.recv, rn, d->recv_ty);
-            } else if (d->is_method_expr && d->recv_by_addr && raw_rt &&
-                       type_has_gc_roots(cg, raw_rt)) {
-                char *deref = xasprintf("(*(%s))", rn);
-                ambient_push_value_roots(cg, deref, raw_rt);
-                expr_tmp_register(cg, call->as.method.recv, deref, raw_rt);
-            }
         }
 
         Expr **args = d->is_method_expr ? call->as.method.args
@@ -3467,13 +2955,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                 !expr_is_rc_fresh(args[i])) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->arg_tys[i]), an);
             }
-            if (type_has_gc_roots(cg, d->arg_tys[i])) {
-                ambient_push_value_roots(cg, an, d->arg_tys[i]);
-                expr_tmp_register(cg, args[i], an, d->arg_tys[i]);
-            }
         }
 
-        cg->ambient_count = ambient_mark;
         cg->expect = saved_exp;
         move_consume(cg, call);
         if (cg->uw_defer)
@@ -4108,7 +3591,7 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         return;
     }
     if (is_fn_epilogue && !cg->cur_ret && cg->fn_ndefers > 0)
-        emit_defers_exit(cg, NULL, NULL);
+        emit_defers_exit(cg);
 }
 
 void gen_stmts(CG *cg, Stmt **stmts, int count) {

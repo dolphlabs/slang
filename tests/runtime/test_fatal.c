@@ -18,8 +18,6 @@
 static int sl_runtime_test_main(void);
 
 #define main sl_runtime_unused_main
-#define SL_MEM_TRITIER 1
-#define SL_ORC_ENABLED 1
 #include "sl_mem.h"
 #include "sl_core.c"
 #include "sl_rc.c"

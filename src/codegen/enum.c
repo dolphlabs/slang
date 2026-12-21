@@ -12,7 +12,7 @@
  * the enum's canonical name via int_lit.enum_ty) and every
  * `Type.from_int`/`Type.from_str` call into the internal sentinel call
  * names "__enum_from_int"/"__enum_from_str" (tagged via
- * call.enum_ty). Every later pass -- infer, borrow, liveness, move,
+ * call.enum_ty). Every later pass -- infer, borrow, move,
  * mir, escape, codegen -- therefore only ever sees ordinary int
  * literals and ordinary (if specially-named) calls; none of them need
  * to know enums exist as a dotted-name concept. See the "why an early

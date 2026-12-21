@@ -1,12 +1,12 @@
 /* One place that knows which function bodies a pass has to visit.
  *
- * Every whole-program pass (mir, escape, move, liveness, prototype and body
+ * Every whole-program pass (mir, escape, move, prototype and body
  * generation) used to carry its own copy of the same two loops -- each
  * package's plain functions, then the methods of its impl blocks -- and the
  * copies had to be kept in step by hand. A pass that missed a kind of body
  * failed silently: most switches over the tree have a `default:` that ignores
- * what it does not know, and a body no pass visits is unrooted by the
- * collector or unchecked by the borrow and move passes, not a compile error.
+ * what it does not know, and a body no pass visits is unchecked by the
+ * borrow and move passes, not a compile error.
  * That is the same class of bug as a child a pass never visits (an
  * expression's callee, a method's receiver).
  *

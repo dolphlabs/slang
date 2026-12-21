@@ -36,12 +36,15 @@
 #define SL_API_INLINE static inline
 #endif
 
-#ifdef SL_MEM_TRITIER
-#define SL_RC_PREEMPT_DISABLE() sl_rt_preempt_disable()
-#define SL_RC_PREEMPT_ENABLE()  sl_rt_preempt_enable()
-#else
+/* SL_RC_STANDALONE: built on its own by the allocator's unit tests
+   (tests/runtime/test_rc.c, test_arena_orc.c), with no scheduler to keep
+   from preempting it. */
+#ifdef SL_RC_STANDALONE
 #define SL_RC_PREEMPT_DISABLE() ((void)0)
 #define SL_RC_PREEMPT_ENABLE()  ((void)0)
+#else
+#define SL_RC_PREEMPT_DISABLE() sl_rt_preempt_disable()
+#define SL_RC_PREEMPT_ENABLE()  sl_rt_preempt_enable()
 #endif
 
 /* Generated per-program type descriptor table (weak default for standalone tests). */
@@ -563,20 +566,11 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
 }
 
 /* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
-#ifdef SL_ORC_ENABLED
 SL_API void sl_orc_register_root(void *p);
 SL_API void sl_orc_forget_root(void *p);
 static inline void sl_orc_possible_root(void *p) {
     sl_orc_register_root(p);
 }
-#else
-static inline void sl_orc_possible_root(void *p) {
-    (void)p;
-}
-static inline void sl_orc_forget_root(void *p) {
-    (void)p;
-}
-#endif
 
 /* Iterative destructor: prevents C stack overflow on deep object graphs. */
 SL_NO_TSAN SL_API void sl_rc_destroy(void *p) {

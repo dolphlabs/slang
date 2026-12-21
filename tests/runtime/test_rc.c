@@ -2,7 +2,12 @@
  * Verified under plain -O2, AddressSanitizer+LeakSanitizer, and ThreadSanitizer. */
 
 #define SL_MEM_VERIFY 1
+#define SL_RC_STANDALONE 1
 #include "sl_rc.c"
+
+/* built without the cycle collector (sl_orc.c): its hooks do nothing */
+SL_API void sl_orc_register_root(void *p) { (void)p; }
+SL_API void sl_orc_forget_root(void *p) { (void)p; }
 
 #include <assert.h>
 #include <pthread.h>

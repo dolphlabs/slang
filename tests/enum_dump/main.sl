@@ -1,8 +1,8 @@
-// --dump-mir and --dump-liveness used to reject all enum code:
-// the dump entry points skipped the enum rewrite pass, so every
-// Type.Variant died as "undefined variable". This program exercises
-// variant references plus both from_int/from_str sentinels through
-// those dumps (see expected.mir) as well as the normal run path.
+// --dump-mir used to reject all enum code: the dump entry point
+// skipped the enum rewrite pass, so every Type.Variant died as
+// "undefined variable". This program exercises variant references
+// plus both from_int/from_str sentinels through that dump (see
+// expected.mir) as well as the normal run path.
 enum Status {
     Pending,
     Paid,

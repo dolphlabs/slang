@@ -90,11 +90,10 @@ char *pg_rows_gen(CG *cg, Expr *e) {
     PgRowsInst *it = pg_find(cg, t, rows);
     StrBuf pre;
     sb_init(&pre);
-    int mark = cg->ambient_count;
     int id = cg->tmp_id++;
     char *value = gen_expr(cg, e->as.call.args[0]);
-    char *arg = sequence_one(cg, id, 0, ctype_of(cg, rows), rows, value, e->as.call.args[0], &pre);
-    const char *res = res_cname(cg, list, error);
+    char *arg = sequence_one(id, 0, ctype_of(cg, rows), value, &pre);
+    res_cname(cg, list, error); /* registers the result type it returns */
     const char *base = t;
     while (is_opt(base)) base = opt_inner(base);
     StructDef *sd = struct_find_canon(cg, base);
@@ -105,8 +104,7 @@ char *pg_rows_gen(CG *cg, Expr *e) {
         "size_t _sl_pgs = sl_pgr_stack_bytes(&_sl_pgv, %d); "
         "sl_rt_stack_reserve(_sl_pgs > (%s) ? _sl_pgs : (%s)); %s(%s); })",
         arg, arg, arg, arg, arg, arg, arg, depth_bytes, frame, frame, it->name, arg);
-    char *out = wrap_safepoint(cg, e, res, pre.data, inner);
-    cg->ambient_count = mark;
+    char *out = with_prelude(pre.data, inner);
     return out;
 }
 
@@ -273,8 +271,6 @@ static void emit_rows(CG *cg, PgRowsInst *it) {
        Both leaked on every rows_as (2 blocks a call, more on an error). */
     emit_line(cg, "if (bound) sl_release((void *)bound);");
     emit_line(cg, "if (err && out) { sl_release((void *)out); out = NULL; }");
-    /* The result is a value: nothing is allocated after `out` and `err`
-     * are made, so neither needs rooting on the way out. */
     emit_line(cg, "if (err) return (%s){ .ok = false, .e = err };", res);
     emit_line(cg, "return (%s){ .ok = true, .v = out };", res);
     cg->indent--; emit_guardable_close(cg);

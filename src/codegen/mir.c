@@ -660,8 +660,8 @@ static void lower_stmt(Lower *L, Stmt *s) {
         var_scope_push(L->cg);
         L->block_depth++;
         /* `else let e = err_of(r)` binds e for the whole else block, so
-           this pass has to know about it too -- liveness, escape and
-           move all declare it before walking the body, and MIR was the
+           this pass has to know about it too -- escape and move
+           both declare it before walking the body, and MIR was the
            one that did not. A `let` inside the else block resolves its
            initializer's type through the var table, so referring to e
            there was rejected as an undefined variable even though the
@@ -1320,7 +1320,7 @@ void dump_mir(Package *pkgs, int npkgs, int main_index, FILE *out) {
     }
     collect_decls(&cg, pkgs, npkgs);
     /* Same rewrite codegen_program runs before anything walks the
-     * tree (see dump_liveness): without it every enum reference
+     * tree: without it every enum reference
      * dies as "undefined variable". */
     resolve_enum_refs(&cg, pkgs, npkgs);
     StrBuf scratch;

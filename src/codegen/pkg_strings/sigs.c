@@ -68,7 +68,7 @@ const NatSig STRINGS_SIGS[] = {
 
     /* copy_into(dst, at, src, from, to): src[from..to] over dst from at,
        in place, returning at + (to - from). One memmove where a slang
-       loop pays two bounds checks and a GC poll per byte -- the inner
+       loop pays two bounds checks and a preemption poll per byte -- the inner
        loop of every codec and buffer writer. Copies forward, so an
        overlapping range earlier in the same buffer repeats (an LZ77
        match). A range outside either buffer stops the program, as an

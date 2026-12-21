@@ -4,8 +4,8 @@
  *
  * compile returns an opaque rawptr in a result[rawptr, str] carrying
  * a descriptive parse error, matching sl_sql.c's visibility story.
- * find returns byte offsets as [int] (empty == no match) so the GC
- * owns the result and there is no match handle to leak. Every
+ * find returns byte offsets as [int] (empty == no match), an ordinary
+ * reference-counted list, so there is no match handle to leak. Every
  * subject is matched with an explicit length, so bytes containing
  * NUL match correctly rather than being cut short. */
 
