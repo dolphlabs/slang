@@ -1236,17 +1236,6 @@ static void sl_task_grower_entry(void *arg) {
     sl_stack_relocate_copy((char *)new_base + (new_size - old_size),
                             old_base, old_size);
 
-    /* translate the safepoint chain */
-    for (sl_safepoint *sp = t->safepoint_top; sp; sp = sp->prev) {
-        sl_safepoint *new_sp = (sl_safepoint *)sl_task_translate(
-            sp, old_base, old_size, new_base, new_size);
-        new_sp->prev = (sl_safepoint *)sl_task_translate(
-            sp->prev, old_base, old_size, new_base, new_size);
-        new_sp->roots = (void **)sl_task_translate(
-            sp->roots, old_base, old_size, new_base, new_size);
-    }
-    t->safepoint_top = (sl_safepoint *)sl_task_translate(
-        t->safepoint_top, old_base, old_size, new_base, new_size);
     /* The recover chain's links live on the stack and are translated by
        the scan of live words below; the head lives here. */
     t->recover = (sl_recover *)sl_task_translate(

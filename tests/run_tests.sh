@@ -1123,8 +1123,8 @@ rm -f "$sjm_c" "$sjm_c.gen.c"
 # which ambient roots used to keep bracketed.
 lfn_c="/tmp/sl_leaf_fn_native_args"
 if ./slangc tests/leaf_fn_native_args/main.sl --keep-c -o "$lfn_c" >/dev/null 2>&1; then
-    lfn_sp=$(awk '/^static long long sl_leaf_fn_native_args_top_bits\(sl_arr \* a\) \{$/ {p=1} p && /sl_rt_safepoint_enter_s/ {n++} p && /^}$/ {p=0} END {print n+0}' "$lfn_c.gen.c")
-    lfn_call=$(grep -c 'sl_rt_safepoint_enter_s([^;]*; [^;]*= sl_leaf_fn_native_args_top_bits(' "$lfn_c.gen.c")
+    lfn_sp=$(awk '/^static long long sl_leaf_fn_native_args_top_bits\(sl_arr \* a\) \{$/ {p=1} p && /sl_rt_checkpoint/ {n++} p && /^}$/ {p=0} END {print n+0}' "$lfn_c.gen.c")
+    lfn_call=$(grep -c 'sl_rt_checkpoint_s([^;]*; [^;]*= sl_leaf_fn_native_args_top_bits(' "$lfn_c.gen.c")
     if [ "$lfn_sp" = 0 ] && [ "$lfn_call" = 0 ]; then
         echo "PASS leaf function body and its calls unbracketed"
     else
@@ -1150,20 +1150,20 @@ else
 fi
 
 
-# Every bracket codegen emits takes the function's task from SL_SELF(),
+# Every checkpoint codegen emits takes the function's task from SL_SELF(),
 # which reads the TLS slot at most once per call; none reads it itself.
 sto_c="/tmp/sl_safepoint_task_once"
 if ./slangc tests/safepoint_task_once/main.sl --keep-c -o "$sto_c" >/dev/null 2>&1; then
-    sto_own=$(grep -oE 'sl_rt_safepoint_(enter\(&_sl_|exit\(\))' "$sto_c.gen.c" | wc -l | tr -d ' ')
-    sto_self=$(grep -oE 'sl_rt_safepoint_enter_s\(SL_SELF\(\), &_sl_' "$sto_c.gen.c" | wc -l | tr -d ' ')
+    sto_own=$(grep -E '"[^"]*sl_rt_checkpoint\(\)' src/codegen/*.c src/codegen/*/*.c | wc -l | tr -d ' ')
+    sto_self=$(grep -oE 'sl_rt_checkpoint_s\(SL_SELF\(\)\)' "$sto_c.gen.c" | wc -l | tr -d ' ')
     if [ "$sto_own" = 0 ] && [ "$sto_self" -gt 0 ]; then
-        echo "PASS brackets reuse the function's task ($sto_self brackets)"
+        echo "PASS checkpoints reuse the function's task ($sto_self checkpoints)"
     else
-        echo "FAIL brackets reuse the function's task: $sto_own read their own, $sto_self use SL_SELF"
+        echo "FAIL checkpoints reuse the function's task: $sto_own read their own, $sto_self use SL_SELF"
         fail=1
     fi
 else
-    echo "FAIL brackets reuse the function's task (compile)"
+    echo "FAIL checkpoints reuse the function's task (compile)"
     fail=1
 fi
 rm -f "$sto_c" "$sto_c.gen.c"

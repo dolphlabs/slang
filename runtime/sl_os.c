@@ -119,16 +119,12 @@ SL_API sl_res_bool_str *sl_os_unsetenv(const char *k) {
  * repeated key, and a map would silently drop one. */
 SL_API sl_arr *sl_os_environ(void) {
     sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-    void *roots[] = { (void *)a };
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1); /* a is live across every
-        sl_strdup below, each of which can collect */
+    sl_rt_checkpoint();
     char **env = SL_OS_ENVIRON;
     for (int i = 0; env && env[i]; i++) {
         char *s = sl_strdup(env[i]);
         sl_arr_push(a, &s, sizeof(char *));
     }
-    sl_rt_safepoint_exit();
     return a;
 }
 
@@ -258,9 +254,7 @@ SL_API sl_res__str__str *sl_os_read_dir(const char *p) {
         return sl_os_err_list(strerror(oe));
 
     sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-    void *roots[] = { (void *)a };
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     for (;;) {
         sl_rt_preempt_disable();
         struct dirent *ent = readdir(d);
@@ -273,7 +267,6 @@ SL_API sl_res__str__str *sl_os_read_dir(const char *p) {
         char *s = sl_strdup(n);
         sl_arr_push(a, &s, sizeof(char *));
     }
-    sl_rt_safepoint_exit();
     sl_rt_preempt_disable();
     closedir(d);
     sl_rt_preempt_enable();
@@ -713,16 +706,13 @@ SL_API sl_res__str__str *sl_os_watch_next(int handle, int64_t deadline) {
             pthread_mutex_unlock(&w->mu);
 
             sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-            void *roots[] = { (void *)a };
-            sl_safepoint sp;
-            sl_rt_safepoint_enter(&sp, roots, 1);
+            sl_rt_checkpoint();
             for (int i = 0; i < count; i++) {
                 char *s = sl_strdup(paths[i]);
                 free(paths[i]);
                 sl_arr_push(a, &s, sizeof(char *));
             }
             free(paths);
-            sl_rt_safepoint_exit();
             return sl_os_ok_list(a);
         }
         pthread_mutex_unlock(&w->mu);

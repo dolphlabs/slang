@@ -2602,7 +2602,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
      * values sit unrooted: heap corruption far from here. Fail the
      * compile instead, whichever emitter put it there. */
     if (cg->dry_done && sig->leaf && cg->out->len > body_at &&
-        (strstr(cg->out->data + body_at, "sl_rt_safepoint_enter") ||
+        (strstr(cg->out->data + body_at, "sl_rt_checkpoint") ||
          strstr(cg->out->data + body_at, "sl_rt_poll")))
         cg_error(f->line,
                  "internal error: leaf function '%s' emitted a safepoint",

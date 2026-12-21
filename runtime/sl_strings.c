@@ -228,11 +228,8 @@ SL_API char *sl_strings_replace(const char *s, const char *old,
  * safepoint holds it across every allocation. */
 SL_API sl_arr *sl_strings_split(const char *s, const char *sep) {
     sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-    void *roots[1];
-    sl_safepoint sp;
     if (!s) return out;
-    roots[0] = (void *)out;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     if (!sep || !*sep) {
         for (const char *p = s; *p; p++) {
             char *one = sl_strings_dupn(p, 1);
@@ -253,7 +250,6 @@ SL_API sl_arr *sl_strings_split(const char *s, const char *sep) {
             p = hit + sl;
         }
     }
-    sl_rt_safepoint_exit();
     return out;
 }
 

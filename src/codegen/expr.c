@@ -681,12 +681,10 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         int rid = cg->tmp_id++;
         char *inner = xasprintf(
             "({ %s _sl_cv%d; "
-            "sl_safepoint _sl_rcv%d; sl_rt_safepoint_enter_s(SL_SELF(), &_sl_rcv%d, NULL, 0); "
+            "sl_rt_checkpoint_s(SL_SELF()); "
             "int _sl_rcvok%d = sl_chan_recv(%s, &_sl_cv%d); "
-            "sl_rt_safepoint_exit_s(SL_SELF()); "
             "_sl_rcvok%d ? (%s){ .has = true, .v = _sl_cv%d } : (%s){ .has = false }; })",
             ec, id,
-            rid, rid,
             rid, ch, id,
             rid, oc, id, oc);
         return wrap_safepoint(cg, e, oc, NULL, inner);
@@ -721,20 +719,14 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * to be promoted while this task waits, and no barrier to need. */
         char *inner = xasprintf(
             "({ %s _sl_jv%d; "
-            "void *_sl_jwr%d_roots[] = { NULL }; "
-            "sl_safepoint _sl_jwr%d; sl_rt_safepoint_enter_s(SL_SELF(), &_sl_jwr%d, _sl_jwr%d_roots, 1); "
+            "sl_rt_checkpoint_s(SL_SELF()); "
             "sl_join *_sl_jh%d = %s; "
-            "_sl_jwr%d_roots[0] = (void *)_sl_jh%d; "
             "int _sl_jok%d = sl_join_wait(_sl_jh%d, &_sl_jv%d); "
             "%s _sl_jr%d = _sl_jok%d ? (%s){ .ok = true, .v = _sl_jv%d } "
             ": (%s){ .ok = false, .e = sl_join_err(_sl_jh%d) }; "
-            "sl_rt_safepoint_exit_s(SL_SELF()); "
             "_sl_jr%d; })",
             ec, id,
-            id,
-            id, id, id,
             id, h,
-            id, id,
             id, id, id,
             rct, id, id, rct, id, rct, id,
             id);

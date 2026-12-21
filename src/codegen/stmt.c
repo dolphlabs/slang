@@ -2020,63 +2020,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                               tgt->as.index.index, &prelude);
             char *val = maybe_cast(cg, v, vt, gen_expr(cg, s->as.assign.value));
             cg->ambient_count = ambient_mark;
-            /* Tier 11 eighth slice: sl_map_put itself was never wrapped in
-             * a safepoint bracket, unlike every other GC-triggering call
-             * this codegen ever emits (gen_call's own wrap_safepoint
-             * covers every ordinary user/method/builtin call) -- this is
-             * a hand-emitted statement, not an EX_CALL-shaped node, so it
-             * never went through that path at all. _sl_k/_sl_v are
-             * genuinely unrooted between here (prelude's own inner
-             * brackets, if any -- e.g. around a call that produced ix --
-             * have already closed) and sl_map_put's own internal use of
-             * them; sl_map_put can itself call sl_alloc (via
-             * sl_map_grow), and does not root the new key/value in its
-             * own table until after that grow completes. Cooperative
-             * preemption alone never exposed this -- nothing calls
-             * sl_rt_gc_checkin between here and sl_map_put returning, and
-             * sl_map_put/sl_map_grow are hand-written runtime functions
-             * with no checkin call of their own -- but async preemption
-             * can interrupt at any instruction boundary, including deep
-             * inside sl_map_grow, with no such guarantee. Root-caused via
-             * concurrent_compute's own map[str]int-building loop
-             * (m[to_str(i)] = i), confirmed directly with AddressSanitizer
-             * (heap-use-after-free in sl_hash_str, reading a str key that
-             * had already been swept). Fixed the same way every other
-             * risky call site in this codebase already is: an explicit
-             * bracket around the call, rooting whichever of _sl_k/_sl_v
-             * are actually GC pointers (a plain int/bool/float one is
-             * never registered -- same discipline sequence_one's own
-             * comment states for exactly this reason). */
-            /* ...and the map itself, plus every local live after this
-             * statement. The bracket's enter is a safepoint and can
-             * collect; rooting only _sl_k/_sl_v let a collection there
-             * free the map, when nothing else referenced it --
-             * httpc.run's per-request `headers`, built one put after
-             * another, was swept between two of them. Hidden while the
-             * collector treated each task's recent allocations as
-             * roots. */
-            /* _sl_k/_sl_v are rooted by their type, not only when they
-             * are themselves GC pointers: a value struct holding a str
-             * (map[str]P) was not rooted at all, so a collection at this
-             * bracket's enter freed the str and sl_map_put stored a
-             * dangling pointer (tests/value_struct_containers). */
-            int k_roots = count_gc_root_exprs(cg, k);
-            int v_roots = count_gc_root_exprs(cg, v);
-            void *after = tgt->live_set;
-            int nroots = 1 + k_roots + v_roots + cg->ambient_count;
-            for (int li = 0; li < live_set_nnamed(after); li++)
-                nroots += count_named_gc_roots(cg, live_set_named(after, li));
-            StrBuf roots;
-            sb_init(&roots);
-            sb_append(&roots, "(void *)_sl_mpm");
-            int wrote = 1;
-            append_gc_roots_of(cg, &roots, "_sl_k", k, &wrote);
-            append_gc_roots_of(cg, &roots, "_sl_v", v, &wrote);
-            for (int li = 0; li < live_set_nnamed(after); li++)
-                append_named_gc_roots(cg, &roots, live_set_named(after, li),
-                                      &wrote);
-            for (int ai = 0; ai < cg->ambient_count; ai++)
-                sb_append(&roots, xasprintf(", (void *)%s", cg->ambient_roots[ai]));
             /* Keys hold a reference only when they are RC pointers:
                the map's drop releases only those (SL_ELEM_RC). */
             int rk = type_is_rc_managed(cg, k);
@@ -2095,15 +2038,6 @@ void gen_stmt(CG *cg, Stmt *s) {
                       "%s%s%s%ssl_map_put(_sl_mpm, &_sl_k, &_sl_v); });",
                       prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
                       val, ret_k, share_k, ret_stmt, share_stmt);
-            break;
-            emit_line(cg,
-                      "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
-                      "void *_sl_mp_roots[] = { %s }; sl_safepoint _sl_mp_sp; "
-                      "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_mp_sp, _sl_mp_roots, %d); "
-                      "sl_map_put(_sl_mpm, &_sl_k, &_sl_v); "
-                      "sl_rt_safepoint_exit_s(SL_SELF()); });",
-                      prelude.data, b, ctype_of(cg, k), ix, ctype_of(cg, v),
-                      val, roots.data, nroots);
             break;
         }
         char *i = gen_expr(cg, tgt->as.index.index);
@@ -2752,9 +2686,8 @@ void gen_stmt(CG *cg, Stmt *s) {
          * codegen documents, in the same shape. */
         int n = s->as.select_stmt.ncases;
         int id = cg->tmp_id++;
-        int i, nroots = 0;
+        int i;
         char **elems = (char **)xmalloc((size_t)n * sizeof(char *));
-        StrBuf roots;
         int ambient_mark = cg->ambient_count;
 
         emit_line(cg, "{");
@@ -2892,51 +2825,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
         }
 
-        sb_init(&roots);
-        int sel_wrote = 0;
-        for (i = 0; i < n; i++) {
-            SelectCase *sc = &s->as.select_stmt.cases[i];
-            if (sc->kind >= 2)
-                continue;
-            sb_append(&roots, sel_wrote++ ? ", " : "");
-            sb_append(&roots, xasprintf("(void *)_sl_selh%d_%d", id, i));
-            nroots++;
-            /* a value received by value (struct, result) roots each
-               pointer inside it */
-            append_gc_roots_of(cg, &roots, xasprintf("_sl_selv%d_%d", id, i),
-                               elems[i], &sel_wrote);
-            nroots = sel_wrote;
-        }
-        int sel_nlive = live_set_nnamed(s->backedge_live_set);
-        for (i = 0; i < sel_nlive; i++) {
-            const char *lname = live_set_named(s->backedge_live_set, i);
-            int cnt = count_named_gc_roots(cg, lname);
-            if (cnt > 0) {
-                nroots += cnt;
-                append_named_gc_roots(cg, &roots, lname, &sel_wrote);
-            }
-        }
-        if (nroots > 0) {
-            emit_line(cg, "void *_sl_selr%d[] = { %s };", id, roots.data);
-            emit_line(cg, "sl_safepoint _sl_selsp%d;", id);
-            emit_line(
-                cg,
-                "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_selsp%d, _sl_selr%d, %d);",
-                id, id, nroots);
-        } else {
-            emit_line(cg, "sl_safepoint _sl_selsp%d;", id);
-            emit_line(
-                cg,
-                "sl_rt_safepoint_enter_s(SL_SELF(), &_sl_selsp%d, NULL, 0);",
-                id);
-        }
+        emit_line(cg, "sl_rt_checkpoint_s(SL_SELF());");
         emit_line(cg,
                   "int _sl_seli%d = sl_select_run(_sl_selc%d, "
                   "_sl_seln%d, %d, %d);",
                   id, id, id, n, s->as.select_stmt.def ? 1 : 0);
-        /* The bound opt is a value, built in the arm from the received
-         * slot: nothing to allocate inside this bracket. */
-        emit_line(cg, "sl_rt_safepoint_exit_s(SL_SELF());");
         /* A send arm that did not fire still holds the reference taken for
            its value (published and retained above): nothing else will drop
            it. Its temp is zeroed when its guard was off. A value rebuilt on

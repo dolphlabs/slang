@@ -175,21 +175,7 @@ typedef void (*sl_rt_netbreak_fn)(void);
  * while it is fresh (sl_reactor_thread). */
 static _Atomic long long sl_rt_netpoll_last_ns = 0;
 
-/* Tier 10: a lexically-scoped chain of GC root lists, one per
- * currently in-flight call-site safepoint on this thread (the
- * same 'handle stack' shape OCaml's C FFI CAMLparam/CAMLlocal
- * uses). Walked by the collector (runtime_gc.c) via each
- * registered thread's own copy of this pointer. _Thread_local, so
- * every OS thread (main, the worker pool) gets its own independent,
- * correctly zero-initialized chain for free. */
 /* SL_DEV_DECL_BEGIN */
-typedef struct sl_safepoint {
-    struct sl_safepoint *prev;
-    void **roots;
-    int nroots;
-} sl_safepoint;
-
-
 /* A cycle collector root buffer (sl_orc.c). Each task has its own, and so
  * does each thread for what it releases outside any task. A non-shared
  * object is only ever touched by the task that owns it, so only that task
@@ -270,7 +256,6 @@ typedef struct sl_task {
                            correct) */
     size_t stack_size;
     void *rsp;
-    struct sl_safepoint *safepoint_top;
     int grows_seen;
     struct sl_task *next;    /* primitive wait-list link, runtime_pool.c */
     struct sl_task *wq_prev; /* the reactor's waiter list is doubly linked
@@ -444,7 +429,6 @@ typedef struct sl_task {
 typedef struct sl_recover {
     void *regs[24];
     struct sl_recover *prev;
-    struct sl_safepoint *safepoint_top;
     void *join;
     int preempt_depth;
     sl_uw_frame *uw_top; /* where a panic's unwinding stops */
@@ -1811,83 +1795,18 @@ SL_API_INLINE void sl_rt_poll_yield(sl_task *t) {
     sl_rt_preempt_if_due(t);
 }
 
-/* sl_rt_gc_checkin() (now reached via sl_rt_maybe_yield) runs *after*
- * this frame is linked into the chain, not before: every call-site
- * bracket builds its complete roots array -- already-evaluated temps
- * included -- before this function is even called, so a collection
- * that ran before sp were linked in would not yet find those temps
- * reachable through anything. Checking in only once sp is live closes
- * that gap; the cost is that a collection can run one bracket-entry
- * later than a naive 'checkin first' placement would, which is
- * harmless (nothing before this point could have allocated on top of
- * an unrooted value -- that's the entire point of building the array
- * first). sp/roots are raw addresses into the caller's own (soon-to-
- * be-relocated-if-we-grow) stack frame, received as plain pointer
- * PARAMETERS -- once linked into the chain via the assignments below,
- * sl_task_stack_grow's own chain walk (inside sl_rt_maybe_yield) reads
- * and fixes them up correctly (same mechanism as the collector's own
- * root scan); the sp/roots C parameters themselves must never be
- * dereferenced again after a grow, and nothing below does -- only
- * sl_rt_current_task->safepoint_top (itself correctly translated) is
- * read from here on. wrap_safepoint (core.c) never writes back
- * through &_sl_spN/_sl_spN_roots after this call either, confirmed
- * directly before wiring this in. */
-SL_API_INLINE void sl_rt_safepoint_enter_s(sl_task *t, sl_safepoint *sp,
-                                           void **roots, int nroots) {
-    sp->roots = roots;
-    sp->nroots = nroots;
-    sp->prev = t->safepoint_top;
-    /* The record, and the roots array the caller filled, complete before
-       the chain points at it. An async preemption stops this task between
-       any two instructions and the collector then walks its chain; with
-       plain stores gcc sank `sp->nroots = nroots` below the publish
-       (sl_task and sl_safepoint cannot alias), so a task preempted in
-       between showed a record whose count was stale stack, and the
-       collector read that many roots off the end of the stack
-       (tests/gc_safepoint_publish). A signal fence emits no instruction:
-       it only keeps the compiler's stores in program order, which is all
-       a signal on this same thread needs. */
-    atomic_signal_fence(memory_order_seq_cst);
-    t->safepoint_top = sp;
-    sl_rt_maybe_yield_t(t); /* reuse the task the caller resolved -- see
-        sl_rt_maybe_yield_t's own comment for why this halves the
-        dyld TLS round-trips a bracketed safepoint makes. */
+/* A checkpoint, around a call that may block or run long (a channel
+ * receive, a join, a native read): the stack grows here if it is nearly
+ * used up, and the task yields if its time slice is over, one check in
+ * SL_PREEMPT_SAMPLE_MASK + 1. The _s form takes the task its caller
+ * already resolved (SL_SELF), sparing a thread-local read: on Darwin
+ * each is a call into dyld. */
+SL_API_INLINE void sl_rt_checkpoint_s(sl_task *t) {
+    sl_rt_maybe_yield_t(t);
 }
 
-SL_API_INLINE void sl_rt_safepoint_enter(sl_safepoint *sp, void **roots,
-                                         int nroots) {
-    /* see sl_rt_safepoint_exit just below -- same reason, same hazard,
-       and reading once here also removes the second TLS round-trip this
-       function used to make. */
-    sl_rt_safepoint_enter_s(sl_rt_cur(), sp, roots, nroots);
-}
-
-/* One sl_rt_cur() read, then the whole pop through that one pointer.
- * The obvious one-liner this replaces --
- *   sl_rt_current_task->safepoint_top = sl_rt_current_task->safepoint_top->prev;
- * -- reads the _Thread_local TWICE, and on Darwin each read is a call
- * into dyld returning a THREAD-AFFINE address (see sl_rt_async_epoch,
- * above). A task async-preempted between either of those calls and the
- * dereference that follows it resumes on a different worker holding
- * the old worker's slot address, and the store at the end then writes
- * THIS task's ->prev into whatever task that worker is now running --
- * over-popping a stranger's safepoint chain while leaving this task's
- * untouched. Both halves of that show up later as the same crash:
- * safepoint_top == NULL on a live task at its own bracket's exit, or
- * sl_gc_collect walking a queued task's chain through a dangling
- * sl_safepoint*. Reading once fixes both -- t is a plain sl_task*,
- * which stays correct across a migration. */
-SL_API_INLINE void sl_rt_safepoint_exit_s(sl_task *t) {
-    t->safepoint_top = t->safepoint_top->prev;
-    /* The mirror of enter's fence: the next bracket that reuses this
-       record's stack slot must not have its stores hoisted above the pop,
-       or a preempted task's chain would still name the record while it is
-       being refilled. */
-    atomic_signal_fence(memory_order_seq_cst);
-}
-
-SL_API_INLINE void sl_rt_safepoint_exit(void) {
-    sl_rt_safepoint_exit_s(sl_rt_cur());
+SL_API_INLINE void sl_rt_checkpoint(void) {
+    sl_rt_maybe_yield_t(sl_rt_cur());
 }
 
 /* The current task of a generated slang function, read through
@@ -1898,8 +1817,7 @@ SL_API_INLINE void sl_rt_safepoint_exit(void) {
  * an Intel Mac, a fifth to a third of a protobuf codec's. A function
  * runs start to finish on one task, whatever worker resumes it, and the
  * sl_task is malloc'd apart from the stack it may grow, so the pointer
- * read once stays right for the whole call (the same reason the two
- * functions above read it once). Lazy, so a function whose path takes
+ * read once stays right for the whole call. Lazy, so a function whose path takes
  * no bracket -- a fast path, an early return -- pays no read at all. */
 /* SL_DEV_DECL_BEGIN */
 #define SL_SELF() (_sl_self ? _sl_self : (_sl_self = sl_rt_cur()))

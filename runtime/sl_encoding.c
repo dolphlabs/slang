@@ -522,10 +522,7 @@ SL_API sl_opt_str *sl_encoding_query_get(const char *url, const char *key) {
 SL_API sl_arr *sl_encoding_query_keys(const char *url) {
     sl_arr *out = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     if (!url) return out;
-    void *roots[1];
-    sl_safepoint sp;
-    roots[0] = (void *)out;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
 
     size_t n;
     const char *q = sl_enc_query_start(url, &n);
@@ -542,7 +539,6 @@ SL_API sl_arr *sl_encoding_query_keys(const char *url) {
         k[kn] = 0;
         sl_arr_push(out, &k, sizeof(char *));
     }
-    sl_rt_safepoint_exit();
     return out;
 }
 
@@ -776,10 +772,7 @@ SL_API sl_res__int__str *sl_encoding_json_tape(const char *text) {
     }
 done: {
         sl_arr *out = sl_arr_new(sizeof(long long), SL_ELEM_NOPTR);
-        void *roots[1];
-        sl_safepoint sp;
-        roots[0] = (void *)out;
-        sl_rt_safepoint_enter(&sp, roots, 1);
+        sl_rt_checkpoint();
         sl_arr_reserve(out, (long long)t.n);
         if (t.n) memcpy(out->data, t.v, t.n * sizeof(long long));
         out->len = (long long)t.n;
@@ -789,7 +782,6 @@ done: {
         sl_res__int__str *r = (sl_res__int__str *)sl_alloc(sizeof(sl_res__int__str));
         r->ok = true;
         r->v = out;
-        sl_rt_safepoint_exit();
         return r;
     }
 fail:

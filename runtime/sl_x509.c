@@ -88,14 +88,11 @@ static void sl_x509_strs_free(sl_x509_strs *s) {
  * each string is copied into the collector's heap. */
 static sl_res__str__str *sl_x509_ok_list(sl_x509_strs *s) {
     sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
-    void *roots[] = {(void *)a};
-    sl_safepoint sp;
-    sl_rt_safepoint_enter(&sp, roots, 1);
+    sl_rt_checkpoint();
     for (int i = 0; i < s->n; i++) {
         char *g = sl_strdup(s->v[i]);
         sl_arr_push(a, &g, sizeof(char *));
     }
-    sl_rt_safepoint_exit();
     sl_res__str__str *r = (sl_res__str__str *)sl_alloc(sizeof(sl_res__str__str));
     r->ok = true;
     r->v = a;

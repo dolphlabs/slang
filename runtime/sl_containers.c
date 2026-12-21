@@ -2102,8 +2102,8 @@ SL_API char *sl_join_err(sl_join *j) {
  * (EX_SPAWN.joined), it is the same join either way; what it skips is a
  * task, a stack, two context switches and the run queue.
  *
- * What a panic abandons is restored here: the GC safepoint chain, the
- * preemption bracket depth, the join the task was itself reporting to.
+ * What a panic abandons is restored here: the preemption bracket depth,
+ * the join the task was itself reporting to, the panic-unwind chain.
  * Nothing else is: as for a panicking task, no runtime lock is ever held
  * where a user panic can fire. noinline so `rec` is a frame of its own,
  * between the spawner's and the body's. */
@@ -2111,7 +2111,6 @@ SL_API __attribute__((noinline)) void sl_protect_run(void (*body)(void *), void 
     sl_recover rec;
     sl_task *t = sl_rt_cur();
     rec.prev = t->recover;
-    rec.safepoint_top = t->safepoint_top;
     rec.join = t->join;
     rec.preempt_depth = atomic_load_explicit(&t->preempt_disable_depth,
                                              memory_order_acquire);
@@ -2127,7 +2126,6 @@ SL_API __attribute__((noinline)) void sl_protect_run(void (*body)(void *), void 
     }
     t = SL_RT_TLS_CUR();
     t->recover = rec.prev;
-    t->safepoint_top = rec.safepoint_top;
     t->join = rec.join;
     t->uw_top = rec.uw_top; /* sl_rt_fail unwound to here */
     atomic_store_explicit(&t->preempt_disable_depth, rec.preempt_depth,
