@@ -163,7 +163,7 @@ PAGES = [
     {
         "path": "internals/index.html",
         "title": "How it works",
-        "tagline": "The compiler pipeline, the collector, the scheduler.",
+        "tagline": "The compiler pipeline, memory management, the scheduler.",
         "kind": "doc",
         "nav": "Internals",
         "sections": ["How it works", "Memory management", "Project layout"],

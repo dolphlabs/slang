@@ -2,7 +2,8 @@
 
 > slang is a statically typed language for servers, with Go-like
 > simplicity. It compiles to C, so programs are fast and small. It has green
-> threads, channels, a garbage collector, generics, and no exceptions, nulls,
+> threads, channels, automatic memory management (reference counting, no
+> collector pauses), generics, and no exceptions, nulls,
 > closures or interfaces. This page is enough to write correct slang. Every
 > code block below compiles and runs as shown; the test suite checks that.
 
