@@ -121,7 +121,7 @@ try { var t = localStorage.getItem("slang-theme");
     }
 }</code></pre></div>
 <p>Anything holding a function value is callable directly — <code>routes[i].handler(...)</code>, <code>by_name[&quot;parse&quot;](...)</code>, <code>pick(true)(4)</code>.</p>
-<p><strong>These are not closures, and that is the point.</strong> A function value always names a top-level function; nothing is captured. There is no environment to allocate, trace, or reason about, so a <code>fn</code> value is exactly a C function pointer — it names code, never the heap, and the collector ignores it entirely. Anything a handler needs is passed to it, which is the same rule <code>spawn</code> already follows.</p>
+<p><strong>These are not closures, and that is the point.</strong> A function value always names a top-level function; nothing is captured. There is no environment to allocate, count, or reason about, so a <code>fn</code> value is exactly a C function pointer — it names code, never the heap, and reference counting ignores it entirely. Anything a handler needs is passed to it, which is the same rule <code>spawn</code> already follows.</p>
 <p>Two consequences worth knowing:</p>
 <ul><li><strong>Methods cannot be used as function values.</strong> A method takes a receiver the type does not name, so <code>fn(Counter) -&gt; int</code> would be a lie about its arity. Wrap it in a plain function.</li><li><strong>A binding shadows a function of the same name.</strong> <code>let scale = ...</code> in scope means <code>scale</code> refers to the binding, never to <code>fn scale</code>.</li></ul>
 <p><code>spawn</code> takes a function value too — <code>spawn handlers[i](job);</code> — see Concurrency below.</p>

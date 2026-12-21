@@ -8,7 +8,9 @@ right. Where it says **must** or **never**, it is not a suggestion.
 
 slang is a statically typed language for backend servers. It compiles to C
 (`slangc` → `main.gen.c` → `cc -O3 -flto`), runs M:N green threads on a
-worker pool, and has a precise, generational, stop-the-world collector. It is
+worker pool, and manages memory by reference counting, with escape analysis
+placing values on the stack or a per-task arena and a cycle collector for
+reference loops. It is
 built to be measured against **Go** (simplicity, concurrency, operability)
 and **Rust** (speed, memory). It aims to beat Go and to be in Rust's league.
 
@@ -49,7 +51,7 @@ The bar for every change:
 | `src/loader.c`, `lexer.c`, `parser.c`, `ast.h` | imports, tokens, AST |
 | `src/codegen/` | type checking, passes and C emission: `infer.c`, `expr.c`, `stmt.c`, `program.c` (entry points, spawn trampolines), `escape.c`, `move.c`, `borrow.c`, `generics.c`, `mir.c`, `native.c` + `pkg_<name>/` (native package signatures) |
 | `src/main.c` | the driver: `cc` invocation, frame guards, `slangc new/get/test` |
-| `runtime/` | C spliced into every program as ONE translation unit, in order: `sl_core` (tasks, preemption, thread-locals), `sl_gc`, `sl_containers`, …, `sl_sched` (context switch, trampolines, stacks), `sl_pool` (workers, run queues, signals) |
+| `runtime/` | C spliced into every program as ONE translation unit, in order: `sl_core` (tasks, preemption, thread-locals), `sl_rc`/`sl_arena`/`sl_orc` (memory), `sl_containers`, …, `sl_sched` (context switch, trampolines, stacks), `sl_pool` (workers, run queues, signals) |
 | `stdlib/` | slang-source packages (`http`, `pg`, `redis`, `httpc`, `http2`, …) |
 | `tests/<name>/` | one package per test: `main.sl` + `expected.txt`; `fail_<name>/` must fail to compile; `tests/run_tests.sh` also runs the stress sections |
 | `www/` → `docs/` | the docs site; `docs/` is generated **and tracked** |
@@ -69,7 +71,7 @@ The bar for every change:
   produce failures that are not real. For a stress program or benchmark
   build, use a separate directory (`slangc` compiles every `.sl` in a
   directory).
-- **Commits:** conventional commits (`fix(gc): …`, `perf(http): …`), subject
+- **Commits:** conventional commits (`fix(rc): …`, `perf(http): …`), subject
   ≤72 characters, imperative, with a body saying what and why. When `docs/`
   changes, commit it separately as `docs: rebuild site for <topic>`. Never
   commit unrelated working-tree changes: stage files by name, not `git add -A`.
@@ -91,9 +93,9 @@ A task is done only when **all** of these hold:
       test that passes on broken code is not a test.
 - [ ] `make test` passes, generated-C warning sweep included, with the count
       reported.
-- [ ] Memory-safety or GC-touching changes: the test is added to the GC
-      stress lists in `tests/run_tests.sh` and passes under
-      `SLANG_GC_VERIFY_MINOR=1 SLANG_GC_NURSERY_KB=16` with 0 missed.
+- [ ] Memory-safety or runtime changes: the test passes `tests/leaks.sh`
+      (zero live blocks under `--mem-verify`), and on Linux
+      `tests/sanitize.sh` and `tests/race.sh`; add it to their lists.
 - [ ] Performance changes: measured before and after (see §7).
 - [ ] Docs: README, `www/llms-small.md` or the package docs are updated when
       behaviour or an API changes, then `make docs` has been run and `docs/`
@@ -125,21 +127,26 @@ bugs here are rare, platform-specific, and look like unrelated corruption.
 - **Never make a task discoverable before its context is saved.** Parking
   keeps the wait-list mutex held across the switch; `sl_worker_after_switch`
   releases it. Follow `sl_task_park` exactly.
-- **Never allocate GC memory while holding a mutex**, and never allocate
-  before a park only to fill it after.
-- **Task stacks start at 8 KB** and grow only at slang safepoints: no large
-  stack arrays and no deep recursion in C.
+- **Never take a checkpoint while holding a mutex.** `sl_rt_checkpoint()`
+  can yield or move the stack, switching the task out with the lock held.
+- **Task stacks move when they grow** (at a checkpoint, or on a fault in
+  the guard page). A pointer into a task's stack is rewritten only where
+  the grower can see it: on that stack or in the task's saved registers.
+  Never keep one anywhere else, except a wait-list node, which pins the
+  stack while it is linked (`stack_pinned`). Native code with no
+  checkpoint still gets only what is left: no large stack arrays and no
+  deep recursion in C.
 - **File order matters.** The runtime is one translation unit: declare
   before use, and keep the existing order.
 
-### Collector and codegen
+### Memory model and codegen
 
-- **Every store of a GC pointer into a heap object needs the write barrier.**
-  Minors trace no old object, so a missing barrier frees live data.
-  `SLANG_GC_VERIFY_MINOR=1` is the check; run it for any change to
-  barriers, promotion, codegen stores or a runtime container.
-- **No safepoint between an allocation and the unbarriered stores that
-  initialize it.**
+- **Every reference has one owner that drops it.** A store into a heap
+  object retains what it stores and releases what it overwrites; a
+  container drops its slots by their element kind (`SL_ELEM_RC`,
+  `SL_ELEM_VAL` + i). A missing release is a leak (`tests/leaks.sh`), a
+  missing retain a use-after-free (`--asan`); run both for any change to
+  codegen stores, moves or a runtime container.
 - **Generated C must compile warning-free** under both gcc and clang.
 - **Allocation budgets are enforced** (`tests/run_tests.sh`, allocation
   budgets section). Do not raise one to make a test pass; find the
@@ -163,9 +170,9 @@ bugs here are rare, platform-specific, and look like unrelated corruption.
   variant is `bench/http_opt/main.sl` (`./bench/run_http_opt.sh`). The
   one allowed edit is a recorded re-baseline: old and new ruler measured on
   the same host in one session, both kept.
-- **No LLVM backend code without a safepoint/rooting cost measurement first.**
-  The case for one is precise stack maps, not faster code; it is built only
-  if that measurement shows the safepoint and rooting cost is worth a
+- **No LLVM backend code without a cost measurement first.** Its case was
+  precise stack maps for the tracing collector, which is gone; build one
+  only if a measurement shows going through C costs enough to be worth a
   second backend.
 - **A server-performance claim needs p99 and RSS against Go**, not RPS alone.
   Use `bench/latgen` for tail latency; `wrk`'s tail is unreliable here.
@@ -182,8 +189,8 @@ bugs here are rare, platform-specific, and look like unrelated corruption.
 
 | Need | How |
 |---|---|
-| Missing barrier / unrooted value | `SLANG_GC_VERIFY_MINOR=1 SLANG_GC_NURSERY_KB=16 ./prog`, `SLANG_GC_THRESHOLD_KB=16` |
-| GC and allocation counts | `SLANG_GC_STAT=1`, `SLANG_GC_CLASS_STAT=1` |
+| Leaks | `--mem-verify` (zero live blocks at exit), `tests/leaks.sh`; `SLANG_MEM_TRACE=1` lists each leaked block with its allocation backtrace |
+| Use-after-free, races | `--asan` / `tests/sanitize.sh`, `--race` / `tests/race.sh` (Linux) |
 | Scheduler and preemption | `SLANG_SCHED_STAT=1`; force async preemption with `SLANG_PREEMPT_QUANTUM_MS=1 SLANG_PREEMPT_TICK_MS=1`; `SLANG_WORKERS=N` |
 | Frame guards | `SLANG_FRAME_LIMIT=64` puts a guard on nearly every function |
 | linux-arm64 (the host is Intel) | `docker run --platform linux/arm64 ubuntu:24.04`, `apt install build-essential pkg-config libssl-dev libsqlite3-dev zlib1g-dev`, build there. Same GCC as CI. Emulated timing amplifies races: good for reproducing, not for benchmarking |

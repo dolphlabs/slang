@@ -95,7 +95,7 @@ try { var t = localStorage.getItem("slang-theme");
           <a href="../packages/math.md">Markdown</a><span aria-hidden="true">·</span><a href="../llms.txt">llms.txt</a><span aria-hidden="true">·</span><a href="../api.json">api.json</a>
         </p>
       </header>
-<p>Constants, float functions, rounding, and checked integer arithmetic, compiled to C&#x27;s <code>&lt;math.h&gt;</code> and compiler builtins: <code>math.sqrt(x)</code> is the instruction, not a call, and no function here is a safepoint.</p>
+<p>Constants, float functions, rounding, and checked integer arithmetic, compiled to C&#x27;s <code>&lt;math.h&gt;</code> and compiler builtins: <code>math.sqrt(x)</code> is the instruction, not a call, and no function here is a checkpoint.</p>
 <div class="code"><div class="code-bar"><span class="code-lang">slang</span><button class="copy" type="button" aria-label="Copy code">Copy</button></div><pre><code><span class="k">import</span> <span class="s">&quot;math&quot;</span>;
 
 <span class="k">let</span> r = math.<span class="f">sqrt</span>(<span class="n">2.0</span>);                  <span class="c">// 1.4142135623730951</span>
