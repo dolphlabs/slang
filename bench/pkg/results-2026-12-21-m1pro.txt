@@ -1,0 +1,92 @@
+Apple M1 Pro, 16 GB, macOS 27.2.1, Apple clang 21.0.0, go1.27.5, Python 3.15.3, PCRE2 10.49.
+slangc at origin/main 83b82456 (reference counting). One run of bench/pkg/run.sh.
+
+feed.xml 3697885
+data.csv 7178382
+doc.toml 1152304
+doc.yaml 1190223
+bomb.gz 65250
+== host
+Darwin Utees-MacBook-Pro.local 27.2.0 Darwin Kernel Version 27.2.0: Thu Oct 15 00:02:46 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6000 arm64
+== xml
+children 1
+xml.parse ms 101 76 77 71 74 72 71
+go encoding/xml ms [118.655 100.363 99.109 102.12 101.06 100.23 102.581]
+median 101.06
+== csv
+fields 720006
+rows 120001
+csv stream ms 86 71 69 69 68 68 69
+csv.parse ms 67 60 61 58 58 58 58
+fields 720006
+go encoding/csv ms [28.057 20.295 17.527 16.539 15.978 15.524 15.489]
+median 16.539
+== toml
+json bytes 1151647
+toml.to_json ms 56 34 32 33 33 34 34
+go BurntSushi/toml ms [68.716 47.76 47.836 47.363 47.379 47.851 47.203]
+median 47.76
+== yaml
+json bytes 1095227
+yaml.to_json ms 69 46 47 46 45 45 46
+go yaml.v3 ms [84.043 59.357 58.042 57.607 64.227 59.812 62.913]
+median 59.812
+== tmpl
+bytes 25544
+slang render us 282
+slang render us 271
+slang render us 271
+slang render us 272
+slang render us 277
+bytes 25344
+go render us 542
+go render us 528
+go render us 565
+go render us 528
+go render us 529
+python ElementTree ms [60.5, 60.7, 59.4, 60.7, 61.6, 61.1, 66.9]
+median 60.7
+python tomllib ms [147.1, 139.9, 140.6, 139.8, 138.1, 138.7, 139.3]
+median 139.8
+== regex
+find/sec 1118843  is_match/sec 2393663 hits 400000
+find/sec 1332483  is_match/sec 2410933 hits 400000
+find/sec 1330081  is_match/sec 2402676 hits 400000
+hostile ns 3542 found false
+posix/sec 855008
+posix/sec 938227
+posix/sec 936343
+pcre2/sec 9413537
+pcre2/sec 9361543
+pcre2/sec 9320099
+pcre2-jit/sec 35997121
+pcre2-jit/sec 35893754
+pcre2-jit/sec 35964755
+pcre2 hostile 0.117s rc=-47
+pcre2-jit hostile 0.022s rc=-47
+16 tasks find/sec 5583324
+16 tasks find/sec 6034403
+16 tasks find/sec 6188566
+regex tasks 600 rss MB 16.6 peak MB 16 base MB 2
+sql tasks 600 rss MB 112.1 peak MB 112 base MB 2
+regex tasks 6000 rss MB 136.2 peak MB 136 base MB 2
+== vec
+ns f32 341 float 311 loop 1413 (true)
+ns f32 228 float 307 loop 1412 (true)
+ns f32 231 float 307 loop 1414 (true)
+== bigint
+bits a 2044 m 2047 e 1021
+mul ns 5264 mod_pow us 11802 (true)
+mul ns 4165 mod_pow us 11732 (true)
+mul ns 4151 mod_pow us 11699 (true)
+== builder
+10000 bytes: + 7 ms, builder 273 us (true)
+20000 bytes: + 18 ms, builder 356 us (true)
+40000 bytes: + 49 ms, builder 409 us (true)
+80000 bytes: + 157 ms, builder 802 us (true)
+4M write_byte ms 15 len 4000000
+4M write_byte ms 14 len 4000000
+4M write_byte ms 15 len 4000000
+== gunzip bomb
+refused: gunzip: output exceeds the 1048576 byte limit (decompression bomb?)
+peak KB 6720 baseline KB 3840
