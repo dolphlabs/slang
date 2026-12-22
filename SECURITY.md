@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-slang is pre-1.0. Only the latest release (currently **v0.2.1**) and `main`
-get security fixes. Fixes land on `dev` first and reach a release from
-`main`.
+slang is pre-1.0. Only the
+[latest release](https://github.com/dolphlabs/slang/releases/latest) and
+`main` get security fixes. Fixes land on `main` and reach users in the next
+release.
 
 ## Reporting a vulnerability
 
