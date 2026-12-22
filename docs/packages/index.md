@@ -1533,15 +1533,17 @@ capped: one protocol message at 256 MiB, and one result at 256 MiB of
 cell data, which is an error rather than an allocation. A SCRAM server may
 ask for at most 1,000,000 PBKDF2 iterations (Postgres uses 4096).
 
-Measured against Postgres 16 in Docker on the development Mac: 1M rows
-of two columns in about 2.1s and 150MB, a single 20MB value in about
-0.3s.
+Measured against Postgres 16 in Docker on an Apple M1 Pro
+(`bench/db/pg_big`): 1M rows of two columns in about 0.9 s and 137 MB, a
+single 20 MB value in 20-100 ms.
 
 ##### Prepared statements
 
 `query` prepares each SQL text once per connection and reuses the
 statement after that, so Postgres parses and plans it once instead of
-on every call: on a point read that is about 60% less database CPU. A
+on every call: on a point read that is about 40% less database CPU
+(`bench/db/pg_prepared`: 497 against 820 ms of Postgres CPU over 20,000
+reads). A
 first use costs no extra round trip (the Parse travels with the
 query). Each connection keeps its 256 most recently used statements;
 `statement_cache_capacity=N` in the url changes that, and `0` turns it
@@ -1633,8 +1635,9 @@ file (`LOAD DATA LOCAL` is not offered).
 **Cost.** Cells live in the connection's receive buffers, a handful of
 objects per result, and binary-protocol numbers and dates are written
 into one more. Against a MySQL 8.4 container, 100,000 rows of three
-columns buffer in about 130 ms. A point query takes about 0.35 ms, which
-is Docker's network round trip: a bare `mysql.ping` costs the same.
+columns buffer in about 37 ms (`bench/db/mysql_rows`, Apple M1 Pro). A
+point query takes about 0.13 ms, nearly all of it Docker's network round
+trip: a bare `mysql.ping` takes 0.105 ms.
 
 #### `redis`
 
@@ -2037,7 +2040,7 @@ ordering. Frames for different streams interleave at frame boundaries,
 which is what multiplexing means.
 
 Measured: four 500ms requests multiplexed on one connection complete in
-**0.53s**; served one at a time they would take about 2.0s.
+**0.51s**; served one at a time they take 2.03s (`bench/h2mux`).
 
 The connection is addressed by a **`Transport`**, not a `link`. `link`
 is move-only, so `spawn writer_task(c)` consumes it and the reader can
