@@ -168,7 +168,7 @@ install: slangc-dist
 	mkdir -p $(DESTDIR)$(PREFIX)/lib/slang/stdlib
 	cp slangc-dist $(DESTDIR)$(PREFIX)/bin/slangc
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/slangc
-	cp runtime/*.c $(DESTDIR)$(PREFIX)/lib/slang/runtime/
+	cp runtime/*.c runtime/*.h $(DESTDIR)$(PREFIX)/lib/slang/runtime/
 	cp -R stdlib/. $(DESTDIR)$(PREFIX)/lib/slang/stdlib/
 	@echo
 	@echo "installed slangc $(VERSION) -> $(DESTDIR)$(PREFIX)/bin/slangc"
@@ -189,7 +189,7 @@ dist: slangc-dist
 	mkdir -p dist/$(DIST_NAME)/bin dist/$(DIST_NAME)/lib/slang/runtime
 	mkdir -p dist/$(DIST_NAME)/lib/slang/stdlib
 	cp slangc-dist dist/$(DIST_NAME)/bin/slangc
-	cp runtime/*.c dist/$(DIST_NAME)/lib/slang/runtime/
+	cp runtime/*.c runtime/*.h dist/$(DIST_NAME)/lib/slang/runtime/
 	cp -R stdlib/. dist/$(DIST_NAME)/lib/slang/stdlib/
 	cp README.md LICENSE THIRD_PARTY.md dist/$(DIST_NAME)/
 	cp -R LICENSES dist/$(DIST_NAME)/
