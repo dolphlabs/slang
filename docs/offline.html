@@ -798,9 +798,9 @@ try { var t = localStorage.getItem("slang-theme");
     <p class="lede">A statically typed language built <strong>primarily
       for server-side and network programming</strong> &mdash; that is
       where it is aimed, not where it stops. It compiles to C, schedules
-      <strong>M:N green threads</strong>, collects with a precise
-      mark-sweep GC, and ships its standard library inside the
-      compiler.</p>
+      <strong>M:N green threads</strong>, manages memory by reference
+      counting with no collector pauses, and ships its standard library
+      inside the compiler.</p>
     <div class="cta">
       <a class="btn primary" href="./guide/">Read the guide</a>
       <a class="btn" href="./packages/">Browse packages</a>

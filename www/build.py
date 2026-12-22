@@ -1025,8 +1025,9 @@ def build(out_dir):
             "",
             "> A statically typed language built primarily for "
             "server-side and network programming -- that is the focus, "
-            "not a limit. Compiles to C. M:N green threads, a precise "
-            "mark-sweep collector, and native packages. Built and "
+            "not a limit. Compiles to C. M:N green threads, memory "
+            "managed by reference counting with no collector pauses, and "
+            "native packages. Built and "
             "maintained by %s (%s), %s." % (ORG, ORG_ENTITY, ORG_URL),
             "",
             "Start with /llms-small.txt: the whole language on one page, "
@@ -1258,9 +1259,9 @@ HERO = """
     <p class="lede">A statically typed language built <strong>primarily
       for server-side and network programming</strong> &mdash; that is
       where it is aimed, not where it stops. It compiles to C, schedules
-      <strong>M:N green threads</strong>, collects with a precise
-      mark-sweep GC, and ships its standard library inside the
-      compiler.</p>
+      <strong>M:N green threads</strong>, manages memory by reference
+      counting with no collector pauses, and ships its standard library
+      inside the compiler.</p>
     <div class="cta">
       <a class="btn primary" href="./guide/">Read the guide</a>
       <a class="btn" href="./packages/">Browse packages</a>
@@ -1381,8 +1382,8 @@ def home_md():
         "slang is a statically typed language built primarily for "
         "server-side and network programming -- that is the focus, not a "
         "limit. It compiles to C, schedules M:N green threads, "
-        "collects with a precise mark-sweep GC, and ships its standard "
-        "library inside the compiler.\n")
+        "manages memory by reference counting with no collector pauses, "
+        "and ships its standard library inside the compiler.\n")
 
 
 def api_html(pkg):
