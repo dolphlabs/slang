@@ -40,8 +40,9 @@ jobs:
             runner: ubuntu-24.04
           - name: linux-arm64
             runner: ubuntu-24.04-arm
-          - name: macos-arm64
-            runner: macos-26
+          # macOS is off for now: GitHub's hosted macOS runners have not
+          # picked up jobs here for hours (2026-12-22). Put the entries back
+          # (macos-26 for arm64, macos-15-intel for x86_64) when they do.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
