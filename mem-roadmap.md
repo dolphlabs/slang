@@ -369,16 +369,24 @@ luck.
         mode API, the GC root brackets in `wrap_safepoint` and
         `emit_backedge_enter`). The emitted C of every test is
         byte-identical before and after.
-  - [ ] Remove the dummy GC stats in `sl_tritier_compat.c`, and the GC
+  - [x] Remove the dummy GC stats in `sl_tritier_compat.c`, and the GC
         rooting machinery codegen still computes but no longer emits
-        (liveness root lists, ambient roots, `has_bp` unwinding).
-  - [ ] Rename `sl_gc_alloc*` to `sl_rc_*`/`sl_alloc*`, keeping the old
-        names as aliases for one release if packages call them.
+        (liveness root lists, ambient roots, `has_bp` unwinding)
+        (`b6363823`, `3c8137ea`, `84fc2ec9`). `runtime.Stats` keeps its
+        `gc_*` fields, which read 0, so programs that use them still build.
+  - [x] Rename `sl_gc_alloc*` to `sl_rc_*`/`sl_alloc*` (`70836fab`). No
+        aliases: nothing in zokor, zokor_cli, say or packages called the old
+        names.
   - [x] `gc struct` keeps its name (decided 2026-12-19): the README says
         why -- it marks a heap value shared by reference, which has not
         changed; what manages that heap is now reference counting.
-  - [ ] Remove the GC-era code paths from the remaining tests and docs
-        (`docs/internals`, `docs/limitations`).
+  - [x] Remove the GC-era text from the docs (`docs/internals`,
+        `docs/limitations`).
+  - [ ] Remove what is left in the tests and templates:
+        `tests/live/pg_alloc_budget/run.sh` still counts allocations with
+        `SLANG_GC_STAT`, which no longer exists, so its budget checks
+        nothing; the comments of about ten tests and `run_tests.sh`, and
+        the issue and PR templates, still name `SLANG_GC_*` settings.
   - **Done when:** `grep -ri "tracing gc\|SL_MEM_MODE_GC" src runtime` finds
     nothing outside the changelog.
 
