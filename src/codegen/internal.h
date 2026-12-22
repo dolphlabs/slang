@@ -565,6 +565,8 @@ struct CG {
     int uw_on;                 /* the function being generated registers owned locals (uw_register) */
     int uw_max;                /* slots its panic-unwind frame needs */
     int uw_tmp_top;            /* slots open temporaries hold (uw_tmp_open) */
+    int *uw_tmp_prev;          /* by slot: uw_tmp_top before that temporary was opened */
+    int cap_uw_tmp_prev;
     int uw_defer;              /* its defers live in a struct a panic runs them from (slot 0) */
     int *break_arena_mark;     /* parallel to break_kind: >= 0 if loop has arena mark */
     MirTable mirs;
