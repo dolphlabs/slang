@@ -382,11 +382,17 @@ luck.
         changed; what manages that heap is now reference counting.
   - [x] Remove the GC-era text from the docs (`docs/internals`,
         `docs/limitations`).
-  - [ ] Remove what is left in the tests and templates:
-        `tests/live/pg_alloc_budget/run.sh` still counts allocations with
-        `SLANG_GC_STAT`, which no longer exists, so its budget checks
-        nothing; the comments of about ten tests and `run_tests.sh`, and
-        the issue and PR templates, still name `SLANG_GC_*` settings.
+  - [x] `tests/live/pg_alloc_budget` counted allocations with
+        `SLANG_GC_STAT`, which no longer exists, so it always passed. It
+        reads the `--mem-verify` count now, and fails without one.
+  - [ ] Run the other allocation budgets again: `run_tests.sh` still
+        describes six (`http_read_wire`, `bytes_empty_literal`,
+        `json_decode_budget`, `http_write_extra_budget`,
+        `builder_bytes_lazy`, `redis_read_budget`), but nothing runs them in
+        `ALLOC_BUDGET_N` mode.
+  - [ ] Remove what is left in the tests and templates: the comments of
+        about ten tests and `run_tests.sh`, and the issue and PR templates,
+        still name `SLANG_GC_*` settings.
   - **Done when:** `grep -ri "tracing gc\|SL_MEM_MODE_GC" src runtime` finds
     nothing outside the changelog.
 
