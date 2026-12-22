@@ -59,7 +59,7 @@ ordering. Frames for different streams interleave at frame boundaries,
 which is what multiplexing means.
 
 Measured: four 500ms requests multiplexed on one connection complete in
-**0.53s**; served one at a time they would take about 2.0s.
+**0.51s**; served one at a time they take 2.03s (`bench/h2mux`).
 
 The connection is addressed by a **`Transport`**, not a `link`. `link`
 is move-only, so `spawn writer_task(c)` consumes it and the reader can

@@ -72,8 +72,9 @@ file (`LOAD DATA LOCAL` is not offered).
 **Cost.** Cells live in the connection's receive buffers, a handful of
 objects per result, and binary-protocol numbers and dates are written
 into one more. Against a MySQL 8.4 container, 100,000 rows of three
-columns buffer in about 130 ms. A point query takes about 0.35 ms, which
-is Docker's network round trip: a bare `mysql.ping` costs the same.
+columns buffer in about 37 ms (`bench/db/mysql_rows`, Apple M1 Pro). A
+point query takes about 0.13 ms, nearly all of it Docker's network round
+trip: a bare `mysql.ping` takes 0.105 ms.
 
 ## API
 

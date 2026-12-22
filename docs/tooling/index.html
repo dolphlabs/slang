@@ -101,7 +101,7 @@ try { var t = localStorage.getItem("slang-theme");
 <h3 id="compiler-cli-json-diagnostics">Compiler CLI &amp; JSON diagnostics<a class="anchor" href="#compiler-cli-json-diagnostics" aria-label="Link to this section">#</a></h3>
 <div class="code"><div class="code-bar"><span class="code-lang">shell</span><button class="copy" type="button" aria-label="Copy code">Copy</button></div><pre><code>slangc new billing              # scaffold slang.project, main.sl, .gitignore
 slangc get                      # fetch git pkg dependencies and write slang.lock
-slangc main.sl --dev --run      # fast unoptimized edit-run loop (about 10x faster C compiles)
+slangc main.sl --dev --run      # fast unoptimized edit-run loop (rebuilds about 30x faster)
 slangc main.sl -o billing       # optimized native binary (-O3)
 slangc main.sl --target linux-amd64 --static -o billing-linux   # static Linux binary (uses zig cc if installed)
 slangc main.sl --target linux-arm64 --static --sysroot /opt/arm64-sysroot -o billing-arm64
