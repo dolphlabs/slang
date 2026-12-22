@@ -1,6 +1,6 @@
 {
   "project": "slang",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "maintainer": {
     "name": "Dolphlabs",
     "entity": "Dolph Tech Limited",
@@ -529,7 +529,7 @@
           "sig": "gc struct Cache[V]",
           "doc": "",
           "file": "stdlib/cache/cache.sl",
-          "line": 108
+          "line": 119
         },
         {
           "name": "new",
@@ -537,7 +537,7 @@
           "sig": "fn new[V](o: Options) -> result[Cache[V], str]",
           "doc": "A cache with options o: an error if max_entries is below 1, max_bytes or ttl_ms negative, or shards over 4096.",
           "file": "stdlib/cache/cache.sl",
-          "line": 119
+          "line": 130
         },
         {
           "name": "get",
@@ -545,7 +545,7 @@
           "sig": "fn get[V](c: Cache[V], key: str) -> opt[V]",
           "doc": "The value under key, if it is there and has not expired.",
           "file": "stdlib/cache/cache.sl",
-          "line": 241
+          "line": 280
         },
         {
           "name": "put",
@@ -553,7 +553,7 @@
           "sig": "fn put[V](c: Cache[V], key: str, value: V)",
           "doc": "Puts value under key with the cache's time to live, replacing what was there.",
           "file": "stdlib/cache/cache.sl",
-          "line": 276
+          "line": 314
         },
         {
           "name": "put_ttl",
@@ -561,7 +561,7 @@
           "sig": "fn put_ttl[V](c: Cache[V], key: str, value: V, ttl_ms: int)",
           "doc": "put with this entry's own time to live (0: forever).",
           "file": "stdlib/cache/cache.sl",
-          "line": 281
+          "line": 319
         },
         {
           "name": "put_sized",
@@ -569,7 +569,7 @@
           "sig": "fn put_sized[V](c: Cache[V], key: str, value: V, size: int)",
           "doc": "put of a value that counts as size bytes towards max_bytes (its key's length is added).",
           "file": "stdlib/cache/cache.sl",
-          "line": 287
+          "line": 325
         },
         {
           "name": "remove",
@@ -577,7 +577,7 @@
           "sig": "fn remove[V](c: Cache[V], key: str) -> bool",
           "doc": "Removes key; true if it was there.",
           "file": "stdlib/cache/cache.sl",
-          "line": 336
+          "line": 377
         },
         {
           "name": "clear",
@@ -585,7 +585,7 @@
           "sig": "fn clear[V](c: Cache[V])",
           "doc": "Removes every entry (the statistics stay).",
           "file": "stdlib/cache/cache.sl",
-          "line": 351
+          "line": 390
         },
         {
           "name": "len_of",
@@ -593,7 +593,7 @@
           "sig": "fn len_of[V](c: Cache[V]) -> int",
           "doc": "Entries held, expired ones not yet dropped included.",
           "file": "stdlib/cache/cache.sl",
-          "line": 365
+          "line": 408
         },
         {
           "name": "stats",
@@ -601,7 +601,7 @@
           "sig": "fn stats[V](c: Cache[V]) -> Stats",
           "doc": "",
           "file": "stdlib/cache/cache.sl",
-          "line": 375
+          "line": 418
         },
         {
           "name": "get_or_load",
@@ -609,7 +609,7 @@
           "sig": "fn get_or_load[V, C](c: Cache[V], key: str, ctx: C, loader: fn(C, str) -> result[V, str]) -> result[V, str]",
           "doc": "The value under key; on a miss, loader(ctx, key) is run once -- however many tasks ask for key meanwhile -- and its value cached with the cache's time to live. Its error, or its panic's message, is returned to every caller waiting on it, and nothing is cached.",
           "file": "stdlib/cache/cache.sl",
-          "line": 396
+          "line": 439
         }
       ]
     },
