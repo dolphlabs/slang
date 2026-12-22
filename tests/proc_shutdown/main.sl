@@ -76,7 +76,19 @@ while proc.active_tasks() > 0 {
 }
 println("drained");
 
+// After a shutdown request net.recv does not park: a read that finds
+// nothing yet returns "interrupted" (that is what ends a server's
+// blocked reads). The handler's "OK" was sent before it finished, but on
+// macOS loopback delivery to this socket is asynchronous, so the bytes
+// can land a moment after the send returned. Read again until they do.
 let rr: result[bytes, str] = net.recv(cfd, 16);
+let tries = 0;
+while tries < 100 {
+    if let _got = rr { break; }
+    time.sleep(10000000);
+    rr = net.recv(cfd, 16);
+    tries = tries + 1;
+}
 guard let data = rr else { die("client recv"); }
 if data == b"OK" {
     println("client got full response");
