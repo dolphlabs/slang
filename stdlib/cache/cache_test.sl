@@ -196,14 +196,13 @@ fn test_should_stay_within_limits_under_concurrency() {
     for s in c.shards {
         let walked = 0;
         let cur = s.head;
-        while true {
-            guard let e = cur else { break; }
+        while cur >= 0 {
             walked += 1;
-            cur = e.next;
+            cur = entry_at(s, cur).next;
         }
         let in_table = 0;
-        for slot in s.table {
-            if let _e = slot {
+        for j in s.table {
+            if j >= 0 {
                 in_table += 1;
             }
         }
