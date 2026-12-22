@@ -73,28 +73,30 @@ match many times, ideally not once per request.
 
 **Where this lands on speed.** Measured single-threaded on
 `^(GET|POST|PUT) (/[a-z0-9/_-]*) HTTP/1\.([01])$` against a 26-byte
-subject, 200k iterations:
+subject, 200k iterations, on an Apple M1 Pro (`bench/pkg/regex`):
 
 | engine | matches/sec | on `(a+)+$` vs a hostile input |
 |--------|-------------|-------------------------------|
-| slang `regex` | ~721k | 2µs, correct answer |
-| POSIX `regexec` | ~372k | fast here, but no limits |
-| PCRE2 (interpreted) | ~2.4M | 0.2s, then gives up (`MATCHLIMIT`) |
-| PCRE2 (JIT) | ~8.6M | same — JIT does not save it |
+| slang `regex` (`find`) | ~1.33M | 4µs, correct answer |
+| slang `regex` (`is_match`) | ~2.4M | |
+| POSIX `regexec` (macOS libc) | ~0.94M | fast here, but no limits |
+| PCRE2 (interpreted) | ~9.4M | 0.12s, then gives up (`MATCHLIMIT`) |
+| PCRE2 (JIT) | ~36M | 0.02s, then gives up — JIT does not save it |
 
-So: ~1.9x faster than libc's POSIX engine, and several times slower
+So: ~1.4x faster than libc's POSIX engine, and several times slower
 than PCRE2 on *benign* input — PCRE2's interpreter and especially its
 JIT are very good, and this is an honest gap. The trade is deliberate:
 on adversarial input the ordering inverts completely, because linear
 time is a guarantee here and a hope there. `is_match` is markedly
 cheaper than `find` (it binds no capture slots at all), so prefer it
-when you only need a yes/no. Matching scales with tasks — ~3.2M/sec
-across 16.
+when you only need a yes/no. Matching scales with tasks — ~6M/sec
+across 16 on 8 cores.
 
 Because matching never grows the task stack, regex is cheap to use per
 connection: 600 concurrently-live tasks each matching and then parking
-peak at **3.9MB RSS** — about 17x lighter than the same shape holding
-`sql` connections (65.9MB), which does grow every task's stack.
+peak at **11 MB RSS** on Linux (4 KB pages; 17 MB on an M1's 16 KB pages)
+— about 5x lighter than the same shape holding `sql` connections (56 MB),
+which does grow every task's stack.
 
 ## API
 

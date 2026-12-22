@@ -22,9 +22,150 @@ number happens to flatter one runtime.
 
 # Cross-language suite — results
 
-Three runs are recorded here, newest first. They ran on different hosts, so
-compare languages **within** a run, never one run's numbers against the
-other's.
+Runs are recorded here, newest first. They ran on different hosts, so
+compare languages **within** a run, never one run's numbers against
+another's. The two 2026-12-22 runs are the first under reference counting
+(the tracing collector was removed on 2026-12-16); every run below them
+measured the collector.
+
+# Run 2026-12-22: full suite under reference counting (16 vCPU)
+
+The suite of [`bench/SPEC.md`](SPEC.md) at full scale, slang against Go and
+Rust (Java, C# and Node.js are no longer in the suite; Bun, Python and C
+are in it but were not run). Every language passed conformance and the
+batch output check; no server died; no errors in any measurement.
+
+**Read the host first.** The host check failed in the fast direction: Rust
+`compute` took 800 ms against the CCX33 reference's 1,577 ms, so the run
+used `HOST_CHECK=warn` and `summary.md` marks it **not comparable with other
+hosts**. It is a new baseline: earlier runs measured the collector anyway.
+CPU steal over the run was 0.0%.
+
+## Machine
+
+| field | value |
+|---|---|
+| date (UTC) | 2026-12-21 22:20–22:54 |
+| host | Hetzner Cloud, Helsinki (`ubuntu-64gb-hel1-1`) |
+| OS / kernel | Ubuntu 26.04.1 LTS, `7.0.0-48-generic` |
+| CPU | AMD EPYC-Milan, 16 vCPU = 8 cores × 2 threads, KVM |
+| RAM | 61 GiB |
+| CPU split | server `0-7` (`WORKERS=8`), load generator `8-11`, Postgres `12-15` |
+| rounds | 3, medians shown |
+| durations | `HTTP_DUR=15s`, `API_DUR=20s`, `WARMUP=10s` |
+| dataset | 1M users / 20M orders; batch **100M rows** / 5M users |
+| postgres | 18.7 (26.04 ships no 16) |
+| gcc / go / rustc | 15.2.0 / go1.24.1 / 1.95.0 |
+| wrk / wrk2 | 4.1.0 / 4.0.0 (`giltene/wrk2@44a94c1`) |
+| commit measured | `be8f2341`: `main` at #764 (`7191058c`) plus #767 (the cycle-collector fix) and this branch's bench changes |
+
+Everything the run wrote (`env.json`, `correctness.json`, `runs.jsonl`,
+`results.json`, `summary.md`, the run log and each sample's raw output) is
+in [`bench/results/20261221T222051Z-ubuntu-64gb-hel1-1/`](results/20261221T222051Z-ubuntu-64gb-hel1-1/).
+
+## What this run shows
+
+- **slang is ahead of Go in throughput on every workload**, and uses less
+  memory on every one: the API mix at 512 connections serves 80,660 req/s against
+  Go's 68,396 in 90 MB against 198 MB.
+- **Against Rust it splits.** Point reads: slang 122,166 / 120,777 req/s to
+  Rust's 120,271 / 119,901, at lower p99. Mix: Rust leads by 3-6%
+  (85,278 vs 80,660 at 512). Quote (JSON in and out, no database): Rust
+  leads by about 14% in throughput, slang has the lower p99 at 512
+  connections (39 ms vs 50 ms; Go 186 ms).
+- **Batch** (100M-row CSV aggregate): Rust 4.35 s, slang 4.86 s, Go 9.62 s;
+  slang peaks at 1.7 GB against 5.4 GB for both others.
+- **Compute:** Rust 803 ms, slang 902 ms, Go 957 ms.
+- **`http-static` is load-generator bound** (all three ~60k req/s on 4
+  load-generator cores), so it ranks nothing. It does show cost: slang
+  used ~5.1 server cores for that rate against Rust's 2.6 and Go's 3.0.
+
+## `api`
+
+| scenario | conns | slang req/s | go req/s | rust req/s | slang p99 ms | go p99 ms | rust p99 ms | slang RSS MB | go RSS MB | rust RSS MB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mix | 64 | 77,539 | 61,828 | 79,844 | 2.45 | 3.31 | 2.36 | 34.0 | 74.4 | 105.9 |
+| mix | 512 | 80,660 | 68,396 | 85,278 | 9.78 | 12.76 | 9.00 | 90.4 | 197.9 | 139.1 |
+| point | 64 | 120,777 | 103,073 | 119,901 | 0.97 | 1.16 | 1.10 | 72.5 | 197.1 | 118.9 |
+| point | 512 | 122,166 | 101,923 | 120,271 | 4.97 | 6.54 | 5.70 | 64.0 | 88.8 | 49.7 |
+| quote | 64 | 18,509 | 15,386 | 21,062 | 7.04 | 25.42 | 6.39 | 66.6 | 105.9 | 79.5 |
+| quote | 512 | 18,165 | 17,132 | 20,681 | 38.96 | 186.01 | 50.28 | 102.2 | 293.9 | 154.0 |
+
+At a fixed rate (wrk2, `mix`), all three hold the rate; p99.9 at 10,000/s is
+slang 2.70 ms, Go 2.60, Rust 3.10, and at 2,000/s slang 2.95, Go 3.38, Rust
+3.19. Peak RSS at 2,000/s: slang 103 MB, Rust 126 MB, Go 245 MB.
+
+## `batch`, `compute`, `http-static`
+
+| workload | slang | go | rust |
+|---|---|---|---|
+| batch wall s / peak RSS MB | 4.86 / 1,665 | 9.62 / 5,440 | 4.35 / 5,404 |
+| compute wall ms / peak RSS MB | 902 / 7.8 | 957 / 8.7 | 803 / 12.9 |
+| http-static c=200 req/s / server cores | 59,972 / 5.09 | 59,446 / 2.95 | 59,845 / 2.60 |
+
+## Changes made to run on this host
+
+- `HOST_CHECK=warn`, for the reason above.
+- Postgres 18 (Ubuntu 26.04 has no 16).
+
+# Run 2026-12-22: HTTP server & framework throughput and tail latency (16 vCPU)
+
+The 2026-12-04 HTTP run repeated under reference counting, same host type,
+same harness and parameters: six servers, three routes (`GET /`,
+`GET /users/42`, `POST /echo`), 50 and 256 keep-alive connections, measured
+by `bench/latgen` (every request timed).
+
+## Machine
+
+| field | value |
+|---|---|
+| date (UTC) | 2026-12-21 23:04–23:18 |
+| host | Hetzner Cloud, Helsinki (`ubuntu-64gb-hel1-1`), the suite's host, Postgres stopped |
+| CPU split | server `0,2,4,6` (4 physical cores, `SLANG_WORKERS=4` / `GOMAXPROCS=4` / `TOKIO_WORKER_THREADS=4`), load generator `8-15` |
+| rounds | 3 (server order rotated each round, reversed on even rounds), medians shown |
+| durations | `WARM=2s`, `DUR=5s` per sample (108 samples, 0 errors or bad statuses) |
+| slang / zokor | commit `be8f2341` (as above) / zokor `5e1e6df` (v0.3.3 + 1) |
+| go / Fiber | go1.24.1, `gofiber/fiber/v2 v2.52.15` |
+| rustc / Axum | 1.95.0, `axum v0.7.9` / `tokio v1.55.0` |
+
+Raw TSV, log, runner and the Axum source with its lockfile are in
+[`bench/results/20261222-hel1-16vcpu-http/`](results/20261222-hel1-16vcpu-http/).
+
+## What this run shows
+
+- **Plain slang leads every route at both concurrencies**: 381k-423k req/s
+  on `GET /`, 379k-415k on `/users/42`, 375k-407k on `POST /echo`, against
+  Axum's 372k-401k / 364k-390k / 358k-389k and Fiber's 340k-381k.
+  Go `net/http` is last at 227k-274k.
+- **zokor**: on `GET /` it is the fastest server of the run (388k / 430k).
+  On the routes that do work (a path parameter, a JSON body) it is behind
+  Axum by 4.7-7.6%; against Fiber it is ahead on `POST /echo` (341k vs
+  333k, 359k vs 339k) and behind on `/users/42` (342k vs 352k, 365k vs
+  368k). `zokor-min` (no security headers) closes about a third of the gap
+  to plain slang.
+- **Tail latency at 256 connections**: Axum has the lowest p99.9
+  (1.46-1.77 ms); slang's p99 matches Axum's (1.09-1.13 ms vs 1.11-1.32)
+  but its p99.9 is 3.5-3.8 ms for plain slang and 2.4-3.6 ms for zokor;
+  Fiber 2.2-7.0 ms; `net/http` 5.3-6.6 ms.
+- **Memory**: plain slang peaks at 3-6 MiB, Axum 5-9, zokor 8-12, Fiber
+  9-19, `net/http` 14-19.
+- Server CPU utilisation was 0.90-1.00 and the client's 0.63-0.89 on every
+  sample: server-bound throughout.
+
+## Medians
+
+| route | conns | plain | zokor | zokor-min | net/http | Fiber | Axum |
+|---|---|---|---|---|---|---|---|
+| `GET /` req/s | 50 | 381,194 | 388,252 | 382,769 | 274,167 | 340,426 | 371,740 |
+| `GET /` req/s | 256 | 422,920 | 429,850 | 423,752 | 267,853 | 380,953 | 401,129 |
+| `/users/42` req/s | 50 | 379,336 | 342,113 | 353,558 | 270,275 | 351,848 | 363,759 |
+| `/users/42` req/s | 256 | 415,066 | 364,528 | 381,757 | 259,990 | 368,489 | 389,929 |
+| `POST /echo` req/s | 50 | 374,514 | 340,742 | 350,076 | 239,722 | 332,805 | 357,700 |
+| `POST /echo` req/s | 256 | 406,953 | 359,215 | 375,850 | 227,150 | 339,074 | 388,600 |
+| `GET /` p99.9 ms | 256 | 3.773 | 3.565 | 3.714 | 5.510 | 2.243 | 1.457 |
+| `/users/42` p99.9 ms | 256 | 3.814 | 2.386 | 2.613 | 5.320 | 5.814 | 1.514 |
+| `POST /echo` p99.9 ms | 256 | 3.463 | 2.668 | 2.653 | 6.580 | 7.013 | 1.773 |
+
 
 # Run 2026-12-04: HTTP server & framework throughput and tail latency (16 vCPU)
 

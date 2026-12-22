@@ -38,8 +38,8 @@ bits, so every partial product fits a `u64`; multiplication is
 schoolbook below 256 limbs (8192 bits, where it measured as fast) and
 Karatsuba above, division is Knuth's algorithm D, and `mod_pow` with an
 odd modulus uses Montgomery multiplication with a 4-bit window, so no
-step divides. A 2048-bit product takes about 9 us and a 2048-bit
-modular power with a 1024-bit exponent about 26 ms; this is a portable
+step divides. A 2048-bit product takes about 4 us and a 2048-bit
+modular power with a 1024-bit exponent about 12 ms (Apple M1 Pro); this is a portable
 library, not a constant-time one, so keep secret-key cryptography in
 `crypto`. `parse` refuses text over 100,000 characters and `pow` a
 result over 16 million bits, to bound the work an input can ask for.

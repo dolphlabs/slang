@@ -4,8 +4,9 @@
 
 Assembling a result one piece at a time with `+` is **quadratic**: `a + b`
 allocates and copies both sides, so the cost is the sum of every
-intermediate length. Building 80 KB one byte at a time takes about two
-seconds, and a megabyte would take minutes. `builder` collects the pieces
+intermediate length. Building 80 KB one byte at a time takes about 160 ms
+(each doubling of the length quadruples it), and a megabyte would take
+about half a minute. `builder` collects the pieces
 and copies each once, at the end.
 
 ```slang
@@ -27,7 +28,7 @@ and `reset()`. The chunk is made on the first short write, so a builder
 that only takes long pieces never pays for it, and `take()` hands back a
 lone piece without copying it. `Bytes.write_byte` fills a 512-byte chunk in place, so a
 million single-byte writes make about two thousand allocations rather than a
-million: 4 million of them take 136 ms. `Bytes` keeps a **copy** of what you
+million: 4 million of them take 15 ms. `Bytes` keeps a **copy** of what you
 write, because bytes are mutable and a later change of yours must not
 rewrite what was already written.
 

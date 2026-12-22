@@ -55,10 +55,10 @@ formulas (CSV injection), but it changes the data, so use it only for
 files meant for spreadsheets.
 
 **Cost.** The byte scan is native (`encoding.csv_record`); the package
-assembles fields. On an 8 MB, 120,000-row file, streaming took about
-105 ms against about 33 ms for Go's `encoding/csv` record loop; the rest
-is one string per field. `parse` holds every field at once, which is
-slower again on large inputs (about 650 ms here), so stream big files.
+assembles fields. On a 7.2 MB, 120,000-row file, streaming took about
+69 ms against about 17 ms for Go's `encoding/csv` record loop (Apple M1
+Pro); the rest is one string per field. `parse` holds every field at
+once and took about 58 ms; stream big files anyway, so memory stays flat.
 
 ## API
 

@@ -1,13 +1,17 @@
 // Hermetic mapping benchmark: no network or database timing. Run with
 // ./slangc bench/pg_rows_as/main.sl -o /tmp/pg-rows && /tmp/pg-rows
 // ABBA x4 compares the frozen Zokor JSON adapter at cf958da to pg.rows_as.
-// OP=noop|legacy|direct SLANG_GC_STAT=1 /tmp/pg-rows measures allocations
-// for 200 decodes of the same 1,000-row fixture; subtract noop totals.
+// OP=legacy|direct /tmp/pg-rows also prints the allocations and bytes
+// per conversion, from runtime.heap_profile()'s counters across 200
+// decodes of the same 1,000-row fixture. The counters are kept only in a
+// --mem-verify build (0 otherwise); take times from a normal build.
 import "builder";
 import "encoding";
 import "json";
 import "pg";
 import "proc";
+import "runtime";
+import "strings";
 import "time";
 struct User { id: int, email: str, name: opt[str], active: bool, created: str }
 fn quote(s: str) -> str { return json.encode(s); }
@@ -165,9 +169,28 @@ fn measure(input: pg.Rows, direct: bool) -> int {
     assert(total == 199800);
     return ((time.mono() - start) as int) / 200;
 }
+// One counter from the heap profile's header line, e.g. "allocs=123".
+fn counter(name: str) -> int {
+    let head = strings.split(runtime.heap_profile(), "\n")[0];
+    for f in strings.split(head, " ") {
+        if strings.has_prefix(f, name + "=") {
+            guard let v = to_int(strings.slice(f, len(name) + 1, len(f))) else { return 0; }
+            return v;
+        }
+    }
+    return 0;
+}
 let input = fixture();
 let op = proc.getenv("OP") ?? "abba";
-if op == "legacy" || op == "direct" { println(to_str(measure(input, op == "direct"))); }
+if op == "legacy" || op == "direct" {
+    let a0 = counter("allocs");
+    let b0 = counter("bytes");
+    let ns = measure(input, op == "direct");
+    let a1 = counter("allocs");
+    let b1 = counter("bytes");
+    println(op + " ns " + to_str(ns) + " allocs/conv " + to_str((a1 - a0) / 200) +
+            " bytes/conv " + to_str((b1 - b0) / 200));
+}
 else if op == "abba" {
     assert(json.encode(decode(input, false)) == json.encode(decode(input, true)));
     for round in [1, 2, 3, 4] {

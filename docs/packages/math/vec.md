@@ -43,8 +43,9 @@ The vectors of one call must have the same element type (a compile
 error otherwise, naming `to_f32`/`to_f64`) and the same length (a
 panic naming the call otherwise). Nothing allocates except the
 functions that return a new list or bytes. On a 1536-float dot product
-`vec.dot` takes 112 ns for `[f32]` and 195 ns for `[float]`, against
-1600 ns for the same loop written in slang. Sums are taken in a
+`vec.dot` takes 230 ns for `[f32]` and 307 ns for `[float]` on an Apple
+M1 Pro (NEON), against 1410 ns for the same loop written in slang; x86-64
+with AVX2 is faster. Sums are taken in a
 different order from a left-to-right loop, and on x86-64 in a different
 order with and without AVX2, so results can differ in their last bits
 between machines.

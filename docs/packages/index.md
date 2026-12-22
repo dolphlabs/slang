@@ -534,8 +534,9 @@ the session, one OpenSSL call at a time. A link splits once.
 
 Assembling a result one piece at a time with `+` is **quadratic**: `a + b`
 allocates and copies both sides, so the cost is the sum of every
-intermediate length. Building 80 KB one byte at a time takes about two
-seconds, and a megabyte would take minutes. `builder` collects the pieces
+intermediate length. Building 80 KB one byte at a time takes about 160 ms
+(each doubling of the length quadruples it), and a megabyte would take
+about half a minute. `builder` collects the pieces
 and copies each once, at the end.
 
 ```slang
@@ -557,7 +558,7 @@ and `reset()`. The chunk is made on the first short write, so a builder
 that only takes long pieces never pays for it, and `take()` hands back a
 lone piece without copying it. `Bytes.write_byte` fills a 512-byte chunk in place, so a
 million single-byte writes make about two thousand allocations rather than a
-million: 4 million of them take 136 ms. `Bytes` keeps a **copy** of what you
+million: 4 million of them take 15 ms. `Bytes` keeps a **copy** of what you
 write, because bytes are mutable and a later change of yours must not
 rewrite what was already written.
 
@@ -1333,9 +1334,10 @@ names use the first column for structs and the last for maps, as JSON
 decoding does. Scalar row targets are rejected; declare a row struct.
 
 The hermetic `bench/pg_rows_as/main.sl` compares this with the previous
-Zokor JSON adapter on the same 1,000-row fixture. Intel macOS, ABBA x4:
-3.792 ms versus 0.263 ms median per conversion; 23,040 versus 3,671
-allocations and 1,864,778 versus 255,780 allocated bytes per conversion.
+Zokor JSON adapter on the same 1,000-row fixture. Apple M1 Pro, ABBA x4,
+twice: 1.462 ms versus 0.210 ms median per conversion; 21,038 versus 2,670
+allocations and 1,494,272 versus 166,718 allocated bytes per conversion
+(counted in a `--mem-verify` build).
 These measure mapping alone, excluding database and request latency.
 
 ##### Pool
@@ -1951,28 +1953,30 @@ match many times, ideally not once per request.
 
 **Where this lands on speed.** Measured single-threaded on
 `^(GET|POST|PUT) (/[a-z0-9/_-]*) HTTP/1\.([01])$` against a 26-byte
-subject, 200k iterations:
+subject, 200k iterations, on an Apple M1 Pro (`bench/pkg/regex`):
 
 | engine | matches/sec | on `(a+)+$` vs a hostile input |
 |--------|-------------|-------------------------------|
-| slang `regex` | ~721k | 2µs, correct answer |
-| POSIX `regexec` | ~372k | fast here, but no limits |
-| PCRE2 (interpreted) | ~2.4M | 0.2s, then gives up (`MATCHLIMIT`) |
-| PCRE2 (JIT) | ~8.6M | same — JIT does not save it |
+| slang `regex` (`find`) | ~1.33M | 4µs, correct answer |
+| slang `regex` (`is_match`) | ~2.4M | |
+| POSIX `regexec` (macOS libc) | ~0.94M | fast here, but no limits |
+| PCRE2 (interpreted) | ~9.4M | 0.12s, then gives up (`MATCHLIMIT`) |
+| PCRE2 (JIT) | ~36M | 0.02s, then gives up — JIT does not save it |
 
-So: ~1.9x faster than libc's POSIX engine, and several times slower
+So: ~1.4x faster than libc's POSIX engine, and several times slower
 than PCRE2 on *benign* input — PCRE2's interpreter and especially its
 JIT are very good, and this is an honest gap. The trade is deliberate:
 on adversarial input the ordering inverts completely, because linear
 time is a guarantee here and a hope there. `is_match` is markedly
 cheaper than `find` (it binds no capture slots at all), so prefer it
-when you only need a yes/no. Matching scales with tasks — ~3.2M/sec
-across 16.
+when you only need a yes/no. Matching scales with tasks — ~6M/sec
+across 16 on 8 cores.
 
 Because matching never grows the task stack, regex is cheap to use per
 connection: 600 concurrently-live tasks each matching and then parking
-peak at **3.9MB RSS** — about 17x lighter than the same shape holding
-`sql` connections (65.9MB), which does grow every task's stack.
+peak at **11 MB RSS** on Linux (4 KB pages; 17 MB on an M1's 16 KB pages)
+— about 5x lighter than the same shape holding `sql` connections (56 MB),
+which does grow every task's stack.
 
 #### `http2`
 
@@ -3782,8 +3786,8 @@ expansion ratio is unbounded — 65 KB of gzip holds 64 MB of output, and
 that ratio goes much further — so a program that decompresses anything
 it did not itself produce is one hostile input away from the OOM killer.
 The ceiling is enforced *before* the allocation that would cross it, not
-by inspecting the result afterwards: rejecting a 64 MB bomb was measured
-at 3.9 MB peak RSS against a 0.86 MB baseline. A default here would be a
+by inspecting the result afterwards: rejecting a 64 MB bomb at a 1 MB
+limit was measured at 5.4 MB peak RSS against a 3.4 MB baseline (Linux). A default here would be a
 number nobody chose, applied at every call site that never thought about
 it.
 
@@ -4040,8 +4044,8 @@ bits, so every partial product fits a `u64`; multiplication is
 schoolbook below 256 limbs (8192 bits, where it measured as fast) and
 Karatsuba above, division is Knuth's algorithm D, and `mod_pow` with an
 odd modulus uses Montgomery multiplication with a 4-bit window, so no
-step divides. A 2048-bit product takes about 9 us and a 2048-bit
-modular power with a 1024-bit exponent about 26 ms; this is a portable
+step divides. A 2048-bit product takes about 4 us and a 2048-bit
+modular power with a 1024-bit exponent about 12 ms (Apple M1 Pro); this is a portable
 library, not a constant-time one, so keep secret-key cryptography in
 `crypto`. `parse` refuses text over 100,000 characters and `pow` a
 result over 16 million bits, to bound the work an input can ask for.
@@ -4348,8 +4352,9 @@ The vectors of one call must have the same element type (a compile
 error otherwise, naming `to_f32`/`to_f64`) and the same length (a
 panic naming the call otherwise). Nothing allocates except the
 functions that return a new list or bytes. On a 1536-float dot product
-`vec.dot` takes 112 ns for `[f32]` and 195 ns for `[float]`, against
-1600 ns for the same loop written in slang. Sums are taken in a
+`vec.dot` takes 230 ns for `[f32]` and 307 ns for `[float]` on an Apple
+M1 Pro (NEON), against 1410 ns for the same loop written in slang; x86-64
+with AVX2 is faster. Sums are taken in a
 different order from a left-to-right loop, and on x86-64 in a different
 order with and without AVX2, so results can differ in their last bits
 between machines.
@@ -4582,10 +4587,10 @@ formulas (CSV injection), but it changes the data, so use it only for
 files meant for spreadsheets.
 
 **Cost.** The byte scan is native (`encoding.csv_record`); the package
-assembles fields. On an 8 MB, 120,000-row file, streaming took about
-105 ms against about 33 ms for Go's `encoding/csv` record loop; the rest
-is one string per field. `parse` holds every field at once, which is
-slower again on large inputs (about 650 ms here), so stream big files.
+assembles fields. On a 7.2 MB, 120,000-row file, streaming took about
+69 ms against about 17 ms for Go's `encoding/csv` record loop (Apple M1
+Pro); the rest is one string per field. `parse` holds every field at
+once and took about 58 ms; stream big files anyway, so memory stays flat.
 
 #### `toml`
 
@@ -4628,10 +4633,9 @@ and seeded random and mutated ones.
 **Cost.** One pass over the bytes builds a tree that holds each value's
 JSON text, so nothing is decoded twice. A string with nothing to escape
 and a plain decimal integer are a single copy of their source. On a 1.1
-MB document of 6,000 tables, `to_json` took about 220 ms against about
-180 ms for Go's BurntSushi/toml decoding into `map[string]any` and about
-550 ms for Python's `tomllib` (Linux container; ratios, the host was
-throttled). A config file of a few KB parses in microseconds.
+MB document of 6,000 tables, `to_json` took about 33 ms against about
+48 ms for Go's BurntSushi/toml decoding into `map[string]any` and about
+140 ms for Python's `tomllib` (Apple M1 Pro, `bench/pkg/toml`). A config file of a few KB parses in microseconds.
 
 #### `yaml`
 
@@ -4693,8 +4697,8 @@ package follows the spec.
 **Cost.** One pass builds a tree of each value's JSON text; a one-line
 plain scalar, a quoted string without escapes and a plain integer are a
 single copy of their source. On a 1.1 MB document of 5,000 entries,
-`to_json` took about 230 ms against about 160 ms for Go's `gopkg.in/yaml.v3`
-decoding into `any` (Linux container; ratios, the host was throttled). A
+`to_json` took about 46 ms against about 60 ms for Go's `gopkg.in/yaml.v3`
+decoding into `any` (Apple M1 Pro, `bench/pkg/yaml`). A
 config file of a few KB parses in well under a millisecond.
 
 #### `xml`
@@ -4743,11 +4747,10 @@ difference: an `ISO-8859-1` declaration).
 name, a comment holding `--`, or a control character is an `err`, never
 a broken document. Declare namespaces as attributes (`xmlns:p`).
 
-**Cost.** On a 3.5 MB RSS feed of 20,000 items, `parse` took 410-470 ms
-here, against about 150 ms for Go's `encoding/xml` into a generic tree and 89
-ms for Python's ElementTree (C expat). Most of the gap is the collector
-tracing a large tree as it grows. Parse documents of that size off the
-request path.
+**Cost.** On a 3.7 MB RSS feed of 20,000 items, `parse` took about 73 ms,
+against about 101 ms for Go's `encoding/xml` into a generic tree and 61 ms
+for Python's ElementTree (C expat), on an Apple M1 Pro (`bench/pkg/xml`).
+Parse documents of that size off the request path.
 
 #### `cache`
 
@@ -5235,9 +5238,9 @@ to render from many tasks at once. Rendering encodes the data with
 `json.encode` and indexes it with `encoding.json_tape` (one C pass, no
 allocation per value), resolves variables to slots at parse time, and
 escapes with `strings.escape_html`/`escape_js`, which return their input
-unchanged when nothing needs escaping. A 100-row table page (15 KB, six
-actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
-`html/template` on the same page, run alternately on one machine.
+unchanged when nothing needs escaping. A 100-row table page (25 KB, six
+actions a row) rendered in about 0.27 ms, against about 0.53 ms for Go's
+`html/template` on the same page (Apple M1 Pro, `bench/pkg/tmpl`).
 
 ## Built-in packages
 
