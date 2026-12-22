@@ -624,6 +624,22 @@ SL_NO_TSAN SL_API void sl_rc_destroy(void *p) {
 /* Static singleton pointer for b"" so sl_retain/sl_release skip it safely. */
 static const void *sl_rc_static_empty_bytes = NULL;
 
+/* The count of a shared block, for the atomic update. GCC 15 reports that
+ * update as a write out of bounds (-Wstringop-overflow, "region of size
+ * 0") wherever it has inlined the call far enough to pick a pointer's
+ * provenance that it cannot match to the header in front of it: a str
+ * that sl_str_is_rc has just ruled to be an RC block, a list header from
+ * the tcache. The empty asm hides only the provenance, emits nothing, and
+ * is on the shared path alone, so the plain count update keeps GCC's
+ * check. */
+static inline uint32_t *sl_rc_shared_count(sl_hdr *h) {
+    uint32_t *rc = &h->rc;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(rc));
+#endif
+    return rc;
+}
+
 SL_API void sl_rc_set_empty_bytes(const void *p) {
     sl_rc_static_empty_bytes = p;
 }
@@ -636,7 +652,7 @@ SL_API_INLINE void sl_retain(void *p) {
     if (__builtin_expect((h->flags & SL_HDR_SHARED) == 0, 1)) {
         h->rc++;
     } else {
-        __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(sl_rc_shared_count(h), 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -653,7 +669,7 @@ SL_API_INLINE void sl_release(void *p) {
             sl_orc_possible_root(p);
         }
     } else {
-        uint32_t prev = __atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL);
+        uint32_t prev = __atomic_fetch_sub(sl_rc_shared_count(h), 1, __ATOMIC_ACQ_REL);
         if (prev == 1) {
             sl_rc_destroy(p);
         }
