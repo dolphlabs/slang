@@ -3812,7 +3812,7 @@ attacker-controlled input.
 
 Constants, float functions, rounding, and checked integer arithmetic,
 compiled to C's `<math.h>` and compiler builtins: `math.sqrt(x)` is the
-instruction, not a call, and no function here is a safepoint.
+instruction, not a call, and no function here is a checkpoint.
 
 ```slang
 import "math";

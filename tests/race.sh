@@ -6,9 +6,10 @@
 #
 #   tests/race.sh [runs]     RACE_TESTS="a b" to run only those
 #
-# stack_grow_recursion is left out: it recurses 200000 deep, and TSan keeps
-# each thread's call stack in a fixed buffer of 65536 frames, checked only in
-# its debug builds, so deeper recursion overwrites TSan's own state.
+# stack_grow and stack_grow_recursion are left out: they recurse 1000000 and
+# 200000 deep, and TSan keeps each thread's call stack in a fixed buffer of
+# 65536 frames, checked only in its debug builds, so deeper recursion
+# overwrites TSan's own state.
 set -u
 runs=${1:-3}
 if [ "$(uname -s)" != Linux ]; then
@@ -25,7 +26,7 @@ tests=${RACE_TESTS:-"
     select select_send_escapes select_stress select_timeout
     sched_runnext sched_wakeup
     gc_stress json_deep_nesting bytes_global
-    stack_grow stack_grow_hoisted big_frame
+    stack_grow_hoisted big_frame
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT

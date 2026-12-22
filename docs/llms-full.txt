@@ -1026,9 +1026,9 @@ Anything holding a function value is callable directly —
 
 **These are not closures, and that is the point.** A function value
 always names a top-level function; nothing is captured. There is no
-environment to allocate, trace, or reason about, so a `fn` value is
-exactly a C function pointer — it names code, never the heap, and the
-collector ignores it entirely. Anything a handler needs is passed to
+environment to allocate, count, or reason about, so a `fn` value is
+exactly a C function pointer — it names code, never the heap, and
+reference counting ignores it entirely. Anything a handler needs is passed to
 it, which is the same rule `spawn` already follows.
 
 Two consequences worth knowing:
@@ -2488,9 +2488,9 @@ Anything holding a function value is callable directly —
 
 **These are not closures, and that is the point.** A function value
 always names a top-level function; nothing is captured. There is no
-environment to allocate, trace, or reason about, so a `fn` value is
-exactly a C function pointer — it names code, never the heap, and the
-collector ignores it entirely. Anything a handler needs is passed to
+environment to allocate, count, or reason about, so a `fn` value is
+exactly a C function pointer — it names code, never the heap, and
+reference counting ignores it entirely. Anything a handler needs is passed to
 it, which is the same rule `spawn` already follows.
 
 Two consequences worth knowing:
@@ -2815,7 +2815,7 @@ production binaries without wiring together external toolchains.
 | Test runner | Package-level task-isolated tests with filtering and verbose timing | `slangc test` (`-v`, `--run <pat>`, `--keep`) |
 | Data-race detector | ThreadSanitizer across M:N `spawn` tasks and OS workers | `slangc test --race`, `slangc --race`, `SLANG_RACE=1` |
 | Profiler & task dumps | Live green-task snapshot (`SIGQUIT`), 100 Hz CPU profiler, sampled allocation/heap profiler, `/debug/pprof/` text handler | `import "runtime"`, `kill -QUIT <pid>` |
-| Runtime & GC tuning | Exit GC/scheduler stats, minor write-barrier verifier, `GOGC`-style pacing & soft memory limit | `SLANG_GC_STAT`, `SLANG_GC_VERIFY_MINOR`, `SLANG_GC_PERCENT`, `SLANG_GC_MEMLIMIT_MB` |
+| Runtime & memory checks | Leak check at exit, scheduler stats, worker count and time slice | `--mem-verify`, `SLANG_SCHED_STAT`, `SLANG_WORKERS`, `SLANG_PREEMPT_QUANTUM_MS` |
 | Language server & formatter | Diagnostics, hover, goto-definition, completion, inlay hints, semantic tokens, deterministic formatting | [`slanganalyser`](https://github.com/dolphlabs/slang-analyser) (`slang.project`) |
 | Backend CLI & arch linter | Scaffold layered services, fast live watch reloads, enforce architectural rules, run migrations | [`zokor_cli`](https://github.com/dolphlabs/zokor_cli) (`zokor newcomp`, `watch`, `check`) |
 | Schema code generators | Generate typed `.sl` structs/codecs from GraphQL SDL or `.proto` definitions | [`graphqlc`](https://github.com/dolphlabs/graphql), [`protoc-gen-slang`](https://github.com/dolphlabs/grpc) |
@@ -7372,7 +7372,7 @@ attacker-controlled input.
 
 Constants, float functions, rounding, and checked integer arithmetic,
 compiled to C's `<math.h>` and compiler builtins: `math.sqrt(x)` is the
-instruction, not a call, and no function here is a safepoint.
+instruction, not a call, and no function here is a checkpoint.
 
 ```slang
 import "math";
@@ -8975,17 +8975,16 @@ consume the shim exactly like any other C library above.
 
 **Safety notes:**
 
-- The collector is precise for slang values rooted at safepoints. A
-  slang value whose *only* remaining reference lives in memory the GC
-  cannot scan (possible with some C libraries) can be collected while
-  C still holds it. Keep a live slang-side reference for the duration
-  of any call that retains a pointer beyond that call.
+- A pointer handed to C is not counted. A slang value whose *only*
+  remaining reference lives in C memory is freed when its last slang
+  reference goes, while C still holds it. Keep a live slang-side
+  reference for as long as C may use any pointer it retains beyond the
+  call.
 - Callback function pointers — C calling back into slang — aren't
   supported yet.
-- **Safe OS-stack switching for `extern fn`.** A task's stack starts at
-  8KB and grows only at slang checkpoints, which C code has none of. To
-  keep deep C recursion or large C stack frames from overflowing into
-  the guard page or corrupting the heap, every `extern fn` call
+- **Safe OS-stack switching for `extern fn`.** A task's stack is moved
+  when it grows, which C code holding pointers into it cannot survive. To
+  keep deep C recursion or large C stack frames off it, every `extern fn` call
   automatically switches onto the current OS worker thread's native
   stack (`SL_RT_OS_STACK` on workers, or `main`'s stack) inside a
   preemption-disabled bracket and switches back on return. The task's
@@ -9135,7 +9134,7 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
 
 # How it works
 
-> The compiler pipeline, the collector, the scheduler.
+> The compiler pipeline, memory management, the scheduler.
 
 ## How it works
 
@@ -9169,9 +9168,27 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    `cc`. Because GCC/Clang compile the generated C, you get their full
    optimizer for free.
 
-   **Large stack frames.** A task starts on an 8KB stack that grows only at a
-   safepoint, which runs after the current function's frame already exists.
-   How big a frame is depends on the C compiler: clang gives every call site
+   **Stack growth.** A task starts on a 4 MB stack (`SL_TASK_INITIAL_STACK_SIZE`)
+   with a guard page below it, and the stack grows by moving: the runtime
+   maps one at least twice the size, copies the old stack to its top, and
+   rewrites every pointer into the old range -- frame pointers, the panic
+   and recover chains, saved registers, and any stack word holding an
+   old-stack address. It grows at a checkpoint (calls that may block or run
+   long, and loop back-edges) when fewer than `SL_TASK_GUARD_MARGIN` bytes
+   are left, and when a task runs into its guard page between checkpoints:
+   the fault handler grows the stack and the faulting instruction runs
+   again, so deep recursion works at any depth memory allows. While a
+   task's wait node is on a channel's or a mutex's list (a `select` keeps
+   its nodes on several channels while it runs) another thread holds the
+   node's address, so the stack is not moved then, and a fault in that
+   window is fatal as before. Under `--asan` and `--race`, whose runtimes cannot follow a stack
+   moved inside a signal handler, every function that is not a leaf checks
+   the stack on entry instead. One gap remains: a stack address that the C
+   compiler keeps only in a vector register is not rewritten.
+
+   **Large stack frames.** A checkpoint runs after the current function's
+   frame already exists, so a frame bigger than the margin left could skip
+   past it. How big a frame is depends on the C compiler: clang gives every call site
    its own spill slot and inlines callees into their caller, so a function
    with a few hundred call sites can need more than the whole stack and used
    to die with `SIGBUS` before printing anything (gcc gave the same C a frame
@@ -9182,7 +9199,7 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    function is entered, and the program is compiled a second time. So is
    the C slangc generates for `json.decode`/`json.encode`, `pg.rows_as` and
    `inspect`, whose frames grow with the type: a decoder for a 200-field
-   struct needs more stack than a safepoint leaves free, and without a
+   struct needs more stack than a checkpoint leaves free, and without a
    guard the task ran into its guard page. The
    guards a build ends with are kept in the cache
    (`~/.cache/slang/frames/`, or `$SLANG_CACHE/frames/`, one small file per
@@ -9201,7 +9218,7 @@ time: a 21k-line service rebuilds in about 16 s instead of 73 s. The program
 runs slower (about 1.6x the CPU per request on that service), so it is for
 the edit-and-rerun loop -- `zokor watch` builds this way -- and never for
 what you deploy. Unoptimized frames are several times bigger, so a dev build
-also starts tasks on a 32KB stack with a 16KB safepoint margin, guards
+also checks the stack with a 16KB margin (2KB in a release build), guards
 frames over 8KB, and is cached apart from the release build of the same
 program.
 
@@ -9234,7 +9251,8 @@ Every allocation is statically routed by `slangc`'s escape analysis
   and functions, plus explicit `runtime.arena_scope()` / `runtime.arena_reset()`
   hooks for HTTP request and actor command boundaries.
 - **Tier 3 (Isolated Owned Heap, `runtime/sl_rc.c`):** Escaping objects
-  use a lock-free thread-local size-class freelist with an 8-byte header
+  use a lock-free thread-local size-class freelist with a 16-byte header
+  (the block's size, then an 8-byte count and type word)
   and non-atomic reference counting by default (upgraded to atomic RC via
   `SL_HDR_SHARED` only when aliased across `spawn` or `chan_send`).
   Iterative drop worklists prevent stack overflow on deep graphs.
@@ -9244,15 +9262,14 @@ Every allocation is statically routed by `slangc`'s escape analysis
   reclaimed per-task via Bacon-Rajan trial deletion.
 - **Source Compatibility:** `gc struct` remains accepted as an alias for
   heap-owned reference structs so all existing Slang code compiles unchanged.
+- **Panics:** a panic frees what the functions it leaves were holding.
+  Each function with something to drop links an unwind frame into its
+  task; the frame names each slot (an `own` box, an arena, a counted
+  local, a value built mid-expression, a pending `defer`) by address, so
+  the panic walks the chain innermost first, runs the defers and drops
+  the rest, as the language tour describes under `panic`.
 - **Verification:** Pass `--mem-verify` to assert zero leaked Tier 3
   allocations at process exit.
-  with no pacing: for tests, since a rooting bug only shows when a
-  collection lands at the one safepoint where an object is unrooted.
-  `SLANG_GC_NURSERY_KB=n` does the same for minors.
-- `SLANG_GC_VERIFY_MINOR=1` checks every minor against a full mark and
-  reports any live young object it missed, with the kind of old
-  container holding it -- a store with no write barrier. It prints
-  `missed=` at exit; the suite requires 0.
 
 ## Project layout
 
@@ -9268,8 +9285,8 @@ src/
   codegen/       type checking + C emission
   main.c         driver: flags, invokes cc
 runtime/       real C runtime spliced into generated programs
-  sl_core.c sl_gc.c sl_containers.c sl_sched.c sl_pool.c
-  sl_time.c sl_net.c sl_tls.c sl_json.c sl_proc.c sl_fs.c
+  sl_core.c sl_rc.c sl_arena.c sl_orc.c sl_containers.c
+  sl_sched.c sl_pool.c sl_time.c sl_net.c sl_tls.c sl_json.c ...
 stdlib/        slang-source packages (`import "http"`, `import "byteutil"`;
              `import "log"` is a native package — no source files)
 examples/      one directory per example program
@@ -9302,8 +9319,8 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
   the loop. Redeclaring a name in the same scope is an error;
   inner blocks may shadow. `guard let` still binds for the rest of
   its enclosing block.
-- Strings are immutable; concatenation allocates. The collector
-  reclaims unreachable strings automatically.
+- Strings are immutable; concatenation allocates. A string is freed
+  when its last reference goes.
 - Package globals require constant-literal initializers, and cannot be
   reassigned. A package-level `bytes` is one value shared by every use:
   `G[0] = 65` (or a function handed `G` that writes to it) changes it
@@ -9321,6 +9338,10 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
   Mutating a shared struct/list/map from more than one task is on
   you, same as Go or Java — `mutex` is available for it, but nothing
   makes you reach for one.
+- Under `--race` a task cannot recurse much past 65,000 frames:
+  ThreadSanitizer keeps each thread's call stack in a fixed buffer of
+  65,536 entries and overruns it silently. Other builds grow the stack
+  as deep as memory allows.
 - `select` has no timeout arm and no way to disable an arm. A closed
   channel's recv arm is ready forever (see Concurrency above), and
   there is no nil channel to switch it off with; for a deadline, feed
@@ -13938,7 +13959,7 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
 
 Constants, float functions, rounding, and checked integer arithmetic,
 compiled to C's `<math.h>` and compiler builtins: `math.sqrt(x)` is the
-instruction, not a call, and no function here is a safepoint.
+instruction, not a call, and no function here is a checkpoint.
 
 ```slang
 import "math";

@@ -966,9 +966,9 @@ Anything holding a function value is callable directly —
 
 **These are not closures, and that is the point.** A function value
 always names a top-level function; nothing is captured. There is no
-environment to allocate, trace, or reason about, so a `fn` value is
-exactly a C function pointer — it names code, never the heap, and the
-collector ignores it entirely. Anything a handler needs is passed to
+environment to allocate, count, or reason about, so a `fn` value is
+exactly a C function pointer — it names code, never the heap, and
+reference counting ignores it entirely. Anything a handler needs is passed to
 it, which is the same rule `spawn` already follows.
 
 Two consequences worth knowing:

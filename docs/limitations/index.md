@@ -15,8 +15,8 @@
   the loop. Redeclaring a name in the same scope is an error;
   inner blocks may shadow. `guard let` still binds for the rest of
   its enclosing block.
-- Strings are immutable; concatenation allocates. The collector
-  reclaims unreachable strings automatically.
+- Strings are immutable; concatenation allocates. A string is freed
+  when its last reference goes.
 - Package globals require constant-literal initializers, and cannot be
   reassigned. A package-level `bytes` is one value shared by every use:
   `G[0] = 65` (or a function handed `G` that writes to it) changes it
@@ -34,6 +34,10 @@
   Mutating a shared struct/list/map from more than one task is on
   you, same as Go or Java — `mutex` is available for it, but nothing
   makes you reach for one.
+- Under `--race` a task cannot recurse much past 65,000 frames:
+  ThreadSanitizer keeps each thread's call stack in a fixed buffer of
+  65,536 entries and overruns it silently. Other builds grow the stack
+  as deep as memory allows.
 - `select` has no timeout arm and no way to disable an arm. A closed
   channel's recv arm is ready forever (see Concurrency above), and
   there is no nil channel to switch it off with; for a deadline, feed

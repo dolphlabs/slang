@@ -1,6 +1,6 @@
 # How it works
 
-> The compiler pipeline, the collector, the scheduler.
+> The compiler pipeline, memory management, the scheduler.
 
 ## How it works
 
@@ -34,9 +34,27 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    `cc`. Because GCC/Clang compile the generated C, you get their full
    optimizer for free.
 
-   **Large stack frames.** A task starts on an 8KB stack that grows only at a
-   safepoint, which runs after the current function's frame already exists.
-   How big a frame is depends on the C compiler: clang gives every call site
+   **Stack growth.** A task starts on a 4 MB stack (`SL_TASK_INITIAL_STACK_SIZE`)
+   with a guard page below it, and the stack grows by moving: the runtime
+   maps one at least twice the size, copies the old stack to its top, and
+   rewrites every pointer into the old range -- frame pointers, the panic
+   and recover chains, saved registers, and any stack word holding an
+   old-stack address. It grows at a checkpoint (calls that may block or run
+   long, and loop back-edges) when fewer than `SL_TASK_GUARD_MARGIN` bytes
+   are left, and when a task runs into its guard page between checkpoints:
+   the fault handler grows the stack and the faulting instruction runs
+   again, so deep recursion works at any depth memory allows. While a
+   task's wait node is on a channel's or a mutex's list (a `select` keeps
+   its nodes on several channels while it runs) another thread holds the
+   node's address, so the stack is not moved then, and a fault in that
+   window is fatal as before. Under `--asan` and `--race`, whose runtimes cannot follow a stack
+   moved inside a signal handler, every function that is not a leaf checks
+   the stack on entry instead. One gap remains: a stack address that the C
+   compiler keeps only in a vector register is not rewritten.
+
+   **Large stack frames.** A checkpoint runs after the current function's
+   frame already exists, so a frame bigger than the margin left could skip
+   past it. How big a frame is depends on the C compiler: clang gives every call site
    its own spill slot and inlines callees into their caller, so a function
    with a few hundred call sites can need more than the whole stack and used
    to die with `SIGBUS` before printing anything (gcc gave the same C a frame
@@ -47,7 +65,7 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    function is entered, and the program is compiled a second time. So is
    the C slangc generates for `json.decode`/`json.encode`, `pg.rows_as` and
    `inspect`, whose frames grow with the type: a decoder for a 200-field
-   struct needs more stack than a safepoint leaves free, and without a
+   struct needs more stack than a checkpoint leaves free, and without a
    guard the task ran into its guard page. The
    guards a build ends with are kept in the cache
    (`~/.cache/slang/frames/`, or `$SLANG_CACHE/frames/`, one small file per
@@ -66,7 +84,7 @@ time: a 21k-line service rebuilds in about 16 s instead of 73 s. The program
 runs slower (about 1.6x the CPU per request on that service), so it is for
 the edit-and-rerun loop -- `zokor watch` builds this way -- and never for
 what you deploy. Unoptimized frames are several times bigger, so a dev build
-also starts tasks on a 32KB stack with a 16KB safepoint margin, guards
+also checks the stack with a 16KB margin (2KB in a release build), guards
 frames over 8KB, and is cached apart from the release build of the same
 program.
 
@@ -99,7 +117,8 @@ Every allocation is statically routed by `slangc`'s escape analysis
   and functions, plus explicit `runtime.arena_scope()` / `runtime.arena_reset()`
   hooks for HTTP request and actor command boundaries.
 - **Tier 3 (Isolated Owned Heap, `runtime/sl_rc.c`):** Escaping objects
-  use a lock-free thread-local size-class freelist with an 8-byte header
+  use a lock-free thread-local size-class freelist with a 16-byte header
+  (the block's size, then an 8-byte count and type word)
   and non-atomic reference counting by default (upgraded to atomic RC via
   `SL_HDR_SHARED` only when aliased across `spawn` or `chan_send`).
   Iterative drop worklists prevent stack overflow on deep graphs.
@@ -109,15 +128,14 @@ Every allocation is statically routed by `slangc`'s escape analysis
   reclaimed per-task via Bacon-Rajan trial deletion.
 - **Source Compatibility:** `gc struct` remains accepted as an alias for
   heap-owned reference structs so all existing Slang code compiles unchanged.
+- **Panics:** a panic frees what the functions it leaves were holding.
+  Each function with something to drop links an unwind frame into its
+  task; the frame names each slot (an `own` box, an arena, a counted
+  local, a value built mid-expression, a pending `defer`) by address, so
+  the panic walks the chain innermost first, runs the defers and drops
+  the rest, as the language tour describes under `panic`.
 - **Verification:** Pass `--mem-verify` to assert zero leaked Tier 3
   allocations at process exit.
-  with no pacing: for tests, since a rooting bug only shows when a
-  collection lands at the one safepoint where an object is unrooted.
-  `SLANG_GC_NURSERY_KB=n` does the same for minors.
-- `SLANG_GC_VERIFY_MINOR=1` checks every minor against a full mark and
-  reports any live young object it missed, with the kind of old
-  container holding it -- a store with no write barrier. It prints
-  `missed=` at exit; the suite requires 0.
 
 ## Project layout
 
@@ -133,8 +151,8 @@ src/
   codegen/       type checking + C emission
   main.c         driver: flags, invokes cc
 runtime/       real C runtime spliced into generated programs
-  sl_core.c sl_gc.c sl_containers.c sl_sched.c sl_pool.c
-  sl_time.c sl_net.c sl_tls.c sl_json.c sl_proc.c sl_fs.c
+  sl_core.c sl_rc.c sl_arena.c sl_orc.c sl_containers.c
+  sl_sched.c sl_pool.c sl_time.c sl_net.c sl_tls.c sl_json.c ...
 stdlib/        slang-source packages (`import "http"`, `import "byteutil"`;
              `import "log"` is a native package — no source files)
 examples/      one directory per example program

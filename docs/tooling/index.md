@@ -15,7 +15,7 @@ production binaries without wiring together external toolchains.
 | Test runner | Package-level task-isolated tests with filtering and verbose timing | `slangc test` (`-v`, `--run <pat>`, `--keep`) |
 | Data-race detector | ThreadSanitizer across M:N `spawn` tasks and OS workers | `slangc test --race`, `slangc --race`, `SLANG_RACE=1` |
 | Profiler & task dumps | Live green-task snapshot (`SIGQUIT`), 100 Hz CPU profiler, sampled allocation/heap profiler, `/debug/pprof/` text handler | `import "runtime"`, `kill -QUIT <pid>` |
-| Runtime & GC tuning | Exit GC/scheduler stats, minor write-barrier verifier, `GOGC`-style pacing & soft memory limit | `SLANG_GC_STAT`, `SLANG_GC_VERIFY_MINOR`, `SLANG_GC_PERCENT`, `SLANG_GC_MEMLIMIT_MB` |
+| Runtime & memory checks | Leak check at exit, scheduler stats, worker count and time slice | `--mem-verify`, `SLANG_SCHED_STAT`, `SLANG_WORKERS`, `SLANG_PREEMPT_QUANTUM_MS` |
 | Language server & formatter | Diagnostics, hover, goto-definition, completion, inlay hints, semantic tokens, deterministic formatting | [`slanganalyser`](https://github.com/dolphlabs/slang-analyser) (`slang.project`) |
 | Backend CLI & arch linter | Scaffold layered services, fast live watch reloads, enforce architectural rules, run migrations | [`zokor_cli`](https://github.com/dolphlabs/zokor_cli) (`zokor newcomp`, `watch`, `check`) |
 | Schema code generators | Generate typed `.sl` structs/codecs from GraphQL SDL or `.proto` definitions | [`graphqlc`](https://github.com/dolphlabs/graphql), [`protoc-gen-slang`](https://github.com/dolphlabs/grpc) |
