@@ -1151,7 +1151,12 @@ fn client_reader(c: Client) {
                                            to_str(be32(f.payload, 0))));
             continue;
         }
-        if f.stream == 0 || (f.stream & 1) == 0 || f.stream > c.cn.local_stream {
+        // local_stream is written by the calling tasks under c.lock (a
+        // new request takes the next id), so it is read under it too.
+        mutex_lock(c.lock);
+        let opened = c.cn.local_stream;
+        mutex_unlock(c.lock);
+        if f.stream == 0 || (f.stream & 1) == 0 || f.stream > opened {
             client_shut_down(c, "frame on a stream this client never opened");
             return;
         }

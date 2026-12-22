@@ -5,7 +5,7 @@
 
 Every interval it walks <pid> and all of its descendants through /proc and
 sums resident memory (RSS) and CPU time (utime+stime). A multi-process
-server (Node cluster, Python workers, Bun children) is measured as a whole,
+server (Python workers, Bun children) is measured as a whole,
 which is what it costs to run.
 
 Stops on SIGTERM/SIGINT or when the root process exits, then writes:

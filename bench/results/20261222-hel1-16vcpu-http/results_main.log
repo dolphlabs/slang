@@ -1,0 +1,247 @@
+/root/httprun/plain.gen.c:133:9: warning: '_XOPEN_SOURCE' redefined
+  133 | #define _XOPEN_SOURCE 700
+      |         ^~~~~~~~~~~~~
+In file included from /usr/include/x86_64-linux-gnu/bits/libc-header-start.h:33,
+                 from /usr/include/stdint.h:26,
+                 from /usr/lib/gcc/x86_64-linux-gnu/15/include/stdint.h:11,
+                 from /root/httprun/plain.gen.c:24:
+/usr/include/features.h:234:10: note: this is the location of the previous definition
+  234 | # define _XOPEN_SOURCE  800
+      |          ^~~~~~~~~~~~~
+/root/httprun/zokor.gen.c:133:9: warning: '_XOPEN_SOURCE' redefined
+  133 | #define _XOPEN_SOURCE 700
+      |         ^~~~~~~~~~~~~
+In file included from /usr/include/x86_64-linux-gnu/bits/libc-header-start.h:33,
+                 from /usr/include/stdint.h:26,
+                 from /usr/lib/gcc/x86_64-linux-gnu/15/include/stdint.h:11,
+                 from /root/httprun/zokor.gen.c:24:
+/usr/include/features.h:234:10: note: this is the location of the previous definition
+  234 | # define _XOPEN_SOURCE  800
+      |          ^~~~~~~~~~~~~
+In function 'sl_ryu_format',
+    inlined from 'sl_ryu_f64.constprop' at /root/httprun/zokor.gen.c:4934:5:
+/root/httprun/zokor.gen.c:4900:22: warning: writing 16 bytes into a region of size 15 [-Wstringop-overflow=]
+ 4900 |             out[n++] = i < nd ? digits[i] : '0';
+      |             ~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~
+/root/httprun/zokor.gen.c: In function 'sl_ryu_f64.constprop':
+/root/httprun/zokor.gen.c:4875:10: note: at offset [49, 64] into destination object 'out' of size 64
+ 4875 |     char out[64];
+      |          ^~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_zokor_new_cookie' at /root/httprun/zokor.gen.c:121440:514,
+    inlined from 'sl_zokor_sessions_defaults' at /root/httprun/zokor.gen.c:138600:320:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_zokor_new_cookie' at /root/httprun/zokor.gen.c:121440:583,
+    inlined from 'sl_zokor_sessions_defaults' at /root/httprun/zokor.gen.c:138600:320:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_zokor_new_cookie' at /root/httprun/zokor.gen.c:121440:583,
+    inlined from 'sl_zokor_clear_cookie' at /root/httprun/zokor.gen.c:121720:103:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_validate_fail' at /root/httprun/zokor.gen.c:82840:99,
+    inlined from 'sl_validate_is_printable' at /root/httprun/zokor.gen.c:83647:38:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_zokor_Json__m_str_or' at /root/httprun/zokor.gen.c:142925:5,
+    inlined from 'sl_zokor_resp_error_fields' at /root/httprun/zokor.gen.c:139732:622:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_retain_str' at /root/httprun/zokor.gen.c:3221:9,
+    inlined from 'sl_zokor_Json__m_str_or' at /root/httprun/zokor.gen.c:142925:5,
+    inlined from 'sl_zokor_resp_error_code' at /root/httprun/zokor.gen.c:139711:788:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In function 'sl_retain',
+    inlined from 'sl_retain' at /root/httprun/zokor.gen.c:3130:20,
+    inlined from 'sl_st_zokor_Router__g4f32a5e770657780__m_handle_with' at /root/httprun/zokor.gen.c:151604:1763:
+/root/httprun/zokor.gen.c:3138:9: warning: '__atomic_fetch_add_4' writing 4 bytes into a region of size 0 overflows the destination [-Wstringop-overflow=]
+ 3138 |         __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/root/httprun/zokor.gen.c: In function 'sl_st_zokor_Router__g4f32a5e770657780__m_handle_with':
+/root/httprun/zokor.gen.c:5881:17: note: at offset -8 into destination object 'sl_bytes_empty' of size 16
+ 5881 | SL_API sl_bytes sl_bytes_empty = { 0, sl_bytes_empty_data };
+      |                 ^~~~~~~~~~~~~~
+go: downloading github.com/gofiber/fiber/v2 v2.52.15
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/valyala/fasthttp v1.51.0
+go: downloading github.com/mattn/go-colorable v0.1.13
+go: downloading github.com/mattn/go-isatty v0.0.20
+go: downloading github.com/mattn/go-runewidth v0.0.16
+go: downloading golang.org/x/sys v0.28.0
+go: downloading github.com/rivo/uniseg v0.2.0
+go: downloading github.com/valyala/tcplisten v1.0.0
+go: downloading github.com/klauspost/compress v1.17.9
+go: downloading github.com/andybalholm/brotli v1.1.0
+route	conns	round	pos	server	rps	p50ms	p99ms	p999ms	maxms	rss_mib	cpu_us_req	util	client_util
+root	50	1	1	plain	381194	0.126	0.295	0.560	4.163	3	9.98	0.95	0.84
+root	50	1	2	zokor	380931	0.124	0.308	0.749	4.224	8	10.00	0.95	0.86
+root	50	1	3	zokor-min	388387	0.123	0.292	0.568	4.143	8	9.79	0.95	0.84
+root	50	1	4	nethttp	274167	0.148	0.711	1.122	4.854	14	13.83	0.95	0.70
+root	50	1	5	fiber	340426	0.123	0.416	2.971	5.884	9	10.53	0.90	0.79
+root	50	1	6	axum	370723	0.128	0.299	0.564	4.018	5	10.01	0.93	0.81
+root	50	2	1	plain	379519	0.126	0.296	0.547	4.235	3	10.04	0.95	0.84
+root	50	2	2	axum	371740	0.127	0.305	0.567	6.054	5	9.96	0.93	0.81
+root	50	2	3	fiber	339779	0.124	0.419	2.819	12.420	9	10.74	0.91	0.79
+root	50	2	4	nethttp	278490	0.146	0.693	1.063	4.759	14	13.59	0.95	0.70
+root	50	2	5	zokor-min	382769	0.125	0.295	0.536	4.028	8	9.94	0.95	0.84
+root	50	2	6	zokor	388252	0.122	0.303	0.733	4.536	8	9.82	0.95	0.85
+root	50	3	1	zokor-min	382244	0.125	0.294	0.547	4.157	8	9.93	0.95	0.84
+root	50	3	2	nethttp	271498	0.150	0.716	1.108	4.327	14	14.00	0.95	0.70
+root	50	3	3	fiber	358087	0.119	0.392	1.627	7.128	9	10.41	0.93	0.80
+root	50	3	4	axum	378160	0.127	0.279	0.523	3.757	5	9.88	0.93	0.82
+root	50	3	5	plain	389536	0.123	0.289	0.544	4.267	3	9.77	0.95	0.84
+root	50	3	6	zokor	389770	0.121	0.300	0.678	4.241	8	9.77	0.95	0.86
+root	256	1	1	plain	422920	0.564	1.248	3.773	25.107	6	9.43	1.00	0.86
+root	256	1	2	zokor	429850	0.591	1.073	3.453	7.541	12	9.28	1.00	0.89
+root	256	1	3	zokor-min	432649	0.566	1.159	3.748	15.606	12	9.20	0.99	0.87
+root	256	1	4	nethttp	267853	0.727	3.863	5.510	10.436	18	14.10	0.94	0.68
+root	256	1	5	fiber	383496	0.581	1.744	2.243	15.292	13	10.41	1.00	0.83
+root	256	1	6	axum	405049	0.632	1.092	1.499	17.547	8	9.61	0.97	0.84
+root	256	2	1	plain	422740	0.594	1.110	3.806	7.121	6	9.44	1.00	0.87
+root	256	2	2	axum	397612	0.643	1.115	1.454	18.324	9	9.80	0.97	0.84
+root	256	2	3	fiber	380953	0.586	1.756	2.135	17.655	13	10.48	1.00	0.84
+root	256	2	4	nethttp	264569	0.735	3.949	5.673	8.091	18	14.28	0.94	0.68
+root	256	2	5	zokor-min	422772	0.584	1.119	3.714	13.322	11	9.41	0.99	0.87
+root	256	2	6	zokor	430603	0.578	1.037	3.585	24.517	11	9.26	1.00	0.88
+root	256	3	1	zokor-min	423752	0.552	1.292	3.612	25.089	12	9.41	1.00	0.87
+root	256	3	2	nethttp	270463	0.718	3.836	5.409	10.851	18	14.03	0.95	0.69
+root	256	3	3	fiber	380169	0.587	1.759	3.168	12.047	13	10.44	0.99	0.83
+root	256	3	4	axum	401129	0.639	1.106	1.457	12.681	9	9.71	0.97	0.84
+root	256	3	5	plain	425254	0.556	1.132	3.706	17.214	6	9.38	1.00	0.87
+root	256	3	6	zokor	428035	0.565	1.083	3.565	17.436	12	9.31	1.00	0.89
+user	50	1	1	plain	378086	0.127	0.294	0.572	9.025	3	10.08	0.95	0.83
+user	50	1	2	zokor	343669	0.144	0.295	0.667	4.095	8	11.26	0.97	0.82
+user	50	1	3	zokor-min	353482	0.140	0.290	0.566	6.015	8	10.89	0.96	0.81
+user	50	1	4	nethttp	270542	0.149	0.728	1.153	4.463	14	14.04	0.95	0.69
+user	50	1	5	fiber	337276	0.126	0.420	2.147	6.322	15	11.00	0.93	0.79
+user	50	1	6	axum	366416	0.132	0.277	0.508	4.363	5	10.28	0.94	0.81
+user	50	2	1	plain	379336	0.127	0.289	0.528	3.957	3	10.06	0.95	0.84
+user	50	2	2	axum	363617	0.133	0.285	0.547	3.222	5	10.29	0.94	0.80
+user	50	2	3	fiber	353082	0.121	0.401	1.511	5.290	14	10.73	0.95	0.80
+user	50	2	4	nethttp	270275	0.150	0.726	1.159	5.565	14	13.99	0.95	0.69
+user	50	2	5	zokor-min	354818	0.139	0.291	0.555	4.223	8	10.85	0.96	0.81
+user	50	2	6	zokor	341039	0.145	0.301	0.707	4.547	8	11.34	0.97	0.81
+user	50	3	1	zokor-min	353558	0.140	0.291	0.573	4.014	8	10.87	0.96	0.81
+user	50	3	2	nethttp	266840	0.151	0.736	1.173	4.366	14	14.17	0.95	0.69
+user	50	3	3	fiber	351848	0.122	0.402	1.241	5.677	14	10.80	0.95	0.80
+user	50	3	4	axum	363759	0.133	0.288	0.549	3.752	5	10.30	0.94	0.81
+user	50	3	5	plain	383249	0.125	0.290	0.543	6.036	3	9.94	0.95	0.83
+user	50	3	6	zokor	342113	0.145	0.300	0.672	4.192	8	11.26	0.96	0.81
+user	256	1	1	plain	409423	0.619	1.086	3.680	6.076	6	9.72	0.99	0.86
+user	256	1	2	zokor	364519	0.669	1.377	2.211	10.163	12	10.95	1.00	0.84
+user	256	1	3	zokor-min	378824	0.671	1.232	2.939	14.276	12	10.47	0.99	0.83
+user	256	1	4	nethttp	259118	0.743	4.052	5.623	11.171	18	14.59	0.95	0.68
+user	256	1	5	fiber	368489	0.593	1.840	5.814	23.120	18	10.73	0.99	0.82
+user	256	1	6	axum	389929	0.656	1.130	1.638	12.932	9	9.99	0.97	0.83
+user	256	2	1	plain	420484	0.604	1.037	3.814	16.357	6	9.49	1.00	0.86
+user	256	2	2	axum	385798	0.664	1.155	1.514	6.324	8	10.11	0.98	0.83
+user	256	2	3	fiber	365638	0.596	1.865	5.576	12.775	18	10.72	0.98	0.81
+user	256	2	4	nethttp	259990	0.737	3.983	5.320	11.877	18	14.64	0.95	0.68
+user	256	2	5	zokor-min	381757	0.641	1.161	2.561	10.705	12	10.46	1.00	0.83
+user	256	2	6	zokor	364528	0.715	1.113	2.874	23.484	12	10.91	0.99	0.83
+user	256	3	1	zokor-min	381978	0.623	1.436	2.613	15.100	12	10.45	1.00	0.84
+user	256	3	2	nethttp	262422	0.739	3.943	5.306	8.490	18	14.45	0.95	0.68
+user	256	3	3	fiber	368626	0.595	1.828	5.848	24.886	18	10.75	0.99	0.82
+user	256	3	4	axum	392535	0.653	1.130	1.401	23.037	8	9.95	0.98	0.84
+user	256	3	5	plain	415066	0.609	1.124	3.814	10.676	6	9.61	1.00	0.85
+user	256	3	6	zokor	369011	0.681	1.357	2.386	12.625	12	10.82	1.00	0.84
+echo	50	1	1	plain	378482	0.128	0.285	0.539	3.912	3	10.09	0.96	0.83
+echo	50	1	2	zokor	344752	0.144	0.294	0.678	3.557	8	11.25	0.97	0.81
+echo	50	1	3	zokor-min	350076	0.142	0.292	0.549	4.209	8	11.02	0.96	0.81
+echo	50	1	4	nethttp	238863	0.161	0.910	1.481	5.398	15	15.55	0.93	0.65
+echo	50	1	5	fiber	332805	0.128	0.437	1.419	5.658	15	11.39	0.95	0.77
+echo	50	1	6	axum	357700	0.137	0.284	0.464	3.867	5	10.73	0.96	0.80
+echo	50	2	1	plain	371094	0.131	0.294	0.563	5.086	3	10.30	0.96	0.83
+echo	50	2	2	axum	352907	0.138	0.286	0.443	3.557	5	10.90	0.96	0.80
+echo	50	2	3	fiber	322801	0.131	0.456	1.952	6.189	14	11.65	0.94	0.77
+echo	50	2	4	nethttp	242805	0.161	0.871	1.384	4.748	14	15.32	0.93	0.65
+echo	50	2	5	zokor-min	352732	0.140	0.289	0.627	4.013	8	10.96	0.97	0.81
+echo	50	2	6	zokor	339987	0.146	0.306	0.744	6.999	8	11.28	0.96	0.81
+echo	50	3	1	zokor-min	343905	0.144	0.297	0.577	4.104	8	11.19	0.96	0.80
+echo	50	3	2	nethttp	239722	0.161	0.905	1.440	4.679	15	15.50	0.93	0.65
+echo	50	3	3	fiber	333901	0.128	0.435	1.333	7.202	15	11.43	0.95	0.78
+echo	50	3	4	axum	359938	0.136	0.281	0.444	4.034	5	10.67	0.96	0.80
+echo	50	3	5	plain	374514	0.129	0.292	0.587	6.151	3	10.19	0.95	0.83
+echo	50	3	6	zokor	340742	0.145	0.301	0.677	4.070	8	11.35	0.97	0.81
+echo	256	1	1	plain	399576	0.621	1.139	3.463	20.491	6	9.96	0.99	0.85
+echo	256	1	2	zokor	359215	0.691	1.617	2.609	16.226	12	11.11	1.00	0.84
+echo	256	1	3	zokor-min	377139	0.662	1.538	2.909	19.178	12	10.58	1.00	0.83
+echo	256	1	4	nethttp	227150	0.795	4.647	6.729	11.701	18	16.43	0.93	0.63
+echo	256	1	5	fiber	338075	0.623	2.457	7.013	20.038	20	11.57	0.98	0.78
+echo	256	1	6	axum	388600	0.635	1.365	1.851	15.520	8	10.27	1.00	0.83
+echo	256	2	1	plain	410493	0.605	1.114	3.746	12.360	6	9.72	1.00	0.85
+echo	256	2	2	axum	389101	0.631	1.311	1.773	11.873	8	10.25	1.00	0.84
+echo	256	2	3	fiber	339074	0.630	2.127	7.072	12.429	19	11.61	0.98	0.79
+echo	256	2	4	nethttp	227119	0.780	4.687	6.580	14.654	19	16.25	0.92	0.63
+echo	256	2	5	zokor-min	375692	0.679	1.171	2.653	18.107	12	10.62	1.00	0.84
+echo	256	2	6	zokor	362076	0.733	1.304	2.668	18.652	12	11.02	1.00	0.84
+echo	256	3	1	zokor-min	375850	0.652	1.294	2.511	15.260	12	10.61	1.00	0.84
+echo	256	3	2	nethttp	231372	0.775	4.575	6.451	13.632	19	15.98	0.93	0.63
+echo	256	3	3	fiber	343740	0.623	2.106	6.662	14.986	19	11.43	0.98	0.79
+echo	256	3	4	axum	387936	0.638	1.322	1.694	10.303	9	10.29	1.00	0.83
+echo	256	3	5	plain	406953	0.618	1.017	3.430	10.064	6	9.81	1.00	0.85
+echo	256	3	6	zokor	355799	0.702	1.149	2.800	17.476	12	11.22	1.00	0.83
+
+medians of 3 (4 server CPUs):
+route     c server        rps   p50ms    p99ms  p99.9ms    maxms rssMiB  cpu_us  util cutil
+root     50 plain      381194   0.126    0.295    0.547      4.2      3    9.98  0.95  0.84
+root     50 zokor      388252   0.122    0.303    0.733      4.2      8    9.82  0.95  0.86
+root     50 zokor-min   382769   0.125    0.294    0.547      4.1      8    9.93  0.95  0.84
+root     50 nethttp    274167   0.148    0.711    1.108      4.8     14   13.83  0.95  0.70
+root     50 fiber      340426   0.123    0.416    2.819      7.1      9   10.53  0.91  0.79
+root     50 axum       371740   0.127    0.299    0.564      4.0      5    9.96  0.93  0.81
+root    256 plain      422920   0.564    1.132    3.773     17.2      6    9.43  1.00  0.87
+root    256 zokor      429850   0.578    1.073    3.565     17.4     12    9.28  1.00  0.89
+root    256 zokor-min   423752   0.566    1.159    3.714     15.6     12    9.41  0.99  0.87
+root    256 nethttp    267853   0.727    3.863    5.510     10.4     18   14.10  0.94  0.68
+root    256 fiber      380953   0.586    1.756    2.243     15.3     13   10.44  1.00  0.83
+root    256 axum       401129   0.639    1.106    1.457     17.5      9    9.71  0.97  0.84
+user     50 plain      379336   0.127    0.290    0.543      6.0      3   10.06  0.95  0.83
+user     50 zokor      342113   0.145    0.300    0.672      4.2      8   11.26  0.97  0.81
+user     50 zokor-min   353558   0.140    0.291    0.566      4.2      8   10.87  0.96  0.81
+user     50 nethttp    270275   0.150    0.728    1.159      4.5     14   14.04  0.95  0.69
+user     50 fiber      351848   0.122    0.402    1.511      5.7     14   10.80  0.95  0.80
+user     50 axum       363759   0.133    0.285    0.547      3.8      5   10.29  0.94  0.81
+user    256 plain      415066   0.609    1.086    3.814     10.7      6    9.61  1.00  0.86
+user    256 zokor      364528   0.681    1.357    2.386     12.6     12   10.91  1.00  0.84
+user    256 zokor-min   381757   0.641    1.232    2.613     14.3     12   10.46  1.00  0.83
+user    256 nethttp    259990   0.739    3.983    5.320     11.2     18   14.59  0.95  0.68
+user    256 fiber      368489   0.595    1.840    5.814     23.1     18   10.73  0.99  0.82
+user    256 axum       389929   0.656    1.130    1.514     12.9      8    9.99  0.98  0.83
+echo     50 plain      374514   0.129    0.292    0.563      5.1      3   10.19  0.96  0.83
+echo     50 zokor      340742   0.145    0.301    0.678      4.1      8   11.28  0.97  0.81
+echo     50 zokor-min   350076   0.142    0.292    0.577      4.1      8   11.02  0.96  0.81
+echo     50 nethttp    239722   0.161    0.905    1.440      4.7     15   15.50  0.93  0.65
+echo     50 fiber      332805   0.128    0.437    1.419      6.2     15   11.43  0.95  0.77
+echo     50 axum       357700   0.137    0.284    0.444      3.9      5   10.73  0.96  0.80
+echo    256 plain      406953   0.618    1.114    3.463     12.4      6    9.81  1.00  0.85
+echo    256 zokor      359215   0.702    1.304    2.668     17.5     12   11.11  1.00  0.84
+echo    256 zokor-min   375850   0.662    1.294    2.653     18.1     12   10.61  1.00  0.84
+echo    256 nethttp    227150   0.780    4.647    6.580     13.6     19   16.25  0.93  0.63
+echo    256 fiber      339074   0.623    2.127    7.013     15.0     19   11.57  0.98  0.79
+echo    256 axum       388600   0.635    1.322    1.773     11.9      8   10.27  1.00  0.83
+EXIT=0

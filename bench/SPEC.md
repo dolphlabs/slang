@@ -5,7 +5,9 @@ meaningful if every language did **the same work, verified**: each workload
 below has a conformance check that runs before anything is measured, and an
 implementation that fails it is reported as failed, not measured.
 
-Languages: **slang, Go, Rust, C, C#, Java, Python, Bun, Node.js.**
+Languages: **slang, Go, Rust, C, Python, Bun.** (Java, C# and Node.js were
+measured in the runs up to 2026-12 and then dropped: slang was ahead of all
+three, and they cost server time.)
 
 Two tiers:
 
@@ -38,7 +40,7 @@ traced to exactly what ran.
    `DB_POOL_TOTAL`, `WORKERS`. No per-run code edits.
 5. **Use every core the harness gives the server.** `WORKERS` is the number
    of cores allotted (the harness pins the server with `taskset`). Runtimes
-   that scale by process (Python, Bun, Node) start `WORKERS` processes on
+   that scale by process (Python, Bun) start `WORKERS` processes on
    one port with `SO_REUSEPORT`; runtimes that scale by thread use that many.
 6. **One database pool budget.** `DB_POOL_TOTAL` connections across the whole
    server. A multi-process runtime gives each process
@@ -263,8 +265,5 @@ time.
 | Go | `fasthttp`, `pgx/v5` pool, `goccy/go-json` | `mmap`, goroutine per chunk, custom parser |
 | Rust | `axum` 0.8 on `tokio`, `deadpool-postgres`/`tokio-postgres`, `serde_json`, `mimalloc` | `memmap2`, `std::thread::scope`, `ahash` maps |
 | C | epoll worker threads, `libpq` connection per worker, hand-written HTTP/JSON | `mmap`, `pthread` per core, open-addressing tables |
-| C# | ASP.NET Core Kestrel minimal API, `Npgsql` data source, `System.Text.Json` source-generated, Server GC | `MemoryMappedFile`, `Parallel.For` over chunks |
-| Java | Vert.x 4 web + reactive `vertx-pg-client` | `FileChannel` mapped chunks, platform thread per core |
 | Python | `uvloop` + `httptools` protocol server, `asyncpg`, `orjson`; one process per core | `multiprocessing` over byte ranges, `mmap` |
 | Bun | `Bun.serve` + built-in `Bun.SQL`; one process per core (`reusePort`) | `Bun.file` byte ranges across `Worker`s |
-| Node | `node:http` + `postgres` (porsager); one process per core | `fs.read` byte ranges across `worker_threads` |

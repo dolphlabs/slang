@@ -68,9 +68,9 @@ to render from many tasks at once. Rendering encodes the data with
 `json.encode` and indexes it with `encoding.json_tape` (one C pass, no
 allocation per value), resolves variables to slots at parse time, and
 escapes with `strings.escape_html`/`escape_js`, which return their input
-unchanged when nothing needs escaping. A 100-row table page (15 KB, six
-actions a row) rendered in 0.6–0.8 ms, against 1.0–1.2 ms for Go's
-`html/template` on the same page, run alternately on one machine.
+unchanged when nothing needs escaping. A 100-row table page (25 KB, six
+actions a row) rendered in about 0.27 ms, against about 0.53 ms for Go's
+`html/template` on the same page (Apple M1 Pro, `bench/pkg/tmpl`).
 
 ## API
 

@@ -2,9 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-export PATH="${HOME}/.local/bin:${HOME}/.dotnet:${PATH:-/usr/bin}"
-export DOTNET_ROOT="${DOTNET_ROOT:-${HOME}/.dotnet}"
-export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export PATH="${HOME}/.local/bin:${PATH:-/usr/bin}"
 
 OUT=/tmp/slang_phase_e
 mkdir -p "$OUT"
@@ -21,10 +19,7 @@ mkdir -p "$OUT"
     echo "go=$(go version 2>/dev/null || echo missing)"
     echo "rustc=$(rustc --version 2>/dev/null || echo missing)"
     echo "cargo=$(cargo --version 2>/dev/null || echo missing)"
-    echo "javac=$(javac -version 2>&1 || echo missing)"
-    echo "java=$(java -version 2>&1 | head -1 || echo missing)"
     echo "zig=$(zig version 2>/dev/null || echo missing)"
-    echo "dotnet=$(dotnet --version 2>/dev/null || echo missing)"
     echo "wrk=$(wrk --version 2>&1 | head -1 || echo missing)"
     echo "git=$(git rev-parse HEAD) $(git branch --show-current)"
     echo
