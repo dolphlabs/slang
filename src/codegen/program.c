@@ -3073,7 +3073,7 @@ static int line_starts_kw(const char *line, size_t len, const char *kw) {
 
 /* Extracts types, macros, and extern declarations for split --dev builds
  * from tagged runtime C source (SL_DEV_DECL_BEGIN..END blocks and
- * column-0 SL_API* definitions), skipping `#ifdef SLANG_NET_DNS` decls
+ * column-0 SL_API* definitions, SL_NO_TSAN first or not), skipping `#ifdef SLANG_NET_DNS` decls
  * unless the runtime chunk defines `SLANG_NET_DNS 1`. */
 static void extract_dev_decls(StrBuf *dst, const char *src, size_t len,
                               int has_dns) {
@@ -3133,13 +3133,20 @@ static void extract_dev_decls(StrBuf *dst, const char *src, size_t len,
             continue;
         }
 
+        /* An SL_NO_TSAN before it is about the definition, not the
+           declaration; stopping at it left sl_rc_flush_tcache undeclared,
+           and no --dev --mem-verify build compiled. */
         size_t pfx = 0;
-        if (line_len >= 7 && memcmp(ls, "SL_API ", 7) == 0)
-            pfx = 7;
-        else if (line_len >= 14 && memcmp(ls, "SL_API_INLINE ", 14) == 0)
-            pfx = 14;
-        else if (line_len >= 21 && memcmp(ls, "SL_API_ALWAYS_INLINE ", 21) == 0)
-            pfx = 21;
+        if (line_len >= 11 && memcmp(ls, "SL_NO_TSAN ", 11) == 0)
+            pfx = 11;
+        const char *kw = ls + pfx;
+        size_t kw_len = line_len - pfx;
+        if (kw_len >= 7 && memcmp(kw, "SL_API ", 7) == 0)
+            pfx += 7;
+        else if (kw_len >= 14 && memcmp(kw, "SL_API_INLINE ", 14) == 0)
+            pfx += 14;
+        else if (kw_len >= 21 && memcmp(kw, "SL_API_ALWAYS_INLINE ", 21) == 0)
+            pfx += 21;
         else {
             pos = next_pos;
             continue;
