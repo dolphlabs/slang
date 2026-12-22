@@ -59,9 +59,11 @@ A test that fails on its own can be run directly:
 - **For a bug fix, a test that fails without the fix.** Show it: run the test
   against the code before your change and say what it printed. A regression
   test that passes on the broken code proves nothing.
-- **Memory-safety changes get GC stress.** Add the test to the
-  `SLANG_GC_THRESHOLD_KB=16` list in `tests/run_tests.sh`, which forces a
-  collection every few allocations and is what catches an unrooted value.
+- **Memory-safety changes get the leak and sanitizer runs.** The test must
+  pass `tests/leaks.sh`, which runs every test under `--mem-verify` and fails
+  on any block still live at exit. If it shares values between tasks, also add
+  it to the lists in `tests/sanitize.sh` (AddressSanitizer: a use-after-free or
+  double free) and `tests/race.sh` (ThreadSanitizer, Linux only).
 - **Generated C stays warning-free.** `make test` checks it, under the
   platform's own compiler.
 - **Docs.** The README is the source of the documentation site. After changing
@@ -70,19 +72,19 @@ A test that fails on its own can be run directly:
   is tracked. If two branches conflict in `docs/`, regenerate it; do not merge
   it by hand.
 
-Changes to the runtime, the scheduler, `net` or the collector should be run on
+Changes to the runtime, the scheduler, `net` or memory management should be run on
 Linux as well as macOS. Continuous integration runs on merges to `main` and on
 manual dispatch, which runs the workflow on any branch, native linux-arm64
 included: `gh workflow run ci.yml --ref <branch>` (on a fork, in your own
 Actions). Without that, run the suite yourself, for instance in an Ubuntu
 24.04 container built from `git ls-files` (a macOS-built `slangc` or
-`tests/runtime/test_gc` copied into it will not run).
+`tests/runtime/test_rc` copied into it will not run).
 
 ## Workflow
 
-- `main` is the release branch. Work is integrated on `dev`.
-- **Branch each change from the current `dev`, one branch per task, and open the
-  pull request against `dev`.** Do not build a branch on top of another
+- Work is integrated on `main`, and releases are tagged from it.
+- **Branch each change from the current `main`, one branch per task, and open the
+  pull request against `main`.** Do not build a branch on top of another
   unmerged one: if the first changes, the second is stranded.
 - Write the pull request description for someone who has not seen the
   conversation: what changed and why, the evidence (what failed before, what
@@ -93,8 +95,8 @@ Actions). Without that, run the suite yourself, for instance in an Ubuntu
 A pushed version tag is the release; `.github/workflows/release.yml` does
 the rest.
 
-1. On a branch from `dev`, bump `VERSION` in the `Makefile` and
-   `SLANG_VERSION` in `src/main.c`; merge it, then `dev` into `main`.
+1. On a branch from `main`, bump `VERSION` in the `Makefile` and
+   `SLANG_VERSION` in `src/main.c`, and merge it into `main`.
 2. Tag `main` with an annotated tag. Its first line is the release title
    and the rest is the release notes: what changed, for a user.
 
@@ -123,15 +125,19 @@ The runtime is C that `slangc` splices into every program it compiles, and it
 runs on green threads with unusual constraints. Get these wrong and the failure
 is rare and hard to reproduce.
 
-- Tasks run on **8 KB stacks** that grow only at slang checkpoints, which C code
-  does not have. No large stack arrays and no deep recursion.
+- **Task stacks move when they grow** (at a checkpoint, or on a fault in the
+  guard page). C code with no checkpoint gets only what is left:
+  no large stack arrays and no deep recursion. Never keep a pointer into a
+  task's stack where the grower cannot see it; `AGENTS.md` §6 has the rule.
 - **Bracket every libc call** that can allocate or take a lock (`malloc`,
   `free`, `stdio`, `getaddrinfo`, and so on) with `sl_rt_preempt_disable()` and
   `sl_rt_preempt_enable()`. A task can be preempted asynchronously between any
   two instructions.
-- **Never allocate GC memory while holding a mutex.** A collector waiting for
-  your thread to reach a safepoint while you wait for the collector is a
-  deadlock.
+- **Never take a checkpoint while holding a mutex.** `sl_rt_checkpoint()` can
+  yield or move the stack, which switches the task out with the lock held.
+- **Every reference has one owner that drops it.** A store into a heap object
+  retains what it stores and releases what it overwrites. A missing release is
+  a leak; a missing retain is a use-after-free.
 - The runtime files are joined into **one translation unit**, so their order
   matters (`sl_net.c` comes before `sl_io.c`, which uses its reactor).
 - **Never read a `_Thread_local` bare from code that can run on a task.** A
