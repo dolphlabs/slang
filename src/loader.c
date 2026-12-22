@@ -588,12 +588,34 @@ static int name_taken(char **final, int n, const char *name) {
     return 0;
 }
 
-static char *claim_name(char **final, int n, const char *want) {
-    if (!name_taken(final, n, want))
+/* Does package p bind `name` as one of its own imports? */
+static int binds_import(const Package *p, const char *name) {
+    const Program *g = p->prog;
+    if (!g)
+        return 0;
+    for (int i = 0; i < g->nimports; i++) {
+        const char *alias = g->import_aliases && g->import_aliases[i]
+                                ? g->import_aliases[i]
+                                : path_base(g->import_paths[i]);
+        if (!strcmp(alias, name))
+            return 1;
+    }
+    return 0;
+}
+
+/* A name for p: `want` unless another package has it or p itself imports
+ * something under it. The second matters because codegen writes p's own
+ * types as "<name>.<Type>", and inside p that text resolves through p's
+ * imports first: a program in a directory called "sort" that imports
+ * "sort" made "sort.Row" mean the stdlib's Row, and failed with "package
+ * 'sort_2' has no type 'Row'". */
+static char *claim_name(char **final, int n, const Package *p,
+                        const char *want) {
+    if (!name_taken(final, n, want) && !binds_import(p, want))
         return xstrdup(want);
     for (int k = 2;; k++) {
         char *cand = xasprintf("%s_%d", want, k);
-        if (!name_taken(final, n, cand))
+        if (!name_taken(final, n, cand) && !binds_import(p, cand))
             return cand;
     }
 }
@@ -614,10 +636,12 @@ static void assign_package_names(PkgList *pkgs, int main_index) {
     for (int i = 0; i < n; i++)
         final[i] = pkgs->items[i].native ? pkgs->items[i].name : NULL;
     if (!pkgs->items[main_index].native)
-        final[main_index] = claim_name(final, n, pkgs->items[main_index].name);
+        final[main_index] = claim_name(final, n, &pkgs->items[main_index],
+                                       pkgs->items[main_index].name);
     for (int i = 0; i < n; i++) {
         if (!final[i])
-            final[i] = claim_name(final, n, pkgs->items[i].name);
+            final[i] = claim_name(final, n, &pkgs->items[i],
+                                  pkgs->items[i].name);
     }
     for (int i = 0; i < n; i++)
         pkgs->items[i].name = final[i];
