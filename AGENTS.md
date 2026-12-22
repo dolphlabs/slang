@@ -189,6 +189,7 @@ bugs here are rare, platform-specific, and look like unrelated corruption.
 | Need | How |
 |---|---|
 | Leaks | `--mem-verify` (zero live blocks at exit), `tests/leaks.sh`; `SLANG_MEM_TRACE=1` lists each leaked block with its allocation backtrace |
+| Allocation counts | `tests/alloc_budgets.sh`; `SLANG_MEM_STAT=1` on a `--mem-verify` build prints them at exit |
 | Use-after-free, races | `--asan` / `tests/sanitize.sh`, `--race` / `tests/race.sh` (Linux) |
 | Scheduler and preemption | `SLANG_SCHED_STAT=1`; force async preemption with `SLANG_PREEMPT_QUANTUM_MS=1 SLANG_PREEMPT_TICK_MS=1`; `SLANG_WORKERS=N` |
 | Frame guards | `SLANG_FRAME_LIMIT=64` puts a guard on nearly every function |

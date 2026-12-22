@@ -4,8 +4,8 @@
 // stay the same, and that non-empty literals are still fresh per
 // evaluation, since those CAN be written through b[i] = v.
 //
-// ALLOC_BUDGET_N=N is the allocation-budget mode tests/run_tests.sh
-// drives under SLANG_GC_STAT: N evaluations of b"", stored the way real
+// ALLOC_BUDGET_N=N is the allocation-budget mode tests/alloc_budgets.sh
+// drives under SLANG_MEM_STAT: N evaluations of b"", stored the way real
 // code stores them, must cost nothing.
 import "proc";
 

@@ -385,11 +385,9 @@ luck.
   - [x] `tests/live/pg_alloc_budget` counted allocations with
         `SLANG_GC_STAT`, which no longer exists, so it always passed. It
         reads the `--mem-verify` count now, and fails without one.
-  - [ ] Run the other allocation budgets again: `run_tests.sh` still
-        describes six (`http_read_wire`, `bytes_empty_literal`,
-        `json_decode_budget`, `http_write_extra_budget`,
-        `builder_bytes_lazy`, `redis_read_budget`), but nothing runs them in
-        `ALLOC_BUDGET_N` mode.
+  - [x] The other six allocation budgets run again, in
+        `tests/alloc_budgets.sh` (called by `run_tests.sh`), on the count
+        `SLANG_MEM_STAT=1` prints in a `--mem-verify` build.
   - [ ] Remove what is left in the tests and templates: the comments of
         about ten tests and `run_tests.sh`, and the issue and PR templates,
         still name `SLANG_GC_*` settings.

@@ -5,7 +5,7 @@
 // each of its two passes: about 25 allocations a pass for one header.
 //
 // Normal mode checks the bytes on the wire for each shape. ALLOC_BUDGET_N
-// is the allocation-budget mode tests/run_tests.sh drives: N writes of
+// is the allocation-budget mode tests/alloc_budgets.sh drives: N writes of
 // a JSON response with a request id and three security headers.
 
 import "http";

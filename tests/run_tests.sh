@@ -811,49 +811,9 @@ done
 [ "$pg_bad" -eq 0 ] && echo "PASS preemption guards"
 
 # ---- allocation budgets ----------------------------------------------------
-# GC allocations per operation, pinned for paths where the count is the
-# point. Each program below has an ALLOC_BUDGET_N mode that repeats one
-# operation N times and nothing else, so its SLANG_GC_STAT count at N minus
-# its count at 0 is N operations' worth, which must not exceed N * per +
-# slack. Going over is a regression to explain, not a number to re-pin;
-# coming in under means the budget should come down with it.
-#   http_read_wire       http.read + wants_close on a pipelined GET. Was
-#                        20 (every ok()/err() and struct the parse threaded
-#                        through, an opt per close check), then 7 with a
-#                        bytes still two objects; 6 now: the WireHead, the
-#                        path, the header block, and the Request, Incoming
-#                        and result. The
-#                        slack is for requests cut off at the end of the
-#                        buffer: each such parse attempt makes a WireHead
-#                        too (about 13 in 2000 here), and how often that
-#                        happens depends on how the kernel splits the recvs.
-#   bytes_empty_literal  b"" stored into a gc struct field. Was 2; a shared
-#                        static now.
-#   json_decode_budget   json.decode of a 20-item body into structs. Was 278
-#                        (a parse-tree node per value, a copy of every
-#                        number, a string per key); 47 now, the values the
-#                        decode returns: 20 items and their skus, the Quote,
-#                        its region, the list and its growth, and the result.
-#   http_write_extra_budget  http.write of a JSON response with a request
-#                        id and three security headers. With the id alone
-#                        it was 52: the general emit rebuilt and lowercased
-#                        every header name per line in each of its two
-#                        passes; then 2: the line's bytes, once per pass.
-#                        A line that cannot be content-length, connection,
-#                        content-type or location is written uncopied:
-#                        first by its first letter (0 for the id), now
-#                        also by where its colon is (0, not 4, with
-#                        content-security-policy and cache-control).
-#   builder_bytes_lazy   builder.new_bytes, one long write, take. Was 8 (a
-#                        512-byte chunk built as a str then copied to
-#                        bytes before any write, and take always joining);
-#                        5 now: the builder, its piece list, the piece,
-#                        the reset's new list and its growth.
-#   redis_read_budget    one redis PING round trip, client and in-process
-#                        server together. Was 72, with the bytes copied per
-#                        reply growing toward 1MB (the client appended every
-#                        recv to its whole buffer); 70 now and flat. The
-#                        slack covers a reply split across two recvs.
+echo "--- allocation budgets (SLANG_MEM_STAT) ---"
+sh tests/alloc_budgets.sh || fail=1
+
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
 for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
