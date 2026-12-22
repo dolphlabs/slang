@@ -5,7 +5,7 @@
 // path, tests/http_lazy_headers).
 //
 // ALLOC_BUDGET_N=N switches to the allocation-budget mode
-// tests/run_tests.sh drives under SLANG_GC_STAT: N pipelined GETs through
+// tests/alloc_budgets.sh drives under SLANG_MEM_STAT: N pipelined GETs through
 // read + wants_close and nothing else, so the difference against N=0 is
 // what one request costs.
 import "http";

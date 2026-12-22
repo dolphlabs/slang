@@ -458,6 +458,21 @@ static void sl_trace_report(void) {
         shown++;
     }
 }
+
+/* SLANG_MEM_STAT=1 (a --mem-verify build): the program's allocation and
+ * free counts at exit, however it exits. tests/run_tests.sh takes the
+ * difference between two runs for its allocation budgets. */
+__attribute__((destructor))
+static void sl_mem_stat_atexit(void) {
+    if (!getenv("SLANG_MEM_STAT"))
+        return;
+    sl_mem_stats s = sl_mem_stats_get();
+    fprintf(stderr, "slang-mem-stat allocs=%llu frees=%llu bytes=%llu arena_allocs=%llu\n",
+            (unsigned long long)s.tier3_allocs,
+            (unsigned long long)s.tier3_frees,
+            (unsigned long long)s.tier3_bytes_alloc,
+            (unsigned long long)s.arena_allocs);
+}
 #else
 #define sl_trace_alloc(p, size, tid) ((void)0)
 #define sl_trace_free(p) ((void)0)

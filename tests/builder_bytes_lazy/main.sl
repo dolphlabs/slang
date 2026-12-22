@@ -3,8 +3,8 @@
 // This walks every path that has to make the chunk, crosses the chunk
 // boundary, and checks that no result aliases what the builder keeps.
 //
-// ALLOC_BUDGET_N=N is the allocation-budget mode tests/run_tests.sh
-// drives under SLANG_GC_STAT: N rounds of new_bytes, one long write and
+// ALLOC_BUDGET_N=N is the allocation-budget mode tests/alloc_budgets.sh
+// drives under SLANG_MEM_STAT: N rounds of new_bytes, one long write and
 // take. 8 allocations a round when the chunk was built eagerly and take
 // always joined; 5 now.
 

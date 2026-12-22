@@ -1,4 +1,4 @@
-// Allocations per redis round trip, for tests/run_tests.sh's budget: with
+// Allocations per redis round trip, for tests/alloc_budgets.sh's budget: with
 // ALLOC_BUDGET_N set it sends that many PINGs to an in-process server and
 // nothing else. The client used to append every recv to its whole buffer
 // and compact only past 1MB consumed, copying up to a megabyte per reply;

@@ -1,4 +1,4 @@
-// Allocations per json.decode, for tests/run_tests.sh's budget: with
+// Allocations per json.decode, for tests/alloc_budgets.sh's budget: with
 // ALLOC_BUDGET_N set it decodes the same 20-item body that many times and
 // nothing else. The decode reads straight into the target type, so it
 // allocates the values it returns and little more; through a parse tree
