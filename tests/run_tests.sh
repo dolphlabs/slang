@@ -1506,6 +1506,44 @@ for name in big_frame json_wide; do
     fi
     rm -f "/tmp/sl_dev_${name}.bin" "$err"
 done
+# --dev --mem-verify: the end of main calls runtime functions nothing else
+# does, and one was missing from the declarations a dev build's units get
+# (extract_dev_decls), so no program compiled. Clean programs must pass and a
+# leak must still fail. The leak is a cycle between shared objects, which
+# nothing collects yet (mem-roadmap.md, item 5); once it is, leak some other
+# way here.
+for name in rc_leak_paths rc_orc_cycles rc_panic_unwind; do
+    if ! ./slangc "tests/$name/main.sl" --dev --mem-verify --run \
+            >/dev/null 2>/tmp/sl_dev_mv.err </dev/null; then
+        echo "FAIL dev build $name with --mem-verify"
+        tail -3 /tmp/sl_dev_mv.err
+        dv_bad=1; fail=1
+    fi
+done
+mv_dir=$(mktemp -d /tmp/sl_dev_mv.XXXXXX)
+cat >"$mv_dir/main.sl" <<'SLEOF'
+gc struct Node {
+    next: opt[Node],
+}
+
+fn send(ch: chan[Node]) {
+    let a = Node { next: none };
+    let b = Node { next: some(a) };
+    a.next = some(b);
+    chan_send(ch, a);
+}
+
+let ch: chan[Node] = make_chan(1);
+send(ch);
+let _r = chan_recv(ch);
+SLEOF
+if ./slangc "$mv_dir/main.sl" --dev --mem-verify --run >/dev/null 2>"$mv_dir/err" ||
+   ! grep -q 'slang-mem-verify FAIL: live=2 ' "$mv_dir/err"; then
+    echo "FAIL dev build with --mem-verify does not report a leak"
+    tail -3 "$mv_dir/err"
+    dv_bad=1; fail=1
+fi
+rm -rf "$mv_dir" /tmp/sl_dev_mv.err
 rc_dir=$(mktemp -d /tmp/sl_rt_cache.XXXXXX)
 mkdir -p "$rc_dir/bin" "$rc_dir/cache"
 rc_real=$(command -v cc)
