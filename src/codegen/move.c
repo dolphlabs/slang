@@ -1087,6 +1087,12 @@ int uw_tmp_open(CG *cg, StrBuf *prelude, const char *cname, const char *t) {
         return -1;
     }
     int k = uw_next_slot(cg);
+    if (k >= cg->cap_uw_tmp_prev) {
+        cg->cap_uw_tmp_prev = k + 16;
+        cg->uw_tmp_prev = (int *)xrealloc(cg->uw_tmp_prev,
+                                          (size_t)cg->cap_uw_tmp_prev * sizeof(int));
+    }
+    cg->uw_tmp_prev[k] = cg->uw_tmp_top;
     cg->uw_tmp_top = k + 1;
     if (k + 1 > cg->uw_max)
         cg->uw_max = k + 1;
@@ -1111,7 +1117,10 @@ void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
 char *uw_tmp_close(CG *cg, int first) {
     if (first < 0)
         return xstrdup("");
-    cg->uw_tmp_top = first;
+    /* Back to what it was before the open, not to `first`: that counts the
+       locals below the temporary too, so locals registered after their scope
+       ended went above it, over slots nothing had written. */
+    cg->uw_tmp_top = cg->uw_tmp_prev[first];
     return xasprintf("_sl_uw.n = %d; ", first);
 }
 
