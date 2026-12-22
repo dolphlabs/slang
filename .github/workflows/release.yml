@@ -117,7 +117,9 @@ jobs:
           - name: macos-x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # The test suite alone takes about an hour on macos-15-intel (59.6 min
+    # in the v0.4.0 run); ci.yml's test job already gets 90.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
