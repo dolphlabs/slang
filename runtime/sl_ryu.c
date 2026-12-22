@@ -241,7 +241,10 @@ static void sl_ryu_format(char *buf, size_t cap, bool neg, uint64_t m,
         out[n++] = (char)('0' + ax / 10 % 10);
         out[n++] = (char)('0' + ax % 10);
     } else if (x >= 0) {
-        for (int i = 0; i <= x; i++)
+        /* x < p <= 24 here, so n stays under 64; the bound in the loop is
+           for GCC, which cannot see that and warned that its vectorised
+           stores could pass the end of out (-Wstringop-overflow). */
+        for (int i = 0; i <= x && n < (int)sizeof(out) - 32; i++)
             out[n++] = i < nd ? digits[i] : '0';
         if (nd > x + 1) {
             out[n++] = '.';

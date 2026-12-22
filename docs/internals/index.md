@@ -80,8 +80,10 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
 
 **Development builds.** `--dev` (or `SLANG_DEV=1` in the environment)
 compiles the generated C at `-O0` without LTO, which is most of a build's
-time: a 21k-line service rebuilds in about 16 s instead of 73 s. The program
-runs slower (about 1.6x the CPU per request on that service), so it is for
+time: after a one-line edit, a 41k-line service rebuilds in about 2.5 s
+instead of 80 s (Apple M1 Pro; a first, cold build takes 4 s against
+165 s). The program runs slower (about 1.6x the CPU per request on that
+service, measured before reference counting), so it is for
 the edit-and-rerun loop -- `zokor watch` builds this way -- and never for
 what you deploy. Unoptimized frames are several times bigger, so a dev build
 also checks the stack with a 16KB margin (2KB in a release build), guards

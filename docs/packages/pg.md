@@ -301,15 +301,17 @@ capped: one protocol message at 256 MiB, and one result at 256 MiB of
 cell data, which is an error rather than an allocation. A SCRAM server may
 ask for at most 1,000,000 PBKDF2 iterations (Postgres uses 4096).
 
-Measured against Postgres 16 in Docker on the development Mac: 1M rows
-of two columns in about 2.1s and 150MB, a single 20MB value in about
-0.3s.
+Measured against Postgres 16 in Docker on an Apple M1 Pro
+(`bench/db/pg_big`): 1M rows of two columns in about 0.9 s and 137 MB, a
+single 20 MB value in 20-100 ms.
 
 ##### Prepared statements
 
 `query` prepares each SQL text once per connection and reuses the
 statement after that, so Postgres parses and plans it once instead of
-on every call: on a point read that is about 60% less database CPU. A
+on every call: on a point read that is about 40% less database CPU
+(`bench/db/pg_prepared`: 497 against 820 ms of Postgres CPU over 20,000
+reads). A
 first use costs no extra round trip (the Parse travels with the
 query). Each connection keeps its 256 most recently used statements;
 `statement_cache_capacity=N` in the url changes that, and `0` turns it

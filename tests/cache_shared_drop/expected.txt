@@ -1,0 +1,3 @@
+before clear 128, after 0, refilled 100
+100
+128

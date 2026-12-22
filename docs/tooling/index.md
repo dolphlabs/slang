@@ -25,7 +25,7 @@ production binaries without wiring together external toolchains.
 ```sh
 slangc new billing              # scaffold slang.project, main.sl, .gitignore
 slangc get                      # fetch git pkg dependencies and write slang.lock
-slangc main.sl --dev --run      # fast unoptimized edit-run loop (about 10x faster C compiles)
+slangc main.sl --dev --run      # fast unoptimized edit-run loop (rebuilds about 30x faster)
 slangc main.sl -o billing       # optimized native binary (-O3)
 slangc main.sl --target linux-amd64 --static -o billing-linux   # static Linux binary (uses zig cc if installed)
 slangc main.sl --target linux-arm64 --static --sysroot /opt/arm64-sysroot -o billing-arm64

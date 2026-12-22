@@ -76,8 +76,9 @@ gc struct Entry[V] {
     // monotonic ns; 0 never expires
     expires: int,
     size: int,
-    prev: opt[Entry[V]],
-    next: opt[Entry[V]],
+    // its neighbours in the LRU list, as slab indices; -1 for none
+    prev: int,
+    next: int,
 }
 
 // A load in progress: done closes when res is set.
@@ -86,14 +87,24 @@ gc struct Flight[V] {
     res: result[V, str],
 }
 
+// The entries live in a slab, each at an index that does not change
+// while it is cached; the table and the LRU list hold those indices. So
+// no entry refers to another: an LRU list of entries pointing at each
+// other is a cycle, which reference counting frees only through the cycle
+// collector -- and never once the cache is shared between tasks, so a
+// shared cache that was cleared or dropped kept every entry.
 gc struct Shard[V] {
     mu: mutex,
-    // open addressing, linear probing, a power of two at most half full
-    table: [opt[Entry[V]]],
+    slab: [opt[Entry[V]]],
+    // slab indices that are empty, for the next insert to reuse
+    free: [int],
+    // open addressing, linear probing, over slab indices (-1: empty); a
+    // power of two at most half full
+    table: [int],
     tmask: int,
-    // most recently used first; evictions take from the tail
-    head: opt[Entry[V]],
-    tail: opt[Entry[V]],
+    // most recently used first; evictions take from the tail (-1: empty)
+    head: int,
+    tail: int,
     count: int,
     used_bytes: int,
     max_entries: int,
@@ -141,7 +152,10 @@ pub fn new[V](o: Options) -> result[Cache[V], str] {
     let shards: [Shard[V]] = [];
     for _i in 0..p {
         let fl: map[str]Flight[V] = {};
-        push(shards, Shard[V] { mu: make_mutex(), table: empty_table(16), tmask: 15, head: none, tail: none, count: 0,
+        let slab: [opt[Entry[V]]] = [];
+        let free: [int] = [];
+        push(shards, Shard[V] { mu: make_mutex(), slab: slab, free: free, table: empty_table(16), tmask: 15,
+                                head: -1, tail: -1, count: 0,
                                 used_bytes: 0, max_entries: per_entries, max_bytes: per_bytes, flights: fl, hits: 0,
                                 misses: 0, evictions: 0, expirations: 0 });
     }
@@ -152,11 +166,10 @@ pub fn new[V](o: Options) -> result[Cache[V], str] {
     return ok(Cache[V] { shards: shards, mask: p - 1, shift: shift, ttl: ttl });
 }
 
-fn empty_table[V](n: int) -> [opt[Entry[V]]] {
-    let t: [opt[Entry[V]]] = [];
-    let nothing: opt[Entry[V]] = none;
+fn empty_table(n: int) -> [int] {
+    let t: [int] = [];
     for _i in 0..n {
-        push(t, nothing);
+        push(t, -1);
     }
     return t;
 }
@@ -167,11 +180,40 @@ fn now() -> int {
 
 // ---- the shard's table -----------------------------------------------------
 
-// The slot holding key, or -1. h is the key's hash.
+// ---- the shard's slab -------------------------------------------------------
+
+// The entry at slab index j, which is in use.
+fn entry_at[V](s: Shard[V], j: int) -> Entry[V] {
+    guard let e = s.slab[j] else { panic("cache: slab index " + to_str(j) + " is empty"); }
+    return e;
+}
+
+// e stored in the slab; its index.
+fn slab_put[V](s: Shard[V], e: Entry[V]) -> int {
+    let n = len(s.free);
+    if n > 0 {
+        let j = s.free[n - 1];
+        pop(s.free);
+        s.slab[j] = some(e);
+        return j;
+    }
+    push(s.slab, some(e));
+    return len(s.slab) - 1;
+}
+
+fn slab_free[V](s: Shard[V], j: int) {
+    let nothing: opt[Entry[V]] = none;
+    s.slab[j] = nothing;
+    push(s.free, j);
+}
+
+// The table slot holding key, or -1. h is the key's hash.
 fn find_slot[V](s: Shard[V], key: str, h: int) -> int {
     let i = (h >> 16) & s.tmask;
     while true {
-        guard let e = s.table[i] else { return -1; }
+        let j = s.table[i];
+        if j < 0 { return -1; }
+        let e = entry_at(s, j);
         if e.hash == h && e.key == key {
             return i;
         }
@@ -180,16 +222,16 @@ fn find_slot[V](s: Shard[V], key: str, h: int) -> int {
     return -1;
 }
 
-fn table_add[V](s: Shard[V], e: Entry[V]) {
+// Slab index j, whose entry has hash h, into the table.
+fn table_add[V](s: Shard[V], j: int, h: int) {
     if (s.count + 1) * 2 > len(s.table) {
         grow(s);
     }
-    let i = (e.hash >> 16) & s.tmask;
-    while true {
-        guard let _occupied = s.table[i] else { break; }
+    let i = (h >> 16) & s.tmask;
+    while s.table[i] >= 0 {
         i = (i + 1) & s.tmask;
     }
-    s.table[i] = some(e);
+    s.table[i] = j;
 }
 
 fn grow[V](s: Shard[V]) {
@@ -197,38 +239,35 @@ fn grow[V](s: Shard[V]) {
     let n = len(old) * 2;
     s.table = empty_table(n);
     s.tmask = n - 1;
-    for slot in old {
-        if let e = slot {
-            let i = (e.hash >> 16) & s.tmask;
-            while true {
-                guard let _occupied = s.table[i] else { break; }
+    for j in old {
+        if j >= 0 {
+            let i = (entry_at(s, j).hash >> 16) & s.tmask;
+            while s.table[i] >= 0 {
                 i = (i + 1) & s.tmask;
             }
-            s.table[i] = some(e);
+            s.table[i] = j;
         }
     }
 }
 
-// Empties slot i and shifts the probe run after it back, so every key
-// stays reachable without tombstones.
+// Empties table slot i and shifts the probe run after it back, so every
+// key stays reachable without tombstones.
 fn table_remove_at[V](s: Shard[V], i: int) {
     let hole = i;
     let j = (i + 1) & s.tmask;
-    while true {
-        guard let e = s.table[j] else { break; }
-        let home = (e.hash >> 16) & s.tmask;
-        // e may fill the hole if its home is not between the hole and j
-        // (cyclically): moving it back keeps it on its probe path
+    while s.table[j] >= 0 {
+        let home = (entry_at(s, s.table[j]).hash >> 16) & s.tmask;
+        // the entry may fill the hole if its home is not between the hole
+        // and j (cyclically): moving it back keeps it on its probe path
         let dist_j = (j - home) & s.tmask;
         let dist_hole = (hole - home) & s.tmask;
         if dist_hole <= dist_j {
-            s.table[hole] = some(e);
+            s.table[hole] = s.table[j];
             hole = j;
         }
         j = (j + 1) & s.tmask;
     }
-    let nothing: opt[Entry[V]] = none;
-    s.table[hole] = nothing;
+    s.table[hole] = -1;
 }
 
 fn shard_of[V](c: Cache[V], h: int) -> Shard[V] {
@@ -254,19 +293,18 @@ fn lookup[V](s: Shard[V], key: str, h: int) -> opt[V] {
         s.misses += 1;
         return none;
     }
-    guard let e = s.table[i] else { return none; }
+    let j = s.table[i];
+    let e = entry_at(s, j);
     if e.expires != 0 && now() >= e.expires {
-        drop_at(s, e, i);
+        drop_at(s, j, i);
         s.expirations += 1;
         s.misses += 1;
         return none;
     }
     s.hits += 1;
-    if let hd = s.head {
-        if hd.hash != e.hash || hd.key != e.key {
-            unlink(s, e);
-            push_front(s, e);
-        }
+    if s.head != j {
+        unlink(s, j);
+        push_front(s, j);
     }
     return some(e.val);
 }
@@ -305,20 +343,22 @@ fn insert[V](s: Shard[V], key: str, h: int, value: V, size: int, ttl: int) {
     let total = len(key) + size;
     let i = find_slot(s, key, h);
     if i >= 0 {
-        guard let e = s.table[i] else { return; }
+        let j = s.table[i];
+        let e = entry_at(s, j);
         s.used_bytes += total - e.size;
         e.val = value;
         e.size = total;
         e.expires = expires;
-        unlink(s, e);
-        push_front(s, e);
+        unlink(s, j);
+        push_front(s, j);
     } else {
-        let e = Entry[V] { key: key, hash: h, val: value, expires: expires, size: total, prev: none,
-                           next: none };
-        table_add(s, e);
+        let e = Entry[V] { key: key, hash: h, val: value, expires: expires, size: total, prev: -1,
+                           next: -1 };
+        let j = slab_put(s, e);
+        table_add(s, j, h);
         s.count += 1;
         s.used_bytes += total;
-        push_front(s, e);
+        push_front(s, j);
     }
     evict(s);
 }
@@ -326,8 +366,9 @@ fn insert[V](s: Shard[V], key: str, h: int, value: V, size: int, ttl: int) {
 // While over a limit, the least recently used entry goes.
 fn evict[V](s: Shard[V]) {
     while s.count > s.max_entries || (s.max_bytes > 0 && s.used_bytes > s.max_bytes && s.count > 1) {
-        guard let last = s.tail else { break; }
-        drop_at(s, last, find_slot(s, last.key, last.hash));
+        if s.tail < 0 { break; }
+        let last = entry_at(s, s.tail);
+        drop_at(s, s.tail, find_slot(s, last.key, last.hash));
         s.evictions += 1;
     }
 }
@@ -339,9 +380,7 @@ pub fn remove[V](c: Cache[V], key: str) -> bool {
     mutex_lock(s.mu);
     let i = find_slot(s, key, h);
     if i >= 0 {
-        if let e = s.table[i] {
-            drop_at(s, e, i);
-        }
+        drop_at(s, s.table[i], i);
     }
     mutex_unlock(s.mu);
     return i >= 0;
@@ -351,10 +390,14 @@ pub fn remove[V](c: Cache[V], key: str) -> bool {
 pub fn clear[V](c: Cache[V]) {
     for s in c.shards {
         mutex_lock(s.mu);
+        let slab: [opt[Entry[V]]] = [];
+        let free: [int] = [];
+        s.slab = slab;
+        s.free = free;
         s.table = empty_table(16);
         s.tmask = 15;
-        s.head = none;
-        s.tail = none;
+        s.head = -1;
+        s.tail = -1;
         s.count = 0;
         s.used_bytes = 0;
         mutex_unlock(s.mu);
@@ -439,38 +482,46 @@ fn run_loader[V, C](loader: fn(C, str) -> result[V, str], ctx: C, key: str) -> r
 
 // ---- the LRU list ------------------------------------------------------------
 
-fn unlink[V](s: Shard[V], e: Entry[V]) {
-    if let p = e.prev {
+fn unlink[V](s: Shard[V], j: int) {
+    let e = entry_at(s, j);
+    if e.prev >= 0 {
+        let p = entry_at(s, e.prev);
         p.next = e.next;
     } else {
         s.head = e.next;
     }
-    if let n = e.next {
+    if e.next >= 0 {
+        let n = entry_at(s, e.next);
         n.prev = e.prev;
     } else {
         s.tail = e.prev;
     }
-    e.prev = none;
-    e.next = none;
+    e.prev = -1;
+    e.next = -1;
 }
 
-fn push_front[V](s: Shard[V], e: Entry[V]) {
-    e.prev = none;
+fn push_front[V](s: Shard[V], j: int) {
+    let e = entry_at(s, j);
+    e.prev = -1;
     e.next = s.head;
-    if let h = s.head {
-        h.prev = some(e);
+    if s.head >= 0 {
+        let h = entry_at(s, s.head);
+        h.prev = j;
     } else {
-        s.tail = some(e);
+        s.tail = j;
     }
-    s.head = some(e);
+    s.head = j;
 }
 
-// Entry e, in slot i, out of the table and the list.
-fn drop_at[V](s: Shard[V], e: Entry[V], i: int) {
-    unlink(s, e);
+// The entry at slab index j, in table slot i (-1: not looked up), out of
+// the table, the list and the slab.
+fn drop_at[V](s: Shard[V], j: int, i: int) {
+    let e = entry_at(s, j);
+    unlink(s, j);
     if i >= 0 {
         table_remove_at(s, i);
     }
+    slab_free(s, j);
     s.count -= 1;
     s.used_bytes -= e.size;
 }
