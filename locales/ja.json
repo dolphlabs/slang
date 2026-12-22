@@ -30,7 +30,7 @@
   "search.empty": "「{query}」に一致するものはありません。",
   "search.unavailable": "検索は、ドキュメントがサイトと一緒にデプロイされると使えます。",
   "search.pages": "ページ",
-  "hero.pill_long": "v0.4.0: GCなしのScope-Owned (Tri-Tier) メモリ、2倍スループット、QUIC/HTTP3",
+  "hero.pill_long": "v0.4.1: GCなしのScope-Owned (Tri-Tier) メモリ、2倍スループット、QUIC/HTTP3",
   "hero.pill_short": "新機能",
   "hero.title_1": "slang で書く。",
   "hero.title_2": "C として届ける。",
