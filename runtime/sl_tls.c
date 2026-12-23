@@ -538,10 +538,17 @@ static int sl_tls_clean_eof(int ssl_err) {
     return 0;
 }
 
+/* SSL_get_error reads this thread's error queue, so every SSL call whose
+ * result it judges starts by emptying it. Otherwise an error another
+ * task left there (a certificate that would not load, a handshake that
+ * failed) turns "wait for the socket" into a fatal error, and drops a
+ * connection that is fine. */
+
 /* 0 done, -1 interrupted, -2 an SSL error, -3 the deadline (u of 0:
  * none). */
 static int sl_tls_handshake_until(SSL *ssl, int server, sl_until u) {
     for (;;) {
+        ERR_clear_error();
         int n = server ? SSL_accept(ssl) : SSL_connect(ssl);
         if (n == 1) return 0;
         int err = SSL_get_error(ssl, n);
@@ -809,6 +816,7 @@ static sl_res_i32_str *sl_net_tls_send_u(void *sslv, sl_bytes *data,
         return sl_net_err_i32("timeout");
     while (off < data->len) {
         pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
+        ERR_clear_error();
         int n = SSL_write(ssl, data->ptr + off, (int)(data->len - off));
         if (n > 0) {
             sl_tls_ssl_unlock(mu);
@@ -869,6 +877,7 @@ static sl_res_int_str *sl_net_tls_send_file_u(void *sslv, int file,
         int done = 0;
         while (done < got) {
             pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
+            ERR_clear_error();
             int n = SSL_write(ssl, buf + done, (int)(got - done));
             if (n > 0) {
                 sl_tls_ssl_unlock(mu);
@@ -924,6 +933,7 @@ static sl_res_bytes_str *sl_net_tls_recv_u(void *sslv, int max, sl_until u) {
      * never held across the park (sl_net_recv_bytes says why). */
     for (;;) {
         pthread_mutex_t *mu = sl_tls_ssl_lock(ssl);
+        ERR_clear_error();
         int n = SSL_read(ssl, scratch, max);
         if (n > 0) {
             sl_tls_ssl_unlock(mu);
@@ -1559,6 +1569,7 @@ static sl_res_int_fault sl_link_tls_send(sl_link *l, const unsigned char *ptr,
             sl_link_tls_unlock(t);
             return sl_link_err_int(sl_fault_op(SL_FAULT_CLOSED, 0, "send"));
         }
+        ERR_clear_error();
         int n = SSL_write(t->ssl, ptr + off, (int)chunk);
         if (n > 0) {
             sl_link_tls_unlock(t);
@@ -1592,6 +1603,7 @@ static sl_res_int_fault sl_link_tls_recv(sl_link *l, sl_wire w, sl_until u) {
         if (u && sl_until_hit(u))
             return sl_link_err_int(sl_fault_op(SL_FAULT_TIMEOUT, 0, "recv"));
         sl_link_tls_lock(t);
+        ERR_clear_error();
         int n = SSL_read(t->ssl, w.ptr, max);
         if (n > 0) {
             sl_link_tls_unlock(t);
@@ -1696,6 +1708,7 @@ SL_API sl_res_int_fault sl_link_tls_accept(sl_link *l, void *ctxv,
     SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
     for (;;) {
         sl_rt_preempt_disable();
+        ERR_clear_error();
         int n = SSL_accept(ssl);
         int err = n == 1 ? SSL_ERROR_NONE : SSL_get_error(ssl, n);
         sl_fault f;
