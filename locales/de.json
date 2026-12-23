@@ -30,7 +30,7 @@
   "search.empty": "Nichts passt zu „{query}“.",
   "search.unavailable": "Die Suche ist verfügbar, sobald die Dokumentation mit der Seite bereitgestellt ist.",
   "search.pages": "Seiten",
-  "hero.pill_long": "v0.4.1: Scope-Owned (Tri-Tier) Speicher ohne GC, 2x Durchsatz und QUIC/HTTP3",
+  "hero.pill_long": "v0.4.2: Scope-Owned (Tri-Tier) Speicher ohne GC, 2x Durchsatz und QUIC/HTTP3",
   "hero.pill_short": "Neuigkeiten",
   "hero.title_1": "Sag es in slang.",
   "hero.title_2": "Liefere es als C.",
