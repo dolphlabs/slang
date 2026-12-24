@@ -1,0 +1,10 @@
+strings: 28 natives, 93 cases
+encoding: 23 natives, 94 cases
+unicode: 11 natives, 51 cases
+math: 131 natives, 131 cases
+math/vec: 23 natives, 29 cases
+compress: 40 natives, 64 cases
+crypto: 54 natives, 203 cases
+regex: 9 natives, 9 cases
+handles: 0 wrong
+failures: 0

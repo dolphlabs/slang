@@ -1477,7 +1477,7 @@ dv_bad=0
 for name in big_frame json_wide json_deep_nesting crypto sql spawn_isolation \
             gc_stress select select_timeout ffi_stack bytes_global \
             rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared \
-            rc_sync_objects; do
+            rc_native_args rc_sync_objects; do
     [ -f "tests/$name/main.sl" ] || continue
     out="/tmp/sl_dev_${name}.out"
     if ! ./slangc "tests/$name/main.sl" --dev --run >"$out" 2>/dev/null \
@@ -1819,6 +1819,14 @@ if [ -n "$hs" ]; then
     fail=1
 else
     echo "PASS heap store barriers only from move.c"
+fi
+
+echo "--- every pure native is called ---"
+if python3 tests/rc_natives/gen.py --check; then
+    echo "PASS tests/rc_natives covers every pure native"
+else
+    echo "FAIL tests/rc_natives does not match the native signatures"
+    fail=1
 fi
 
 echo "--- thread-local access ---"

@@ -29,7 +29,8 @@ cd "$(dirname "$0")/.." || exit 1
 runs=${1:-${SANITIZE_RUNS:-10}}
 dev_runs=${SANITIZE_DEV_RUNS:-3}
 tests=${SANITIZE_TESTS:-"
-    rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared
+    rc_value_share rc_share_matrix rc_natives rc_native_args
+    rc_value_elems rc_value_elems_shared
     rc_sync_objects rc_join_dropped httpc_reverse_proxy http2_unified_tls
     rc_orc_cycles rc_orc_shared_root rc_orc_long_list rc_leak_paths rc_gc_box rc_defer_deref
     rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer rc_panic_unwind_slots
