@@ -105,6 +105,15 @@ fn environment(id: int, sh: Shared) -> str {
     let name = "SLANG_RC_NATIVE_ARGS_" + to_str(id);
     os.setenv(s(name), "value " + to_str(id));
     churn();
+    let found = 0;
+    for v in os.environ() {
+        if v == name + "=value " + to_str(id) {
+            found += 1;
+        }
+    }
+    if found != 1 {
+        return "environ: " + to_str(found);
+    }
     let got = proc.getenv(s(name)) ?? "";
     os.unsetenv(s(name));
     if got != "value " + to_str(id) {
@@ -232,9 +241,7 @@ let sh = Shared {
 };
 all_tasks("sql", sql_params, sh);
 all_tasks("regex", pattern, sh);
-// one task: C libraries do not let one thread read the environment while
-// another changes it
-println("setenv " + environment(0, sh));
+all_tasks("setenv", environment, sh);
 all_tasks("spawn", child, sh);
 all_tasks("tls", tls_context, sh);
 all_tasks("parked", parked, sh);

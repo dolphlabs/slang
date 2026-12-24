@@ -93,10 +93,10 @@ static sl_res__str__str *sl_os_err_list(const char *msg) {
 SL_API sl_res_bool_str *sl_os_setenv(const char *k, const char *v) {
     if (!k || !k[0] || strchr(k, '='))
         return sl_os_err_bool("invalid environment variable name");
-    sl_rt_preempt_disable();
+    sl_env_lock();
     int rc = setenv(k, v ? v : "", 1);
     int e = errno;
-    sl_rt_preempt_enable();
+    sl_env_unlock();
     if (rc != 0)
         return sl_os_err_bool(strerror(e));
     return sl_os_ok_bool(true);
@@ -105,10 +105,10 @@ SL_API sl_res_bool_str *sl_os_setenv(const char *k, const char *v) {
 SL_API sl_res_bool_str *sl_os_unsetenv(const char *k) {
     if (!k || !k[0] || strchr(k, '='))
         return sl_os_err_bool("invalid environment variable name");
-    sl_rt_preempt_disable();
+    sl_env_lock();
     int rc = unsetenv(k);
     int e = errno;
-    sl_rt_preempt_enable();
+    sl_env_unlock();
     if (rc != 0)
         return sl_os_err_bool(strerror(e));
     return sl_os_ok_bool(true);
@@ -120,11 +120,23 @@ SL_API sl_res_bool_str *sl_os_unsetenv(const char *k) {
 SL_API sl_arr *sl_os_environ(void) {
     sl_arr *a = sl_arr_new(sizeof(char *), SL_ELEM_RC);
     sl_rt_checkpoint();
+    /* copied under the lock, turned into strs after it */
+    sl_env_lock();
     char **env = SL_OS_ENVIRON;
-    for (int i = 0; env && env[i]; i++) {
-        char *s = sl_strdup(env[i]);
+    int n = 0;
+    while (env && env[n]) n++;
+    char **copy = (char **)malloc((size_t)(n + 1) * sizeof(char *));
+    for (int i = 0; copy && i < n; i++)
+        copy[i] = strdup(env[i]);
+    sl_env_unlock();
+    for (int i = 0; copy && i < n; i++) {
+        if (!copy[i])
+            continue;
+        char *s = sl_strdup(copy[i]);
+        free(copy[i]);
         sl_arr_push(a, &s, sizeof(char *));
     }
+    free(copy);
     return a;
 }
 
@@ -146,10 +158,10 @@ SL_API sl_res_str_str *sl_os_hostname(void) {
 }
 
 SL_API const char *sl_os_tmpdir(void) {
-    const char *t = getenv("TMPDIR");
-    if (t && t[0])
-        return sl_strdup(t);
-    return sl_strdup("/tmp");
+    char *t = sl_env_copy("TMPDIR");
+    char *s = sl_strdup(t && t[0] ? t : "/tmp");
+    free(t);
+    return s;
 }
 
 /* ---- path metadata ----

@@ -2371,15 +2371,13 @@ static int sl_res_should_use_os_locked(const char *canon,
 }
 
 static void sl_res_copy_env(const char *name, char *dst, size_t cap) {
+    sl_env_lock();
     const char *v = getenv(name);
-    if (!v) {
-        dst[0] = '\0';
-        return;
-    }
-    size_t n = strlen(v);
+    size_t n = v ? strlen(v) : 0;
     if (n >= cap) n = cap - 1U;
-    memcpy(dst, v, n);
+    if (n) memcpy(dst, v, n);
     dst[n] = '\0';
+    sl_env_unlock();
 }
 
 /* Snapshot config, check /etc/hosts match, determine whether OS fallback
@@ -2467,7 +2465,8 @@ static int sl_res_sys_snapshot(const char *canon, sl_res_cfg *cfg_out,
         memcpy(sl_res_sys.last_hosts_path, hosts_path, strlen(hosts_path) + 1U);
     }
 
-    const char *mode_env = getenv("SLANG_NET_DNS");
+    char mode_env[16]; /* "" for unset: neither names a mode */
+    sl_res_copy_env("SLANG_NET_DNS", mode_env, sizeof mode_env);
     *use_os_out = sl_res_should_use_os_locked(
         canon, &sl_res_sys.cfg, sl_res_sys.env_server_active, mode_env);
     if (hosts_ips && hosts_cap > 0) {
@@ -2482,7 +2481,7 @@ static int sl_res_sys_snapshot(const char *canon, sl_res_cfg *cfg_out,
 }
 
 static int sl_res_env_ms(const char *name, int fallback) {
-    sl_rt_preempt_disable();
+    sl_env_lock();
     const char *v = getenv(name);
     int out = fallback;
     if (v && v[0]) {
@@ -2490,7 +2489,7 @@ static int sl_res_env_ms(const char *name, int fallback) {
         long p = strtol(v, &end, 10);
         if (end != v && *end == '\0' && p >= 0 && p <= 60000L) out = (int)p;
     }
-    sl_rt_preempt_enable();
+    sl_env_unlock();
     return out;
 }
 
@@ -3697,11 +3696,11 @@ static int sl_net_dial_fd(const char *host, int port, sl_until u, int *err,
         return sl_net_dial_os_fallback(host, port, u, err, gai);
     }
 
-    sl_rt_preempt_disable();
+    sl_env_lock();
     const char *forced = getenv("SLANG_NET_DNS");
     int force_os = forced && (strcmp(forced, "os") == 0 ||
                               strcmp(forced, "cgo") == 0);
-    sl_rt_preempt_enable();
+    sl_env_unlock();
 
     if (force_os) {
         sl_rt_preempt_disable();
@@ -4103,12 +4102,12 @@ static int sl_udp_resolve(const char *host, int port, sl_until u,
     unsigned int rr_start = 0U;
 
     if (valid_name) {
-        sl_rt_preempt_disable();
+        sl_env_lock();
         cfg = (sl_res_cfg *)malloc(sizeof(sl_res_cfg));
         const char *forced = getenv("SLANG_NET_DNS");
         int force_os = forced && (strcmp(forced, "os") == 0 ||
                                   strcmp(forced, "cgo") == 0);
-        sl_rt_preempt_enable();
+        sl_env_unlock();
         sl_res_ip host_ips[SL_RES_MAX_ADDRS];
         int hosts_n = 0, snap_os = 0;
         if (!force_os && cfg &&
@@ -4949,7 +4948,7 @@ SL_API sl_res_int_str *sl_net_send_file_until(int sock, int file,
  * second call returns nothing. */
 SL_API sl_arr *sl_net_inherited(void) {
     sl_arr *out = sl_arr_new(sizeof(int32_t), SL_ELEM_NOPTR);
-    sl_rt_preempt_disable();
+    sl_env_lock();
     const char *n_s = getenv("LISTEN_FDS");
     const char *pid_s = getenv("LISTEN_PID");
     long n = n_s ? strtol(n_s, NULL, 10) : 0;
@@ -4957,7 +4956,7 @@ SL_API sl_arr *sl_net_inherited(void) {
     unsetenv("LISTEN_FDS");
     unsetenv("LISTEN_PID");
     unsetenv("LISTEN_FDNAMES");
-    sl_rt_preempt_enable();
+    sl_env_unlock();
     if (!mine || n <= 0 || n > 64)
         return out;
     for (int fd = 3; fd < 3 + (int)n; fd++) {
