@@ -973,6 +973,15 @@ static inline const char *rc_share_fn(const char *t) {
     return (t && !strcmp(t, "str")) ? "sl_mark_shared_str" : "sl_mark_shared_deep";
 }
 /* Heap stores (move.c): see the comment there. */
+typedef enum {
+    RC_SLOT_LOCAL, /* on this frame, or in raw memory: nobody else's */
+    RC_SLOT_IN,    /* inside the heap block `parent` */
+    RC_SLOT_REF,   /* behind a &mut: owner unknown until run time */
+} RcSlotKind;
+RcSlotKind rc_slot_of_name(CG *cg, const char *name, int line, char **parent);
+RcSlotKind rc_slot_of_ptr(CG *cg, const char *t);
+char *rc_slot_share(CG *cg, const char *t, RcSlotKind kind, const char *parent,
+                    const char *slotp, const char *val);
 char *rc_parent_shared_test(const char *parent);
 char *rc_store_retain(CG *cg, const char *t, const char *val, int fresh);
 char *rc_store_share(CG *cg, const char *t, const char *parent,
