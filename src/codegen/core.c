@@ -1134,8 +1134,10 @@ int struct_type_is_gc(CG *cg, const char *t) {
 
 const char *struct_access(CG *cg, const char *t) {
     char *inner;
+    /* a reference to a gc struct points at the variable or field holding
+       the object, itself a pointer: r.f is (*r)->f */
     if (type_wrap(t, &inner) != TW_NONE)
-        return "->";
+        return struct_type_is_gc(cg, inner) ? "[0]->" : "->";
     return struct_type_is_gc(cg, t) ? "->" : ".";
 }
 

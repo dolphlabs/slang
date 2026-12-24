@@ -245,7 +245,9 @@ luck.
   - [x] Natives that store their arguments: none keeps a slang value past
         its call, each copies what it needs later.
         `tests/rc_native_args` holds them to it (bound SQL parameters, TLS
-        contexts, patterns, watches, the environment, parked calls).
+        contexts, patterns, watches, the environment, parked calls). The
+        environment is now behind a runtime lock (`sl_env_lock`): libc
+        does not allow `getenv` in one thread during `setenv` in another.
   - [x] Fixed on the way, each a use-after-free on every ASan run: a store
         into a shared object that was not a direct field of a gc struct did
         not share the value. That is `h.p.s = v` with `p` a value struct,
@@ -294,6 +296,31 @@ luck.
         it.
   - **Done when:** that test is clean, and phase 0's `--mem-verify` sweep
     is.
+
+- [x] **4a. A borrowed value is held while other code runs.**
+  Reading a field, an element or a `*r` takes no reference: the value lives
+  as long as the place keeps it. Nothing covered code that ran before the
+  last use and stored there: in `f(h, h.name)` a body of `f` that assigns
+  `h.name` freed its own second parameter. Of 197 forms tried, 120 were a
+  use-after-free (arguments, receivers, `&h.v`, both sides of `+`, `==` and
+  `<`, native and builtin arguments, index, slice and store bases, map keys,
+  list and struct literals, a `select` arm's channel, a loop's container and element, a `switch`'s
+  bindings).
+  - [x] `src/codegen/hold.c` marks such a read to take a reference; it then
+        counts as fresh, so the release after a temporary's last use, and
+        the panic unwinding, apply to it as they are.
+  - [x] Taken only where needed: `compute_quiet_fns` finds, by name, the
+        functions that cannot drop a reference their caller borrowed. A call
+        to one costs what it did. A call that may store costs one retain and
+        release for each borrowed argument (about 4 ns), a loop whose body
+        may, one per element.
+  - [x] The other direction: a by-value parameter, loop variable or `switch`
+        binding changed in place (`v.s = x`, `f(&mut x)`) released the
+        reference of whatever it was read from. It takes its own when bound.
+  - [x] **Done check:** `tests/rc_borrow_held` has every form, in the
+        sanitizer, race and `--dev` lists.
+  - Not covered: two tasks using one object with no synchronisation, which
+    is a data race in the program.
 
 ## Phase 3 — Design gaps
 

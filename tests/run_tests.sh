@@ -1476,7 +1476,7 @@ echo "--- development builds (--dev) ---"
 dv_bad=0
 for name in big_frame json_wide json_deep_nesting crypto sql spawn_isolation \
             gc_stress select select_timeout ffi_stack bytes_global \
-            rc_value_share rc_share_matrix rc_value_elems rc_value_elems_shared \
+            rc_value_share rc_share_matrix rc_borrow_held rc_value_elems rc_value_elems_shared \
             rc_native_args rc_sync_objects; do
     [ -f "tests/$name/main.sl" ] || continue
     out="/tmp/sl_dev_${name}.out"

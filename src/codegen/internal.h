@@ -451,6 +451,9 @@ struct CG {
      * outlive an append that could turn it into a hit. */
     CGCache struct_map;     /* canonical -> StructDef *      (struct_find_canon)  */
     CGCache sig_map;        /* pkg/name    -> FuncSig *      (sig_find_in)        */
+    Block *fn_body;         /* the body being generated, or NULL         */
+    CGCache hold_map;       /* pkg/name, or /name for a method or field ->
+                               HoldName * (hold.c)                       */
     CGCache method_map;     /* pkg/of/name -> FuncSig *      (method_find hits)   */
     CGCache drop_map;       /* type spelling -> type_needs_drop result            */
     CGCache copy_map;       /* type spelling -> type_is_copy result               */
@@ -956,7 +959,7 @@ void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
 #define UW_LEAVE_MARK "/*SL_UW_LEAVE*/"
 #define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
 
-int  expr_is_rc_fresh(Expr *e);
+int  expr_is_rc_fresh(CG *cg, Expr *e);
 int  struct_has_rc_fields(CG *cg, StructDef *sd);
 int  type_is_rc_managed(CG *cg, const char *t);
 int  type_is_rc_value(CG *cg, const char *t);
@@ -1066,6 +1069,26 @@ int block_leaves_scope(CG *cg, Block *b);
 int call_never_returns(CG *cg, Expr *e);
 void compute_noreturn(CG *cg, Package *pkgs, int npkgs);
 void compute_leaf_fns(CG *cg, Package *pkgs, int npkgs);
+
+/* Holding a borrowed value while other code runs (hold.c). An `eff` is what
+ * that code may do, as the hold_*_eff functions report it. */
+void compute_quiet_fns(CG *cg, Package *pkgs, int npkgs);
+int hold_expr_eff(CG *cg, Expr *e);
+int hold_exprs_eff(CG *cg, Expr **es, int n);
+int hold_callee_eff(CG *cg, Expr *call);
+int hold_needed(CG *cg, Expr *e, int eff);
+void hold_expr(CG *cg, Expr *e, int eff);
+void hold_exprs(CG *cg, Expr **es, int n, int tail);
+int hold_base_needed(CG *cg, Expr *e);
+void hold_over_blocks(CG *cg, Expr *e, Block **bodies, int n);
+int hold_block_drops(CG *cg, Block *b);
+Expr *hold_value(CG *cg, Expr *e, int eff, StrBuf *pre, StrBuf *post,
+                 int *uw_first);
+Expr *hold_owner(CG *cg, Expr *place, int eff, StrBuf *pre, StrBuf *post,
+                 int *uw_first);
+Expr *hold_store_base(CG *cg, Stmt *s);
+int hold_binding_changed(CG *cg, const char *name, const char *t, Block *b,
+                         Expr *e);
 int user_leaf_call(CG *cg, Expr *e);
 /* The declared plain function a call names, or NULL (a method, an extern,
  * a native, a function value). */

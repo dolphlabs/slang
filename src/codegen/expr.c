@@ -123,6 +123,11 @@ char *conv_to_str(CG *cg, const char *t, char *expr) {
     return NULL; /* unreachable */
 }
 
+/* `a op b`: b runs while a's value is held (hold.c). */
+static void hold_operands(CG *cg, Expr *e) {
+    hold_expr(cg, e->as.binary.lhs, hold_expr_eff(cg, e->as.binary.rhs));
+}
+
 char *gen_string_concat(CG *cg, Expr *e, const char *lt,
                                const char *rt) {
     /* lhs/rhs would otherwise be embedded directly as sl_str_concat's
@@ -133,6 +138,7 @@ char *gen_string_concat(CG *cg, Expr *e, const char *lt,
     StrBuf prelude;
     sb_init(&prelude);
     int seq_id = cg->tmp_id++;
+    hold_operands(cg, e);
     char *a = conv_to_str(cg, lt, gen_expr(cg, e->as.binary.lhs));
     a = sequence_one(seq_id, 0, sc, a, &prelude);
     char *b = conv_to_str(cg, rt, gen_expr(cg, e->as.binary.rhs));
@@ -142,9 +148,9 @@ char *gen_string_concat(CG *cg, Expr *e, const char *lt,
        header write and warns (-Wstringop-overflow) about rc at -8. */
     Expr *le = e->as.binary.lhs, *re = e->as.binary.rhs;
     int rel_a = strcmp(lt, "str") != 0 ||
-                (expr_is_rc_fresh(le) && le->kind != EX_STRING);
+                (expr_is_rc_fresh(cg, le) && le->kind != EX_STRING);
     int rel_b = strcmp(rt, "str") != 0 ||
-                (expr_is_rc_fresh(re) && re->kind != EX_STRING);
+                (expr_is_rc_fresh(cg, re) && re->kind != EX_STRING);
     return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s, %s); %s%s_sl_sc; })",
                      prelude.data, a, b,
                      rel_a ? xasprintf("sl_release_str((void *)%s); ", a) : "",
@@ -359,6 +365,7 @@ char *gen_comparison(CG *cg, Expr *e, const char *lt, const char *rt) {
     const char *ct = ctype_of(cg, seq_t);
     /* An operand that is a temporary is released after the comparison,
        by the name it was sequenced into: never flat. */
+    hold_operands(cg, e);
     int tmp_l = rc_is_tmp(cg, e->as.binary.lhs, lt);
     int tmp_r = rc_is_tmp(cg, e->as.binary.rhs, rt);
     int flat = expr_is_flat(cg, e->as.binary.lhs) &&
@@ -454,7 +461,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
          * sl_arr_push. */
         {
             char *ret = rc_store_retain(cg, elem, "_sl_rcp",
-                                        expr_is_rc_fresh(e->as.call.args[1]));
+                                        expr_is_rc_fresh(cg, e->as.call.args[1]));
             if (ret[0])
                 v = xasprintf("({ %s _sl_rcp = %s; %s_sl_rcp; })", ec, v, ret);
         }
@@ -497,7 +504,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         /* A call's result carries its own reference (expr_is_rc_fresh);
            to_str of a str is that str, so it takes one. `let b = to_str(a)`
            otherwise released a twice. */
-        if (is_str(t) && !expr_is_rc_fresh(e->as.call.args[0]))
+        if (is_str(t) && !expr_is_rc_fresh(cg, e->as.call.args[0]))
             inner = xasprintf("({ const char *_sl_ts = %s; "
                               "sl_retain_str((void *)_sl_ts); _sl_ts; })",
                               inner);
@@ -582,7 +589,7 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         char *cv = xasprintf("_sl_cv%d", id);
         const char *rc_send = xasprintf(
             "%s%s", rc_publish(cg, elem, cv),
-            rc_store_retain(cg, elem, cv, expr_is_rc_fresh(e->as.call.args[1])));
+            rc_store_retain(cg, elem, cv, expr_is_rc_fresh(cg, e->as.call.args[1])));
         char *inner = xasprintf(
             "({ %s _sl_cv%d = %s; %ssl_chan_send(%s, &_sl_cv%d); })",
             ctype_of(cg, elem), id, v, rc_send, ch, id);
@@ -934,10 +941,10 @@ char *gen_ctor(CG *cg, Expr *e) {
     char *v = gen_expr(cg, arg);
     cg->expect = saved;
     v = maybe_cast(cg, target, at, v);
-    if (type_is_rc_managed(cg, target) && !expr_is_rc_fresh(arg)) {
+    if (type_is_rc_managed(cg, target) && !expr_is_rc_fresh(cg, arg)) {
         v = xasprintf("({ %s _sl_rcw = %s; %s((void *)_sl_rcw); _sl_rcw; })",
                       ctype_of(cg, target), v, rc_retain_fn(target));
-    } else if (type_is_rc_value(cg, target) && !expr_is_rc_fresh(arg)) {
+    } else if (type_is_rc_value(cg, target) && !expr_is_rc_fresh(cg, arg)) {
         v = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
                       ctype_of(cg, target), v, rc_val_op_str(cg, "_sl_rcw", target, 3));
     }
@@ -967,6 +974,8 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
         "chan_recv", "chan_close", "mutex_lock", "mutex_unlock",
         "wire_put", "wire_put_bytes", NULL,
     };
+    if (!strcmp(name, "chan_send"))
+        return i == 0; /* the value sent goes with the message */
     for (int k = 0; all[k]; k++)
         if (!strcmp(name, all[k]))
             return 1;
@@ -975,6 +984,41 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
     /* assert's message is built only when the assert fails: hoisting it
        would build it every time (and err_of(r) in one panics on ok). */
     return 0;
+}
+
+/* What runs after each argument of a call is read, the callee (`tail`)
+ * included: effs[i] for argument i, effs[nargs] for the receiver. The
+ * arguments passed by value are marked for it. */
+static int *hold_args(CG *cg, Expr **args, int nargs, FuncSig *sig, int argi,
+                      int tail) {
+    int *effs = (int *)xmalloc(sizeof(int) * (size_t)(nargs + 1));
+    /* a callee given a &mut may store through it */
+    int eff = tail | hold_exprs_eff(cg, args, nargs);
+    if (!(tail & 1))
+        eff = 0;
+    for (int i = nargs - 1; i >= 0; i--) {
+        const char *pt = sig->param_slang[argi + i];
+        effs[i] = eff;
+        if (strncmp(pt, "own ", 4) &&
+            (type_is_rc_managed(cg, pt) || type_is_rc_value(cg, pt)))
+            hold_expr(cg, args[i], eff);
+        eff |= hold_expr_eff(cg, args[i]);
+    }
+    effs[nargs] = eff;
+    return effs;
+}
+
+/* An argument passed by reference: `&h.v`, or an object where a `&` to it
+ * is taken. Holds what it points into (hold_owner, hold_value). */
+static Expr *hold_borrow(CG *cg, Expr *arg, const char *pt, int eff,
+                         StrBuf *pre, StrBuf *post, int *uw_first) {
+    char *in;
+    TypeWrap w = type_wrap(pt, &in);
+    if (w != TW_REF && w != TW_REFMUT)
+        return NULL;
+    if (arg->kind == EX_UNARY && arg->as.unary.op[0] == '&')
+        return hold_owner(cg, arg->as.unary.operand, eff, pre, post, uw_first);
+    return hold_value(cg, arg, eff, pre, post, uw_first);
 }
 
 char *gen_call(CG *cg, Expr *e) {
@@ -1005,10 +1049,10 @@ char *gen_call(CG *cg, Expr *e) {
             char *a = gen_expr(cg, e->as.call.args[i]);
             cg->expect = saved;
             char *casted = maybe_cast(cg, pt, at, a);
-            if (type_is_rc_managed(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+            if (type_is_rc_managed(cg, pt) && !expr_is_rc_fresh(cg, e->as.call.args[i])) {
                 casted = xasprintf("({ %s _sl_rcw = %s; %s((void *)_sl_rcw); _sl_rcw; })",
                                    ctype_of(cg, pt), casted, rc_retain_fn(pt));
-            } else if (type_is_rc_value(cg, pt) && !expr_is_rc_fresh(e->as.call.args[i])) {
+            } else if (type_is_rc_value(cg, pt) && !expr_is_rc_fresh(cg, e->as.call.args[i])) {
                 casted = xasprintf("({ %s _sl_rcw = %s; %s_sl_rcw; })",
                                    ctype_of(cg, pt), casted, rc_val_op_str(cg, "_sl_rcw", pt, 3));
             }
@@ -1031,6 +1075,12 @@ char *gen_call(CG *cg, Expr *e) {
 
     int handled = 0;
     if (is_builtin_name(name)) {
+        /* the map or channel, while the key or value is computed */
+        if (e->as.call.nargs == 2 &&
+            (!strcmp(name, "has") || !strcmp(name, "del") ||
+             !strcmp(name, "chan_send")))
+            hold_expr(cg, e->as.call.args[0],
+                      hold_expr_eff(cg, e->as.call.args[1]));
         /* A builtin that only reads an argument leaves a temporary one
            (len(f()), to_int(a + b)) to be released after it: bound to a
            C temp first, which the builtin's own code then names. */
@@ -1077,6 +1127,7 @@ char *gen_call(CG *cg, Expr *e) {
 
     FuncSig *sig = NULL;
     char *selfexpr = NULL;
+    const char *recv_name = NULL; /* the variable selfexpr is */
     char *callee = NULL; /* set only for a call through a fn value */
     /* A callee that is an EXPRESSION (not a name) is generated first and
      * hoisted into a temp ahead of the arguments below: C leaves the order
@@ -1179,6 +1230,7 @@ char *gen_call(CG *cg, Expr *e) {
                 if (!strcmp(right, "send") || !strcmp(right, "recv") ||
                     !strcmp(right, "send_bytes") ||
                     !strcmp(right, "send_static")) {
+                    hold_exprs(cg, e->as.call.args, e->as.call.nargs, 0);
                     StrBuf prelude;
                     sb_init(&prelude);
                     int seq_id = cg->tmp_id++;
@@ -1309,6 +1361,7 @@ char *gen_call(CG *cg, Expr *e) {
                          "method '%s' is not exported from package '%s'",
                          right, sd->pkg);
             selfexpr = gen_ident_name(cg, left, e->line);
+            recv_name = left;
         }
     } else if (e->as.call.callee) {
         /* Calling through an arbitrary expression holding a function
@@ -1386,15 +1439,30 @@ have_sig:;
                               callee, &prelude);
     }
     int has_rc_tmp = 0;
-    if (!sig->is_extern) {
+    int self_uw = -1;
+    int *effs = hold_args(cg, e->as.call.args, nargs, sig, argi,
+                          sig->is_extern ? 0 : hold_callee_eff(cg, e));
+    if (selfexpr) {
+        Expr recv;
+        memset(&recv, 0, sizeof recv);
+        recv.kind = EX_IDENT;
+        recv.line = e->line;
+        recv.as.ident.name = (char *)recv_name;
+        char *in;
+        if (type_wrap(sig->param_slang[0], &in) == TW_NONE &&
+            hold_value(cg, &recv, effs[nargs], &prelude, &rc_epilogue,
+                       &self_uw))
+            selfexpr = xstrdup(recv.c_tmp);
+    }
+    {
         for (int i = 0; i < nargs; i++) {
             Expr *arg = e->as.call.args[i];
             const char *pt = sig->param_slang[argi + i];
             char *tw_in = NULL;
             TypeWrap tw = type_wrap(pt, &tw_in);
             free(tw_in);
-            if (arg->kind != EX_STRING && expr_is_rc_fresh(arg) &&
-                tw != TW_OWN &&
+            if (arg->kind != EX_STRING && expr_is_rc_fresh(cg, arg) &&
+                (!sig->is_extern || arg->hold) && tw != TW_OWN &&
                 (type_is_rc_managed(cg, pt) || type_is_rc_value(cg, pt))) {
                 has_rc_tmp = 1;
                 break;
@@ -1402,20 +1470,24 @@ have_sig:;
         }
     }
     int seq_id = (nargs > 1 || has_rc_tmp) ? cg->tmp_id++ : -1;
-    int uw_first = -1;
+    int uw_first = self_uw;
     for (int i = 0; i < nargs; i++) {
         const char *pt = sig->param_slang[argi + i];
+        Expr *held = hold_borrow(cg, e->as.call.args[i], pt, effs[i], &prelude,
+                                 &rc_epilogue, &uw_first);
         const char *saved = expect_push(cg, pt);
         const char *at = infer_type(cg, e->as.call.args[i]);
         char *a = gen_expr(cg, e->as.call.args[i]);
+        if (held)
+            held->c_tmp = NULL;
         cg->expect = saved;
         char *casted = maybe_cast(cg, pt, at, a);
         const char *ctype = ctype_of(cg, pt);
         names[i] = sequence_one(seq_id, i, ctype,
                                 casted, &prelude);
-        if (!sig->is_extern &&
+        if ((!sig->is_extern || e->as.call.args[i]->hold) &&
             e->as.call.args[i]->kind != EX_STRING &&
-            expr_is_rc_fresh(e->as.call.args[i])) {
+            expr_is_rc_fresh(cg, e->as.call.args[i])) {
             char *tw_in = NULL;
             TypeWrap tw = type_wrap(pt, &tw_in);
             free(tw_in);
@@ -1475,7 +1547,7 @@ have_sig:;
  * fresh arm (case 1 { mk() }) leaked, and the scrutinee could not be
  * released under an arm returning a piece of it. */
 static char *switch_arm_owned(CG *cg, const char *t, char *v, Expr *arm) {
-    if (expr_is_rc_fresh(arm))
+    if (expr_is_rc_fresh(cg, arm))
         return v;
     char *ret = rc_store_retain(cg, t, "_sl_ra", 0);
     if (!ret[0] || (!type_is_rc_managed(cg, t) && !type_is_rc_value(cg, t)))
@@ -1512,6 +1584,18 @@ char *gen_method(CG *cg, Expr *e) {
        once it returns. Leaked before: 84000 blocks in method_recv_gc. */
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
+    int *effs = hold_args(cg, e->as.method.args, nargs, sig, argi,
+                          sig->is_extern ? 0 : hold_callee_eff(cg, e));
+    Expr *rheld = NULL;
+    if (fld < 0) {
+        char *in;
+        TypeWrap w = type_wrap(sig->param_slang[0], &in);
+        if ((w == TW_REF || w == TW_REFMUT) && expr_lvalue_for_borrow(recv))
+            rheld = hold_owner(cg, recv, effs[nargs], &prelude, &rc_epilogue,
+                               &uw_first);
+        else if (w != TW_OWN)
+            hold_expr(cg, recv, effs[nargs]);
+    }
     if (fld >= 0) {
         char *rtmp = sequence_one(seq_id, 0, ctype_of(cg, recv_t),
                                   gen_expr(cg, recv), &prelude);
@@ -1579,21 +1663,27 @@ char *gen_method(CG *cg, Expr *e) {
         free(si);
         free(ri);
     }
+    if (rheld)
+        rheld->c_tmp = NULL;
 
     char **names =
         (char **)xmalloc(sizeof(char *) * (size_t)(nargs > 0 ? nargs : 1));
     for (int i = 0; i < nargs; i++) {
         const char *pt = sig->param_slang[argi + i];
+        Expr *held = hold_borrow(cg, e->as.method.args[i], pt, effs[i],
+                                 &prelude, &rc_epilogue, &uw_first);
         const char *saved = expect_push(cg, pt);
         const char *at = infer_type(cg, e->as.method.args[i]);
         char *a = gen_expr(cg, e->as.method.args[i]);
+        if (held)
+            held->c_tmp = NULL;
         cg->expect = saved;
         names[i] = sequence_one(seq_id, i + 1, ctype_of(cg, pt),
                                 maybe_cast(cg, pt, at, a), &prelude);
         char *tw_in = NULL;
         TypeWrap tw = type_wrap(pt, &tw_in);
         free(tw_in);
-        if (!sig->is_extern && tw != TW_OWN)
+        if ((!sig->is_extern || e->as.method.args[i]->hold) && tw != TW_OWN)
         {
             sb_append(&rc_epilogue,
                       rc_tmp_release(cg, e->as.method.args[i], pt, names[i]));
@@ -1676,6 +1766,9 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
      * in this outer ({ ... }) scope, always (not just when there is more
      * than one: sl_map_put needs an addressable &name). */
     int seq_id = cg->tmp_id++;
+    for (int i = 0; i < e->as.maplit.npairs; i++)
+        hold_expr(cg, e->as.maplit.keys[i],
+                  hold_expr_eff(cg, e->as.maplit.vals[i]));
     for (int i = 0; i < e->as.maplit.npairs; i++) {
         cg->expect = ek;
         const char *kit = infer_type(cg, e->as.maplit.keys[i]);
@@ -1686,14 +1779,14 @@ char *gen_maplit(CG *cg, Expr *e, const char *expect_k,
         char *v = maybe_cast(cg, vt, vit, gen_expr(cg, e->as.maplit.vals[i]));
         char *vname = sequence_one(seq_id, i * 2 + 1, vc, v, &sb);
         if (type_is_rc_managed(cg, kt) &&
-            !expr_is_rc_fresh(e->as.maplit.keys[i])) {
+            !expr_is_rc_fresh(cg, e->as.maplit.keys[i])) {
             sb_append(&sb, xasprintf("%s((void *)%s); ", rc_retain_fn(kt), kname));
         }
         if (type_is_rc_managed(cg, vt) &&
-            !expr_is_rc_fresh(e->as.maplit.vals[i])) {
+            !expr_is_rc_fresh(cg, e->as.maplit.vals[i])) {
             sb_append(&sb, xasprintf("%s((void *)%s); ", rc_retain_fn(vt), vname));
         } else if (type_is_rc_value(cg, vt) &&
-                   !expr_is_rc_fresh(e->as.maplit.vals[i])) {
+                   !expr_is_rc_fresh(cg, e->as.maplit.vals[i])) {
             sb_append(&sb, rc_val_op_str(cg, vname, vt, 3));
         }
         sb_append(&sb,
@@ -1728,6 +1821,7 @@ char *gen_structlit(CG *cg, Expr *e) {
     sb_init(&stores);
     sb_append(&sb, "({ ");
     int seq_id = cg->tmp_id++;
+    hold_exprs(cg, e->as.structlit.vals, e->as.structlit.nfields, 0);
     for (int j = 0; j < e->as.structlit.nfields; j++) {
         int fi = -1;
         for (int i = 0; i < sd->nfields; i++) {
@@ -1742,10 +1836,10 @@ char *gen_structlit(CG *cg, Expr *e) {
         const char *fc = ctype_of(cg, sd->ftypes[fi]);
         char *vname = sequence_one(seq_id, j, fc, v, &sb);
         if (type_is_rc_managed(cg, sd->ftypes[fi]) &&
-            !expr_is_rc_fresh(e->as.structlit.vals[j])) {
+            !expr_is_rc_fresh(cg, e->as.structlit.vals[j])) {
             sb_append(&stores, xasprintf("%s((void *)%s); ", rc_retain_fn(sd->ftypes[fi]), vname));
         } else if (type_is_rc_value(cg, sd->ftypes[fi]) &&
-                   !expr_is_rc_fresh(e->as.structlit.vals[j])) {
+                   !expr_is_rc_fresh(cg, e->as.structlit.vals[j])) {
             sb_append(&stores, rc_val_op_str(cg, vname, sd->ftypes[fi], 3));
         }
         sb_append(&stores,
@@ -1962,6 +2056,7 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
     StrBuf prelude;
     sb_init(&prelude);
     int seq_id = n > 1 ? cg->tmp_id++ : -1;
+    hold_exprs(cg, e->as.list.elems, n, 0);
     for (int i = 0; i < n; i++) {
         const char *ti = infer_type(cg, e->as.list.elems[i]);
         char *el = gen_expr(cg, e->as.list.elems[i]);
@@ -1984,11 +2079,11 @@ char *gen_list(CG *cg, Expr *e, const char *expect_elem) {
         if (i)
             sb_append(&sb, ", ");
         if (type_is_rc_managed(cg, t0) &&
-            !expr_is_rc_fresh(e->as.list.elems[i])) {
+            !expr_is_rc_fresh(cg, e->as.list.elems[i])) {
             sb_append(&sb, xasprintf("({ %s _sl_le = %s; %s((void *)_sl_le); _sl_le; })",
                                      ec, names[i], rc_retain_fn(t0)));
         } else if (type_is_rc_value(cg, t0) &&
-                   !expr_is_rc_fresh(e->as.list.elems[i])) {
+                   !expr_is_rc_fresh(cg, e->as.list.elems[i])) {
             sb_append(&sb, xasprintf("({ %s _sl_le = %s; %s_sl_le; })",
                                      ec, names[i], rc_val_op_str(cg, "_sl_le", t0, 3)));
         } else {
@@ -2029,6 +2124,25 @@ static char *gen_read_of_tmp(CG *cg, Expr *e, Expr *base) {
 char *gen_expr(CG *cg, Expr *e) {
     if (e->c_tmp)
         return xstrdup(e->c_tmp);
+    if (e->hold) {
+        /* a borrowed value other code may drop before its last use: read
+           with a reference of its own (hold.c) */
+        const char *t = infer_type(cg, e);
+        e->hold = 0;
+        char *v = gen_expr(cg, e);
+        e->hold = 1;
+        char *n = xasprintf("_sl_hd%d", cg->tmp_id++);
+        return xasprintf("({ %s %s = %s; %s%s; })", ctype_of(cg, t), n, v,
+                         rc_store_retain(cg, t, n, 0), n);
+    }
+    if (hold_base_needed(cg, e)) {
+        if (e->kind == EX_CALL)
+            e->as.call.args[0]->hold = 1;
+        else if (e->kind == EX_INDEX)
+            e->as.index.base->hold = 1;
+        else
+            e->as.slice.base->hold = 1;
+    }
     {
         Expr *base = e->kind == EX_FIELD   ? e->as.field.base
                      : e->kind == EX_INDEX ? e->as.index.base
@@ -2149,12 +2263,12 @@ char *gen_expr(CG *cg, Expr *e) {
                 if ((type_is_rc_managed(cg, inner) || type_is_rc_value(cg, inner))) {
                     char *lh_ret = "";
                     char *rh_ret = "";
-                    if (!expr_is_rc_fresh(e->as.binary.lhs)) {
+                    if (!expr_is_rc_fresh(cg, e->as.binary.lhs)) {
                         lh_ret = type_is_rc_managed(cg, inner)
                             ? xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(inner), id)
                             : rc_val_op_str(cg, xasprintf("_sl_qr%d", id), inner, 3);
                     }
-                    if (!expr_is_rc_fresh(e->as.binary.rhs)) {
+                    if (!expr_is_rc_fresh(cg, e->as.binary.rhs)) {
                         rh_ret = type_is_rc_managed(cg, inner)
                             ? xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(inner), id)
                             : rc_val_op_str(cg, xasprintf("_sl_qr%d", id), inner, 3);
@@ -2183,12 +2297,12 @@ char *gen_expr(CG *cg, Expr *e) {
             cg->expect = saved;
             b = maybe_cast(cg, tv, rt, b);
             if ((type_is_rc_managed(cg, tv) || type_is_rc_value(cg, tv) ||
-                 (expr_is_rc_fresh(e->as.binary.lhs) &&
+                 (expr_is_rc_fresh(cg, e->as.binary.lhs) &&
                   (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))))) {
                 char *lh_ret = "";
                 char *rh_ret = "";
                 char *err_rel = "";
-                if (!expr_is_rc_fresh(e->as.binary.lhs)) {
+                if (!expr_is_rc_fresh(cg, e->as.binary.lhs)) {
                     if (type_is_rc_managed(cg, tv))
                         lh_ret = xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(tv), id);
                     else if (type_is_rc_value(cg, tv))
@@ -2199,7 +2313,7 @@ char *gen_expr(CG *cg, Expr *e) {
                     else if (type_is_rc_value(cg, tev))
                         err_rel = rc_val_op_str(cg, xasprintf("%s%se", qname, acc), tev, 0);
                 }
-                if (!expr_is_rc_fresh(e->as.binary.rhs)) {
+                if (!expr_is_rc_fresh(cg, e->as.binary.rhs)) {
                     if (type_is_rc_managed(cg, tv))
                         rh_ret = xasprintf("%s((void *)_sl_qr%d); ", rc_retain_fn(tv), id);
                     else if (type_is_rc_value(cg, tv))
@@ -2239,6 +2353,7 @@ char *gen_expr(CG *cg, Expr *e) {
          * unspecified. Generated and sequenced one at a time, left
          * first. */
         if (!strcmp(op, "+") && is_bytes(lt) && is_bytes(rt)) {
+            hold_operands(cg, e);
             const char *bc = ctype_of(cg, "bytes");
             StrBuf prelude;
             sb_init(&prelude);
@@ -2259,6 +2374,7 @@ char *gen_expr(CG *cg, Expr *e) {
                              prelude.data, a, b);
         }
         if (!strcmp(op, "+") && is_arr(lt) && is_arr(rt)) {
+            hold_operands(cg, e);
             const char *ac = ctype_of(cg, lt);
             StrBuf prelude;
             sb_init(&prelude);
@@ -2340,7 +2456,7 @@ char *gen_expr(CG *cg, Expr *e) {
                 sb_append(&prelude, rc_publish(cg, sig->param_slang[i], sa));
                 sb_append(&prelude,
                           rc_store_retain(cg, sig->param_slang[i], sa,
-                                          expr_is_rc_fresh(call->as.call.args[i])));
+                                          expr_is_rc_fresh(cg, call->as.call.args[i])));
             }
         }
         move_consume(cg, call);
@@ -2383,6 +2499,13 @@ char *gen_expr(CG *cg, Expr *e) {
                      "enum (got %s)",
                      st);
         int id = cg->tmp_id++;
+        /* an arm's payload bindings are read out of the scrutinee */
+        if (is_tagged_enum(cg, st)) {
+            int eff = hold_expr_eff(cg, e->as.switch_expr.def);
+            for (int i = 0; i < e->as.switch_expr.ncases; i++)
+                eff |= hold_expr_eff(cg, e->as.switch_expr.cases[i].value);
+            hold_expr(cg, e->as.switch_expr.scrut, eff);
+        }
         char *sv = gen_expr(cg, e->as.switch_expr.scrut);
         char *svname = xasprintf("_sl_sv%d", id);
         char *tname = xasprintf("_sl_sw%d", id);
@@ -2424,6 +2547,8 @@ char *gen_expr(CG *cg, Expr *e) {
             }
             StrBuf arm_decls;
             sb_init(&arm_decls);
+            StrBuf arm_drops;
+            sb_init(&arm_drops);
             int push_scope = tagged && sc->nbindings > 0;
             if (push_scope) {
                 var_scope_push(cg);
@@ -2439,6 +2564,12 @@ char *gen_expr(CG *cg, Expr *e) {
                               xasprintf("%s %s = %s.u.v%d._%d; ",
                                         ctype_of(cg, bt), sanitize_ident(bn),
                                         svname, vidx, k));
+                    if (hold_binding_changed(cg, bn, bt, NULL, sc->value)) {
+                        char *cn = sanitize_ident(bn);
+                        sb_append(&arm_decls, rc_store_retain(cg, bt, cn, 0));
+                        sb_append(&arm_drops,
+                                  rc_store_release_old(cg, bt, cn));
+                    }
                 }
             }
             const char *saved = expect_push(cg, t);
@@ -2450,8 +2581,8 @@ char *gen_expr(CG *cg, Expr *e) {
             move_consume(cg, sc->value);
             if (push_scope)
                 var_scope_pop(cg);
-            sb_append(&b, xasprintf(") { %s%s = %s; } ", arm_decls.data,
-                                    tname, v));
+            sb_append(&b, xasprintf(") { %s%s = %s; %s} ", arm_decls.data,
+                                    tname, v, arm_drops.data));
         }
         if (e->as.switch_expr.def) {
             const char *saved = expect_push(cg, t);

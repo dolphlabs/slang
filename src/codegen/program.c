@@ -518,6 +518,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
      * whose else ends in die(..) must already know die never returns. */
     compute_noreturn(cg, pkgs, npkgs);
     compute_leaf_fns(cg, pkgs, npkgs);
+    compute_quiet_fns(cg, pkgs, npkgs);
     cg->decls_done = 1;
 }
 
@@ -2348,56 +2349,6 @@ void emit_guardable_close(CG *cg) {
     gw_guard = 0;
 }
 
-/* Whether `name` is assigned (`name = v`) anywhere in `b`, nested blocks
- * included. A shadowing `let` only makes this answer yes too often, which
- * costs one retain and release, never a wrong count. */
-static int block_assigns_name(Block *b, const char *name);
-
-static int stmt_assigns_name(Stmt *s, const char *name) {
-    switch (s->kind) {
-    case ST_ASSIGN:
-        return s->as.assign.target->kind == EX_IDENT &&
-               !strcmp(s->as.assign.target->as.ident.name, name);
-    case ST_IF:
-        return block_assigns_name(s->as.if_stmt.then_blk, name) ||
-               block_assigns_name(s->as.if_stmt.else_blk, name);
-    case ST_WHILE:
-        return block_assigns_name(s->as.while_stmt.body, name);
-    case ST_FOR:
-        return block_assigns_name(s->as.for_stmt.body, name);
-    case ST_FOR_IN:
-        return block_assigns_name(s->as.for_in.body, name);
-    case ST_GUARD_LET:
-        return block_assigns_name(s->as.guard_let.body, name);
-    case ST_UNSAFE:
-        return block_assigns_name(s->as.unsafe_blk.body, name);
-    case ST_IF_LET:
-        return block_assigns_name(s->as.if_let.then_blk, name) ||
-               block_assigns_name(s->as.if_let.else_blk, name);
-    case ST_SELECT:
-        for (int i = 0; i < s->as.select_stmt.ncases; i++)
-            if (block_assigns_name(s->as.select_stmt.cases[i].body, name))
-                return 1;
-        return block_assigns_name(s->as.select_stmt.def, name);
-    case ST_SWITCH:
-        for (int i = 0; i < s->as.switch_stmt.ncases; i++)
-            if (block_assigns_name(s->as.switch_stmt.cases[i].body, name))
-                return 1;
-        return block_assigns_name(s->as.switch_stmt.def, name);
-    default:
-        return 0;
-    }
-}
-
-static int block_assigns_name(Block *b, const char *name) {
-    if (!b)
-        return 0;
-    for (int i = 0; i < b->count; i++)
-        if (stmt_assigns_name(b->stmts[i], name))
-            return 1;
-    return 0;
-}
-
 static void out_insert_at(CG *cg, size_t at, const char *text) {
     size_t len = strlen(text);
     StrBuf nb;
@@ -2507,7 +2458,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
         cg->uw_tmp_top = 1;
         cg->uw_max = 1;
     }
-    /* A parameter is borrowed from the caller. One the body reassigns
+    /* A parameter is borrowed from the caller. One the body changes
        (buf = buf + b"x") holds, after that, a value nothing else owns:
        it takes its own reference on entry and is an owned local from then
        on, released when replaced and on the way out. Before, every such
@@ -2515,16 +2466,10 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     if (f->body) {
         for (int j = 0; j < f->nparams; j++) {
             const char *pt = sig->param_slang[j];
-            char *tw_in = NULL;
-            TypeWrap tw = type_wrap(pt, &tw_in);
-            free(tw_in);
-            if (tw != TW_NONE)
+            if (!hold_binding_changed(cg, f->params[j], pt, f->body,
+                                      NULL))
                 continue;
             int managed = type_is_rc_managed(cg, pt);
-            if (!managed && !type_is_rc_value(cg, pt))
-                continue;
-            if (!block_assigns_name(f->body, f->params[j]))
-                continue;
             VarSym *pv = var_find(cg, f->params[j]);
             if (!pv)
                 continue;
