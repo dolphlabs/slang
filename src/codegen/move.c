@@ -1013,7 +1013,7 @@ char *rc_store_release_old(CG *cg, const char *t, const char *old) {
  * --mem-verify before these were used. A string literal is never RC. */
 int rc_is_tmp(CG *cg, Expr *e, const char *t) {
     return e && t &&
-           e->kind != EX_STRING && expr_is_rc_fresh(e) &&
+           e->kind != EX_STRING && expr_is_rc_fresh(cg, e) &&
            (type_is_rc_managed(cg, t) || type_is_rc_value(cg, t));
 }
 
@@ -1025,21 +1025,24 @@ char *rc_tmp_release(CG *cg, Expr *e, const char *t, const char *cname) {
     return rc_store_release_old(cg, t, cname);
 }
 
-int expr_is_rc_fresh(Expr *e) {
+int expr_is_rc_fresh(CG *cg, Expr *e) {
     if (!e) return 0;
+    /* retained as it is read (hold.c) */
+    if (e->hold) return 1;
+    if (!e->c_tmp && hold_base_needed(cg, e)) return 1;
     /* a read out of a temporary is retained before the temporary is
        released (gen_read_of_tmp, expr.c) */
     if (e->kind == EX_FIELD)
         return e->as.field.base->kind != EX_STRING &&
-               expr_is_rc_fresh(e->as.field.base);
+               expr_is_rc_fresh(cg, e->as.field.base);
     if (e->kind == EX_INDEX)
         return e->as.index.base->kind != EX_STRING &&
-               expr_is_rc_fresh(e->as.index.base);
+               expr_is_rc_fresh(cg, e->as.index.base);
     /* push(xs, v) returns xs itself: as fresh as xs is (a discarded
        push([..], v) used to leak its list) */
     if (e->kind == EX_CALL && e->as.call.name &&
         !strcmp(e->as.call.name, "push"))
-        return e->as.call.nargs > 0 && expr_is_rc_fresh(e->as.call.args[0]);
+        return e->as.call.nargs > 0 && expr_is_rc_fresh(cg, e->as.call.args[0]);
     return e->kind == EX_STRUCTLIT || e->kind == EX_CALL ||
            e->kind == EX_METHOD || e->kind == EX_LIST ||
            e->kind == EX_MAPLIT || e->kind == EX_BYTES ||

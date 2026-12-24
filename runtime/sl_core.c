@@ -897,6 +897,33 @@ SL_API_INLINE void sl_rt_preempt_enable(void) {
                                    1, memory_order_acq_rel);
 }
 
+/* The process environment. libc does not let one thread read it while
+ * another changes it: glibc's setenv moves the environ array and frees the
+ * old one, under a getenv still walking it. So every read and change the
+ * runtime makes on behalf of a task holds this lock, and copies what it
+ * read out before letting go. Not preemptible while held: a task resumed on
+ * another worker would unlock a mutex its thread does not own. */
+static pthread_mutex_t sl_env_mu = PTHREAD_MUTEX_INITIALIZER;
+
+SL_API_INLINE void sl_env_lock(void) {
+    sl_rt_preempt_disable();
+    pthread_mutex_lock(&sl_env_mu);
+}
+
+SL_API_INLINE void sl_env_unlock(void) {
+    pthread_mutex_unlock(&sl_env_mu);
+    sl_rt_preempt_enable();
+}
+
+/* A malloc'd copy of the variable, or NULL. */
+SL_API_INLINE char *sl_env_copy(const char *name) {
+    sl_env_lock();
+    const char *v = getenv(name);
+    char *c = v ? strdup(v) : NULL;
+    sl_env_unlock();
+    return c;
+}
+
 /* Where main()/each worker (sl_pool.c) saves its own
  * OS-provided-stack context before switching onto a task's buffer --
  * one shared slot per OS thread, since only ever one such switch-in

@@ -791,8 +791,9 @@ static void *sl_kdf_thread(void *arg) {
 
 static void sl_kdf_start(void) {
     long n = sl_pool_nworkers;
-    const char *env = getenv("SLANG_KDF_THREADS");
+    char *env = sl_env_copy("SLANG_KDF_THREADS");
     long v = env ? strtol(env, NULL, 10) : 0;
+    free(env);
     if (v > 0)
         n = v;
     if (n < 1)

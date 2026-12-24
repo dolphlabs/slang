@@ -925,7 +925,7 @@ static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
                      "_sl_rcv; }",
                      fc, val, fc, slotp,
                      rc_store_retain(cg, ft, "_sl_rcv",
-                                     expr_is_rc_fresh(value)),
+                                     expr_is_rc_fresh(cg, value)),
                      rc_slot_share(cg, ft, kind, parent, "_sl_fp", "_sl_rcv"),
                      rc_store_release_old(cg, ft, "(*_sl_fp)"));
 }
@@ -1261,6 +1261,67 @@ static int block_is_leaf(CG *cg, Block *b) {
     return 1;
 }
 
+/* A loop's element is borrowed from the container. If the body may drop it
+ * there (xs[i] = v, a call that does), the loop keeps a reference of its own
+ * to the current one, in a hidden owned local declared before the loop:
+ * break, continue, return and a panic leave it to be dropped like any other
+ * (hold.c). NULL: the body needs none. */
+static char *loop_hold_open(CG *cg, const char *t, Block *body) {
+    int managed = type_is_rc_managed(cg, t);
+    if ((!managed && !type_is_rc_value(cg, t)) || !hold_block_drops(cg, body))
+        return NULL;
+    char *name = xasprintf("_sl_eh%d", cg->tmp_id++);
+    if (managed)
+        emit_line(cg, "%s %s = NULL;", ctype_of(cg, t), name);
+    else
+        emit_line(cg, "%s %s; memset(&%s, 0, sizeof %s);", ctype_of(cg, t),
+                  name, name, name);
+    var_push(cg, name, t);
+    VarSym *v = &cg->vars.items[cg->vars.count - 1];
+    v->rc_owned = managed ? 1 : 4;
+    uw_register(cg, v);
+    return name;
+}
+
+/* A loop variable or switch binding the body changes (hold_binding_changed)
+ * is an owned local: `loop` declares a loop's before the loop, so that each
+ * round's value replaces the last one's. */
+static int own_binding(CG *cg, int var, Block *body, int loop) {
+    VarSym *v = &cg->vars.items[var];
+    const char *t = v->slang;
+    if (!hold_binding_changed(cg, v->name, t, body, NULL))
+        return 0;
+    char *n = sanitize_ident(v->name);
+    if (loop)
+        emit_line(cg, "%s %s; memset(&%s, 0, sizeof %s);", ctype_of(cg, t), n,
+                  n, n);
+    else
+        emit_line(cg, "%s", rc_store_retain(cg, t, n, 0));
+    v = &cg->vars.items[var];
+    v->rc_owned = type_is_rc_managed(cg, t) ? 1 : 4;
+    uw_register(cg, v);
+    return 1;
+}
+
+/* `ct name = val;` for a loop's variable, or, owned, the store into it. */
+static void loop_bind(CG *cg, const char *t, const char *name, const char *val,
+                      int owned) {
+    const char *ct = ctype_of(cg, t);
+    if (owned)
+        emit_line(cg, "{ %s _sl_lv = %s; %s%s%s = _sl_lv; }", ct, val,
+                  rc_store_retain(cg, t, "_sl_lv", 0),
+                  rc_store_release_old(cg, t, name), name);
+    else
+        emit_line(cg, "%s %s = %s;", ct, name, val);
+}
+
+static void loop_hold_take(CG *cg, const char *t, const char *name,
+                           const char *val) {
+    if (name)
+        emit_line(cg, "%s%s%s = %s;", rc_store_retain(cg, t, val, 0),
+                  rc_store_release_old(cg, t, name), name, val);
+}
+
 void gen_stmt(CG *cg, Stmt *s) {
     if (s->file)
         diag_file = s->file;
@@ -1510,7 +1571,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (lv) {
                 lv->rc_owned = 1;
                 uw_register(cg, lv);
-                if (!expr_is_rc_fresh(s->as.let.init)) {
+                if (!expr_is_rc_fresh(cg, s->as.let.init)) {
                     emit_line(cg, "%s((void *)%s);",
                               rc_retain_fn(t), sanitize_ident(s->as.let.name));
                 }
@@ -1520,7 +1581,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             if (lv) {
                 lv->rc_owned = 4;
                 uw_register(cg, lv);
-                if (!expr_is_rc_fresh(s->as.let.init)) {
+                if (!expr_is_rc_fresh(cg, s->as.let.init)) {
                     emit_rc_val_op(cg, sanitize_ident(s->as.let.name), t, 3);
                 }
             }
@@ -1529,6 +1590,20 @@ void gen_stmt(CG *cg, Stmt *s) {
     }
     case ST_ASSIGN: {
         Expr *tgt = s->as.assign.target;
+        if (tgt->kind == EX_FIELD || tgt->kind == EX_INDEX) {
+            int from = cg->vars.count;
+            Expr *held = hold_store_base(cg, s);
+            if (held) {
+                /* the same statement, storing into the held container */
+                gen_stmt(cg, s);
+                held->c_tmp = NULL;
+                emit_scope_drops(cg, from);
+                cg->vars.count = from;
+                cg->indent--;
+                emit_line(cg, "}");
+                break;
+            }
+        }
         if (tgt->kind == EX_IDENT) {
             const char *name = tgt->as.ident.name;
             VarSym *v = var_find(cg, name);
@@ -1580,7 +1655,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                     emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, ft), val);
                     emit_line(cg, "  %s%s%s%s = _sl_rcv; }",
                               rc_store_retain(cg, ft, "_sl_rcv",
-                                              expr_is_rc_fresh(s->as.assign.value)),
+                                              expr_is_rc_fresh(cg, s->as.assign.value)),
                               rc_slot_share(cg, ft, kind, parent,
                                             xasprintf("&%s", slot), "_sl_rcv"),
                               rc_store_release_old(cg, ft, slot), slot);
@@ -1608,7 +1683,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->expect = se4;
             if (v->rc_owned == 1) {
                 emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
-                if (!expr_is_rc_fresh(s->as.assign.value))
+                if (!expr_is_rc_fresh(cg, s->as.assign.value))
                     emit_line(cg, "  %s((void *)_sl_rcv);", rc_retain_fn(v->slang));
                 emit_line(cg, "  %s((void *)%s);", rc_release_fn(v->slang), sanitize_ident(name));
                 emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
@@ -1616,7 +1691,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             }
             if (v->rc_owned == 4) {
                 emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, v->slang), val);
-                if (!expr_is_rc_fresh(s->as.assign.value))
+                if (!expr_is_rc_fresh(cg, s->as.assign.value))
                     emit_rc_val_op(cg, "_sl_rcv", v->slang, 3);
                 emit_rc_val_op(cg, sanitize_ident(name), v->slang, 0);
                 emit_line(cg, "  %s = _sl_rcv; }", sanitize_ident(name));
@@ -1671,7 +1746,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "{ %s _sl_rcv = %s; %s *_sl_dp = %s;", ic, val, ic, p);
                 emit_line(cg, "  %s%s%s*_sl_dp = _sl_rcv; }",
                           rc_store_retain(cg, inner, "_sl_rcv",
-                                          expr_is_rc_fresh(s->as.assign.value)),
+                                          expr_is_rc_fresh(cg, s->as.assign.value)),
                           rc_slot_share(cg, inner, rc_slot_of_ptr(cg, pt),
                                         "_sl_dp", "_sl_dp", "_sl_rcv"),
                           rc_store_release_old(cg, inner, "(*_sl_dp)"));
@@ -1736,6 +1811,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                     char *mb = gen_expr(cg, cur->as.index.base);
                     mb = sequence_one(lid, 0, ctype_of(cg, lt), mb, &prelude);
                     const char *ikt = infer_type(cg, cur->as.index.index);
+                    hold_expr(cg, cur->as.index.index,
+                              hold_expr_eff(cg, s->as.assign.value));
                     char *key = maybe_cast(cg, mk, ikt,
                                            gen_expr(cg, cur->as.index.index));
                     key = sequence_one(lid, 1, kc, key, &prelude);
@@ -1761,9 +1838,12 @@ void gen_stmt(CG *cg, Stmt *s) {
                         mstore = xasprintf("%s = %s;", mslot, val);
                     emit_line(cg,
                               "{ %s%s %s = %s; void *_sl_p%d = sl_map_get(%s, "
-                              "&%s); if (!_sl_p%d) %s; %s }",
+                              "&%s); if (!_sl_p%d) %s; %s %s}",
                               prelude.data, kc, kname, key, id, mb, kname, id,
-                              miss, mstore);
+                              miss, mstore,
+                              /* a temporary key is only looked up */
+                              rc_tmp_release(cg, cur->as.index.index, mk,
+                                             kname));
                     break;
                 }
                 if (lt && is_arr(lt)) {
@@ -1821,11 +1901,12 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->expect = se6;
             move_consume(cg, s->as.assign.value);
             const char *ft = sd->ftypes[fi];
-            char *slot = arrow ? xasprintf("_sl_fb->%s", path)
+            char *slot = arrow ? xasprintf("_sl_fb%s%s",
+                                           struct_access(cg, rootT), path)
                                : xasprintf("(%s).%s", b, path);
             RcSlotKind kind = rc_slot_of_ptr(cg, rootT);
             char *parent = xstrdup("_sl_fb");
-            if (root->kind == EX_IDENT)
+            if (root->kind == EX_IDENT && !root->c_tmp)
                 kind = rc_slot_of_name(cg, root->as.ident.name, s->line,
                                        &parent);
             char *gstore = rc_field_store(cg, ft, xasprintf("&%s", slot), kind,
@@ -1882,6 +1963,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                          "map value type mismatch: cannot assign %s where "
                          "%s expected",
                          vt, v);
+            hold_expr(cg, tgt->as.index.index,
+                      hold_expr_eff(cg, s->as.assign.value));
             char *ix =
                 maybe_cast(cg, k, ikt, gen_expr(cg, tgt->as.index.index));
             ix = sequence_one(bi_id, 1, ctype_of(cg, k), ix, &prelude);
@@ -1891,13 +1974,13 @@ void gen_stmt(CG *cg, Stmt *s) {
             int rk = type_is_rc_managed(cg, k);
             const char *ret_k =
                 rk ? rc_store_retain(cg, k, "_sl_k",
-                                     expr_is_rc_fresh(tgt->as.index.index))
+                                     expr_is_rc_fresh(cg, tgt->as.index.index))
                    : "";
             const char *share_k =
                 rk ? rc_store_share(cg, k, "_sl_mpm", "_sl_k") : "";
             const char *ret_stmt =
                 rc_store_retain(cg, v, "_sl_v",
-                                expr_is_rc_fresh(s->as.assign.value));
+                                expr_is_rc_fresh(cg, s->as.assign.value));
             const char *share_stmt = rc_store_share(cg, v, "_sl_mpm", "_sl_v");
             emit_line(cg,
                       "({ %ssl_map *_sl_mpm = %s; %s _sl_k = %s; %s _sl_v = %s; "
@@ -1943,7 +2026,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *at = panic_at(cg, s->line);
             const char *ret_s =
                 rc_store_retain(cg, elem, val,
-                                expr_is_rc_fresh(s->as.assign.value));
+                                expr_is_rc_fresh(cg, s->as.assign.value));
             const char *share_s = rc_store_share(cg, elem, b, val);
             /* The element overwritten holds a reference of its own:
                released after the store (the new one is retained
@@ -2113,6 +2196,7 @@ void gen_stmt(CG *cg, Stmt *s) {
     case ST_FOR_IN: {
         const char *it = infer_type(cg, s->as.for_in.iter);
         int id = cg->tmp_id++;
+        hold_over_blocks(cg, s->as.for_in.iter, &s->as.for_in.body, 1);
         char *iter = gen_expr(cg, s->as.for_in.iter);
         char *vname = sanitize_ident(s->as.for_in.name);
         var_scope_push(cg);
@@ -2135,18 +2219,21 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "sl_arr *_sl_it%d = %s;", id, iter);
+            int own_x = own_binding(cg, cg->vars.count - 1, s->as.for_in.body, 1);
             char *iter_root = xasprintf("_sl_it%d", id);
             /* A fresh list (for x in strings.split(s, ",")) is the loop's:
                a hidden owned local, dropped after the loop and by a
                return from its body (break/continue leave it to the end
                of the loop). It used to leak every time. */
             int it_owned = rc_is_tmp(cg, s->as.for_in.iter, it);
-            int it_base = cg->vars.count;
+            int it_base = cg->vars.count - own_x;
             if (it_owned) {
                 var_push(cg, iter_root, it);
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
+            char *eh = own_x ? NULL
+                             : loop_hold_open(cg, elem, s->as.for_in.body);
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_it%d->len; "
                       "_sl_i%d++) {",
@@ -2154,9 +2241,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->indent++;
             if (iname)
                 emit_line(cg, "long long %s = _sl_i%d;", iname, id);
-            emit_line(cg, "%s %s = (*(%s *)(void *)sl_arr_at(_sl_it%d, "
-                          "_sl_i%d, sizeof(%s)));",
-                      ec, vname, ec, id, id, ec);
+            loop_bind(cg, elem, vname,
+                      xasprintf("(*(%s *)(void *)sl_arr_at(_sl_it%d, "
+                                "_sl_i%d, sizeof(%s)))", ec, id, id, ec),
+                      own_x);
+            loop_hold_take(cg, elem, eh, vname);
             int loop_am = -1;
             if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
@@ -2171,7 +2260,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             break_pop(cg);
             cg->indent--;
             emit_line(cg, "}");
-            if (it_owned) {
+            if (cg->vars.count > it_base) {
                 emit_scope_drops(cg, it_base);
                 cg->vars.count = it_base;
             }
@@ -2245,6 +2334,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "char *_sl_bt%d = (char *)(%s);", id, iter);
+            /* A fresh str (for c in name()) is the loop's, as a fresh list
+               is (see the list case above). */
+            int st_base = cg->vars.count;
+            if (rc_is_tmp(cg, s->as.for_in.iter, it)) {
+                var_push(cg, xasprintf("_sl_bt%d", id), it);
+                cg->vars.items[cg->vars.count - 1].rc_owned = 1;
+                uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
+            }
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_bt%d[_sl_i%d]; "
                       "_sl_i%d++) {",
@@ -2268,6 +2365,10 @@ void gen_stmt(CG *cg, Stmt *s) {
             break_pop(cg);
             cg->indent--;
             emit_line(cg, "}");
+            if (cg->vars.count > st_base) {
+                emit_scope_drops(cg, st_base);
+                cg->vars.count = st_base;
+            }
             cg->indent--;
             emit_line(cg, "}");
             var_scope_pop(cg);
@@ -2290,15 +2391,19 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "{");
             cg->indent++;
             emit_line(cg, "sl_map *_sl_m%d = %s;", id, iter);
+            int own_k = own_binding(cg, cg->vars.count - 2, s->as.for_in.body, 1);
+            int own_v = own_binding(cg, cg->vars.count - 1, s->as.for_in.body, 1);
             /* A fresh map is the loop's, as a fresh list is (see the list
                case above). */
             int mit_owned = rc_is_tmp(cg, s->as.for_in.iter, it);
-            int mit_base = cg->vars.count;
+            int mit_base = cg->vars.count - (own_k ? 2 : own_v);
             if (mit_owned) {
                 var_push(cg, xasprintf("_sl_m%d", id), it);
                 cg->vars.items[cg->vars.count - 1].rc_owned = 1;
                 uw_register(cg, &cg->vars.items[cg->vars.count - 1]);
             }
+            char *kh = own_k ? NULL : loop_hold_open(cg, k, s->as.for_in.body);
+            char *vh = own_v ? NULL : loop_hold_open(cg, v, s->as.for_in.body);
             emit_line(cg,
                       "for (long long _sl_i%d = 0; _sl_i%d < _sl_m%d->olen; "
                       "_sl_i%d++) {",
@@ -2308,14 +2413,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             emit_line(cg, "long long _sl_slot%d = _sl_m%d->order[_sl_i%d];",
                       id, id, id);
             emit_line(cg, "if (_sl_slot%d < 0) continue;", id);
-            emit_line(cg,
-                      "%s %s = *(%s *)(void *)(_sl_m%d->keys + _sl_slot%d * "
-                      "_sl_m%d->ksz);",
-                      kc, vname, kc, id, id, id);
-            emit_line(cg,
-                      "%s %s = *(%s *)(void *)(_sl_m%d->vals + _sl_slot%d * "
-                      "_sl_m%d->vsz);",
-                      vc, v2name, vc, id, id, id);
+            loop_bind(cg, k, vname,
+                      xasprintf("*(%s *)(void *)(_sl_m%d->keys + _sl_slot%d * "
+                                "_sl_m%d->ksz)", kc, id, id, id), own_k);
+            loop_bind(cg, v, v2name,
+                      xasprintf("*(%s *)(void *)(_sl_m%d->vals + _sl_slot%d * "
+                                "_sl_m%d->vsz)", vc, id, id, id), own_v);
+            loop_hold_take(cg, k, kh, vname);
+            loop_hold_take(cg, v, vh, v2name);
             int loop_am = -1;
             if (loop_block_has_arena(s->as.for_in.body)) {
                 loop_am = cg->tmp_id++;
@@ -2330,7 +2435,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             break_pop(cg);
             cg->indent--;
             emit_line(cg, "}");
-            if (mit_owned) {
+            if (cg->vars.count > mit_base) {
                 emit_scope_drops(cg, mit_base);
                 cg->vars.count = mit_base;
             }
@@ -2385,11 +2490,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                         moved_local = 1;
                     }
                 }
-                if (!moved_local && !expr_is_rc_fresh(s->as.ret.value)) {
+                if (!moved_local && !expr_is_rc_fresh(cg, s->as.ret.value)) {
                     emit_line(cg, "%s((void *)_sl_rv);", rc_retain_fn(cg->cur_ret));
                 }
             } else if (type_is_rc_value(cg, cg->cur_ret)) {
-                if (!expr_is_rc_fresh(s->as.ret.value)) {
+                if (!expr_is_rc_fresh(cg, s->as.ret.value)) {
                     emit_rc_val_op(cg, "_sl_rv", cg->cur_ret, 3);
                 }
             }
@@ -2498,6 +2603,13 @@ void gen_stmt(CG *cg, Stmt *s) {
         int i;
         char **elems = (char **)xmalloc((size_t)n * sizeof(char *));
 
+        /* an arm's channel is read before its value and the arms after it */
+        for (int eff = 0, k = n - 1; k >= 0; k--) {
+            SelectCase *sc = &s->as.select_stmt.cases[k];
+            eff |= hold_expr_eff(cg, sc->val);
+            hold_expr(cg, sc->ch, eff);
+            eff |= hold_expr_eff(cg, sc->ch) | hold_expr_eff(cg, sc->guard);
+        }
         emit_line(cg, "{");
         cg->indent++;
         for (i = 0; i < n; i++) {
@@ -2554,7 +2666,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                         char *rc = xasprintf(
                             "%s%s", rc_publish(cg, elems[i], sv),
                             rc_store_retain(cg, elems[i], sv,
-                                            expr_is_rc_fresh(sc->val)));
+                                            expr_is_rc_fresh(cg, sc->val)));
                         if (rc[0])
                             emit_line(cg, "%s", rc);
                     }
@@ -2639,6 +2751,9 @@ void gen_stmt(CG *cg, Stmt *s) {
            won. */
         for (i = 0; i < n; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
+            /* a temporary channel, NULL when its guard was off */
+            if (sc->ch && rc_is_tmp(cg, sc->ch, infer_type(cg, sc->ch)))
+                emit_line(cg, "sl_release((void *)_sl_selh%d_%d);", id, i);
             if (sc->kind != 1)
                 continue;
             char *rel = rc_store_release_old(cg, elems[i],
@@ -2736,6 +2851,16 @@ void gen_stmt(CG *cg, Stmt *s) {
         int tagged = is_tagged_enum(cg, st);
         EnumDef *ed = tagged ? enum_find_canon(cg, st) : NULL;
         int id = cg->tmp_id++;
+        /* an arm's payload bindings are read out of the scrutinee */
+        if (tagged) {
+            Block **arms = (Block **)xmalloc(sizeof(Block *) *
+                                             (size_t)(ncases + 1));
+            for (int i = 0; i < ncases; i++)
+                arms[i] = s->as.switch_stmt.cases[i].body;
+            arms[ncases] = s->as.switch_stmt.def;
+            hold_over_blocks(cg, s->as.switch_stmt.scrut, arms, ncases + 1);
+            free(arms);
+        }
         char *sv = gen_expr(cg, s->as.switch_stmt.scrut);
         char *svname = xasprintf("_sl_sv%d", id);
         char *endname = xasprintf("_sl_sw_end%d", id);
@@ -2789,6 +2914,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                         emit_line(cg, "%s %s = %s.u.v%d._%d;",
                                   ctype_of(cg, bt), sanitize_ident(bn), svname,
                                   vidx, k);
+                        own_binding(cg, cg->vars.count - 1, sc->body, 0);
                     }
                 }
                 gen_block(cg, sc->body);
@@ -2853,7 +2979,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 char *rc = xasprintf(
                     "%s%s", rc_publish(cg, sig->param_slang[i], sa),
                     rc_store_retain(cg, sig->param_slang[i], sa,
-                                    expr_is_rc_fresh(call->as.call.args[i])));
+                                    expr_is_rc_fresh(cg, call->as.call.args[i])));
                 if (rc[0])
                     emit_line(cg, "%s", rc);
             }
@@ -2938,7 +3064,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *rn = xasprintf("_sl_def_%d_r", d->id);
             emit_line(cg, "%s = %s;", rn, r_c);
             if (!d->recv_by_addr && type_is_rc_managed(cg, d->recv_ty) &&
-                (!d->is_method_expr || !expr_is_rc_fresh(call->as.method.recv))) {
+                (!d->is_method_expr || !expr_is_rc_fresh(cg, call->as.method.recv))) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->recv_ty), rn);
             }
         }
@@ -2956,7 +3082,7 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *an = xasprintf("_sl_def_%d_a%d", d->id, i);
             emit_line(cg, "%s = %s;", an, av);
             if (type_is_rc_managed(cg, d->arg_tys[i]) &&
-                !expr_is_rc_fresh(args[i])) {
+                !expr_is_rc_fresh(cg, args[i])) {
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(d->arg_tys[i]), an);
             }
         }
@@ -3361,7 +3487,7 @@ static void emit_failed_result_err(CG *cg, Expr *scrut, const char *et,
         return;
     char *tv, *tev;
     result_te(et, &tv, &tev);
-    int fresh = expr_is_rc_fresh(scrut);
+    int fresh = expr_is_rc_fresh(cg, scrut);
     if (err_name) {
         VarSym *ev = var_find(cg, err_name);
         if (!ev)
@@ -3448,12 +3574,12 @@ static void gen_if_let(CG *cg, Stmt *s) {
     if (ilv && type_is_rc_managed(cg, inner)) {
         ilv->rc_owned = 1;
         uw_register(cg, ilv);
-        if (!expr_is_rc_fresh(s->as.if_let.expr))
+        if (!expr_is_rc_fresh(cg, s->as.if_let.expr))
             emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.if_let.name));
     } else if (ilv && type_is_rc_value(cg, inner)) {
         ilv->rc_owned = 4;
         uw_register(cg, ilv);
-        if (!expr_is_rc_fresh(s->as.if_let.expr))
+        if (!expr_is_rc_fresh(cg, s->as.if_let.expr))
             emit_rc_val_op(cg, sanitize_ident(s->as.if_let.name), inner, 3);
     }
     gen_stmts(cg, s->as.if_let.then_blk->stmts, s->as.if_let.then_blk->count);
@@ -3480,7 +3606,7 @@ static void gen_if_let(CG *cg, Stmt *s) {
         emit_scope_drops(cg, efrom);
         var_scope_pop(cg);
         cg->indent--;
-    } else if (is_res && expr_is_rc_fresh(s->as.if_let.expr) &&
+    } else if (is_res && expr_is_rc_fresh(cg, s->as.if_let.expr) &&
                (type_is_rc_managed(cg, tev) || type_is_rc_value(cg, tev))) {
         emit_line(cg, "} else {");
         cg->indent++;
@@ -3579,12 +3705,12 @@ static void gen_stmts_impl(CG *cg, Stmt **stmts, int count,
         if (glv && type_is_rc_managed(cg, inner)) {
             glv->rc_owned = 1;
             uw_register(cg, glv);
-            if (!expr_is_rc_fresh(s->as.guard_let.expr))
+            if (!expr_is_rc_fresh(cg, s->as.guard_let.expr))
                 emit_line(cg, "%s((void *)%s);", rc_retain_fn(inner), sanitize_ident(s->as.guard_let.name));
         } else if (glv && type_is_rc_value(cg, inner)) {
             glv->rc_owned = 4;
             uw_register(cg, glv);
-            if (!expr_is_rc_fresh(s->as.guard_let.expr))
+            if (!expr_is_rc_fresh(cg, s->as.guard_let.expr))
                 emit_rc_val_op(cg, sanitize_ident(s->as.guard_let.name), inner, 3);
         }
         gen_stmts_impl(cg, stmts + i + 1, count - i - 1, is_fn_epilogue);
@@ -3610,6 +3736,8 @@ void gen_block(CG *cg, Block *b) {
 
 void gen_fn_body(CG *cg, Block *b) {
     cg->indent++;
+    cg->fn_body = b;
     gen_stmts_impl(cg, b->stmts, b->count, 1);
+    cg->fn_body = NULL;
     cg->indent--;
 }

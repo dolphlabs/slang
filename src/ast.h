@@ -129,6 +129,9 @@ struct Expr {
        returns the temp's name instead of generating it again (a builtin's
        temporary argument, src/codegen/expr.c: gen_call). */
     const char *c_tmp;
+    /* Set where this read of a place must take a reference of its own,
+       since other code runs before its last use (src/codegen/hold.c). */
+    int hold;
     int in_unsafe;
     union {
         /* enum_ty is NULL for an ordinary int literal; the resolve_enum_refs

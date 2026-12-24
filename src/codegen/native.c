@@ -355,6 +355,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
     int has_rc_tmp = 0;
+    hold_exprs(cg, e->as.call.args, nargs, 0);
     for (int i = 0; i < nargs; i++) {
         Expr *arg = e->as.call.args[i];
         const char *at = infer_type(cg, arg);
@@ -365,7 +366,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
             has_rc_tmp = 1;
             break;
         }
-        if (arg->kind != EX_STRING && expr_is_rc_fresh(arg)) {
+        if (arg->kind != EX_STRING && expr_is_rc_fresh(cg, arg)) {
             if (type_is_rc_managed(cg, at) || type_is_rc_value(cg, at)) {
                 has_rc_tmp = 1;
                 break;
@@ -418,7 +419,7 @@ char *native_gen(CG *cg, const char *pkg, const char *fname,
         }
         a = sequence_one(seq_id, i, ctype_of(cg, cast_t), a, &prelude);
         if (e->as.call.args[i]->kind != EX_STRING &&
-            (converted || expr_is_rc_fresh(e->as.call.args[i]))) {
+            (converted || expr_is_rc_fresh(cg, e->as.call.args[i]))) {
             if (type_is_rc_managed(cg, cast_t))
                 sb_append(&rc_epilogue, xasprintf("%s((void *)%s); ",
                                                   rc_release_fn(cast_t), a));

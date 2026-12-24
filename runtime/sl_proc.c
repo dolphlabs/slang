@@ -163,13 +163,14 @@ SL_API sl_res_str_str *sl_proc_cwd(void) {
 
 SL_API sl_opt_str *sl_proc_getenv(const char *name) {
     sl_opt_str *o = (sl_opt_str *)sl_alloc(sizeof(sl_opt_str));
-    const char *v = getenv(name);
+    char *v = sl_env_copy(name);
     if (!v) {
         o->has = false;
         return o;
     }
     o->has = true;
     o->v = sl_strdup(v);
+    free(v);
     return o;
 }
 
@@ -277,12 +278,16 @@ static sl_res_int_str *sl_proc_spawn_impl(sl_arr *argv_arr, sl_arr *env_arr,
     int free_envp = 0;
     int nfds = fds_arr ? (int)fds_arr->len : 0;
     char listen_fds[32];
+    /* until the child has its copy: it is started with this process's own
+       environment, and PATH is searched for argv[0] */
+    sl_env_lock();
     if (env_arr && env_arr->len > 0) {
         int envc = (int)env_arr->len;
         const char **env_items = (const char **)env_arr->data;
         envp = (char **)malloc((size_t)(envc + 2) * sizeof(char *));
         if (!envp) {
             free(argv);
+            sl_env_unlock();
             sl_rt_preempt_enable();
             return sl_proc_err_int("proc.spawn: out of memory");
         }
@@ -303,6 +308,7 @@ static sl_res_int_str *sl_proc_spawn_impl(sl_arr *argv_arr, sl_arr *env_arr,
             envp = (char **)malloc((size_t)(envc + 2) * sizeof(char *));
             if (!envp) {
                 free(argv);
+                sl_env_unlock();
                 sl_rt_preempt_enable();
                 return sl_proc_err_int("proc.spawn: out of memory");
             }
@@ -376,6 +382,7 @@ static sl_res_int_str *sl_proc_spawn_impl(sl_arr *argv_arr, sl_arr *env_arr,
 
     pid_t pid = 0;
     int err = posix_spawnp(&pid, argv[0], &actions, &attr, argv, envp);
+    sl_env_unlock();
 
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
