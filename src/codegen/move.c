@@ -940,6 +940,58 @@ char *rc_store_share(CG *cg, const char *t, const char *parent,
     return xstrdup("");
 }
 
+/* What a store through a pointer of type `t` writes into: a gc struct or a
+   `gc T` box is itself the heap block. What a &mut points at is not known
+   here; an own box reached through an expression is treated the same way,
+   since a shared object may hold it. */
+RcSlotKind rc_slot_of_ptr(CG *cg, const char *t) {
+    char *inner;
+    TypeWrap w = type_wrap(t, &inner);
+    if (w == TW_REFMUT || w == TW_OWN)
+        return RC_SLOT_REF;
+    if (w == TW_GC || (w == TW_NONE && struct_type_is_gc(cg, t)))
+        return RC_SLOT_IN;
+    return RC_SLOT_LOCAL;
+}
+
+/* The heap block a field of `name` (a variable or a dotted path, h.p.q)
+   lives in: that of the nearest pointer on the path, looking outwards
+   through structs held by value. `h.p.s = v` with p a value struct writes
+   into h's block, which other tasks may share; asking only whether p's own
+   struct is a gc struct said no, and the value was freed while in use. */
+RcSlotKind rc_slot_of_name(CG *cg, const char *name, int line, char **parent) {
+    char *left, *right;
+    VarSym *v = var_find(cg, name);
+    const char *t = infer_ident_name(cg, name, line);
+    char *inner;
+    TypeWrap w = type_wrap(t, &inner);
+    *parent = NULL;
+    /* a struct held by value, and an own box, belong to whatever holds
+       them */
+    if (w == TW_OWN || (w == TW_NONE && !struct_type_is_gc(cg, t))) {
+        if (v || !split_dotted(name, &left, &right))
+            return RC_SLOT_LOCAL;
+        return rc_slot_of_name(cg, left, line, parent);
+    }
+    if (v && v->stack)
+        return RC_SLOT_LOCAL; /* the object itself is on this frame */
+    RcSlotKind k = rc_slot_of_ptr(cg, t);
+    if (k == RC_SLOT_IN)
+        *parent = gen_ident_name(cg, name, line);
+    return k;
+}
+
+/* The share barrier for a store into the slot at address `slotp`. */
+char *rc_slot_share(CG *cg, const char *t, RcSlotKind kind, const char *parent,
+                    const char *slotp, const char *val) {
+    if (kind == RC_SLOT_IN)
+        return rc_store_share(cg, t, parent, val);
+    if (kind == RC_SLOT_REF)
+        return xasprintf("if (!sl_rc_slot_is_local(%s)) { %s} ", slotp,
+                         rc_publish(cg, t, val));
+    return xstrdup("");
+}
+
 /* Promote the value unconditionally: it is being handed to another task
    (spawn arguments, chan_send, a select send arm). */
 char *rc_publish(CG *cg, const char *t, const char *val) {

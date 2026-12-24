@@ -1,0 +1,7 @@
+sql ok
+regex ok
+setenv ok
+spawn ok
+tls ok
+parked ok
+watch ok

@@ -909,15 +909,15 @@ static int loop_block_has_arena(Block *b) {
 }
 
 /* The RC side of a store of `val` (already a C temp or expression,
- * evaluated once) into the field slot `*slotp` (an address). `parent` is
- * the heap block the slot lives in (a gc struct, a list, a map), whose
- * sharedness the new value inherits, or NULL for a slot on this frame.
+ * evaluated once) into the field slot `*slotp` (an address). `kind` and
+ * `parent` say what the slot lives in (rc_slot_share, move.c): the new
+ * value inherits a heap block's sharedness.
  * Returns the whole C block; "" when the field type needs no RC. Field
  * stores through an element (xs[i].f = v, m[k].f = v, q[k].f = v) used
  * to be plain C assignments: no reference taken, none dropped. */
 static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
-                            const char *parent, const char *val,
-                            Expr *value) {
+                            RcSlotKind kind, const char *parent,
+                            const char *val, Expr *value) {
     if (!(type_is_rc_managed(cg, ft) || type_is_rc_value(cg, ft)))
         return xstrdup("");
     const char *fc = ctype_of(cg, ft);
@@ -926,7 +926,7 @@ static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
                      fc, val, fc, slotp,
                      rc_store_retain(cg, ft, "_sl_rcv",
                                      expr_is_rc_fresh(value)),
-                     parent ? rc_store_share(cg, ft, parent, "_sl_rcv") : "",
+                     rc_slot_share(cg, ft, kind, parent, "_sl_fp", "_sl_rcv"),
                      rc_store_release_old(cg, ft, "(*_sl_fp)"));
 }
 
@@ -1571,16 +1571,18 @@ void gen_stmt(CG *cg, Stmt *s) {
                     const char *ft = sd->ftypes[fi];
                     char *slot = xasprintf("%s%s%s", b, struct_access(cg, bt),
                                            sanitize_ident(sd->fields[fi]));
-                    /* A gc struct on the heap may be one other tasks can
+                    /* An object on the heap may be one other tasks can
                        see (a pool's waiter); one on this frame's stack
                        cannot. */
-                    VarSym *bv = var_find(cg, left);
-                    int heap = sd->is_gc && (!bv || !bv->stack);
+                    char *parent;
+                    RcSlotKind kind =
+                        rc_slot_of_name(cg, left, s->line, &parent);
                     emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, ft), val);
                     emit_line(cg, "  %s%s%s%s = _sl_rcv; }",
                               rc_store_retain(cg, ft, "_sl_rcv",
                                               expr_is_rc_fresh(s->as.assign.value)),
-                              heap ? rc_store_share(cg, ft, b, "_sl_rcv") : "",
+                              rc_slot_share(cg, ft, kind, parent,
+                                            xasprintf("&%s", slot), "_sl_rcv"),
                               rc_store_release_old(cg, ft, slot), slot);
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
@@ -1670,8 +1672,8 @@ void gen_stmt(CG *cg, Stmt *s) {
                 emit_line(cg, "  %s%s%s*_sl_dp = _sl_rcv; }",
                           rc_store_retain(cg, inner, "_sl_rcv",
                                           expr_is_rc_fresh(s->as.assign.value)),
-                          w == TW_GC ? rc_store_share(cg, inner, "_sl_dp", "_sl_rcv")
-                                     : "",
+                          rc_slot_share(cg, inner, rc_slot_of_ptr(cg, pt),
+                                        "_sl_dp", "_sl_dp", "_sl_rcv"),
                           rc_store_release_old(cg, inner, "(*_sl_dp)"));
                 break;
             }
@@ -1753,7 +1755,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                         mid[0] ? "." : "",
                         mid[0] ? sanitize_ident(sd->fields[fi]) : "");
                     char *mstore = rc_field_store(
-                        cg, ft, xasprintf("&%s", mslot), mb, val,
+                        cg, ft, xasprintf("&%s", mslot), RC_SLOT_IN, mb, val,
                         s->as.assign.value);
                     if (!mstore[0])
                         mstore = xasprintf("%s = %s;", mslot, val);
@@ -1790,7 +1792,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                         mid[0] ? "." : "",
                         mid[0] ? sanitize_ident(sd->fields[fi]) : "");
                     char *astore = rc_field_store(
-                        cg, ft, xasprintf("&%s", aslot), lb, val,
+                        cg, ft, xasprintf("&%s", aslot), RC_SLOT_IN, lb, val,
                         s->as.assign.value);
                     if (astore[0])
                         emit_line(cg, "%s%s", prelude.data, astore);
@@ -1799,40 +1801,42 @@ void gen_stmt(CG *cg, Stmt *s) {
                     break;
                 }
             }
-            char *b = gen_expr(cg, tgt->as.field.base);
+            /* The pointer nearest the slot: the base itself, or the one
+             * holding the value structs in between (x().p.f = v, with p by
+             * value). It is evaluated once, before the value. */
+            Expr *root = tgt->as.field.base;
+            char *path = xstrdup(sanitize_ident(sd->fields[fi]));
+            while (root->kind == EX_FIELD &&
+                   !strcmp(struct_access(cg, infer_type(cg, root)), ".")) {
+                path = xasprintf("%s.%s", sanitize_ident(root->as.field.name),
+                                 path);
+                root = root->as.field.base;
+            }
+            const char *rootT = infer_type(cg, root);
+            int arrow = strcmp(struct_access(cg, rootT), ".") != 0;
+            char *b = gen_expr(cg, root);
             const char *se6 = expect_push(cg, sd->ftypes[fi]);
             char *val = maybe_cast(cg, sd->ftypes[fi], vt,
                                    gen_expr(cg, s->as.assign.value));
             cg->expect = se6;
             move_consume(cg, s->as.assign.value);
-            {
-                const char *ft = sd->ftypes[fi];
-                int arrow = strcmp(struct_access(cg, bt), ".") != 0;
-                /* The base once, before the value (a gc struct pointer);
-                   a by-value base is an lvalue whose address is taken. */
-                char *gstore =
-                    arrow ? rc_field_store(
-                                cg, ft,
-                                xasprintf("&_sl_fb->%s",
-                                          sanitize_ident(sd->fields[fi])),
-                                sd->is_gc ? "_sl_fb" : NULL, val,
-                                s->as.assign.value)
-                          : rc_field_store(
-                                cg, ft,
-                                xasprintf("&(%s).%s", b,
-                                          sanitize_ident(sd->fields[fi])),
-                                NULL, val, s->as.assign.value);
-                if (gstore[0]) {
-                    if (arrow)
-                        emit_line(cg, "{ %s _sl_fb = %s; %s }",
-                                  ctype_of(cg, bt), b, gstore);
-                    else
-                        emit_line(cg, "%s", gstore);
-                    break;
-                }
-            }
-            emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
-                      sanitize_ident(sd->fields[fi]), val);
+            const char *ft = sd->ftypes[fi];
+            char *slot = arrow ? xasprintf("_sl_fb->%s", path)
+                               : xasprintf("(%s).%s", b, path);
+            RcSlotKind kind = rc_slot_of_ptr(cg, rootT);
+            char *parent = xstrdup("_sl_fb");
+            if (root->kind == EX_IDENT)
+                kind = rc_slot_of_name(cg, root->as.ident.name, s->line,
+                                       &parent);
+            char *gstore = rc_field_store(cg, ft, xasprintf("&%s", slot), kind,
+                                          parent, val, s->as.assign.value);
+            if (!gstore[0])
+                gstore = xasprintf("%s = %s;", slot, val);
+            if (arrow)
+                emit_line(cg, "{ %s _sl_fb = %s; %s }", ctype_of(cg, rootT), b,
+                          gstore);
+            else
+                emit_line(cg, "%s", gstore);
             break;
         }
         /* index target: xs[i] = v, b[i] = v, or m[k] = v */

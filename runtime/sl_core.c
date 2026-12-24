@@ -1506,6 +1506,19 @@ static inline int sl_rt_on_task_stack(const sl_task *t) {
     return sp >= lo && sp < lo + t->stack_size;
 }
 
+/* Whether `slot` lies on the running task's own stack. A store through a
+ * `&mut` cannot see what its slot belongs to: a local of some caller, which
+ * no other task can reach, or a field inside a heap object that may be
+ * shared (`h.p.set(s)`, `f(&mut h.p)`), whose new value must then be on
+ * shared counts too. Only the first is worth the cheap answer, so anything
+ * not on this stack counts as reachable: that costs atomic counts at worst,
+ * while the other mistake frees a value in use. */
+SL_API int sl_rc_slot_is_local(const void *slot) {
+    const sl_task *t = sl_rt_cur();
+    if (!t || !t->stack_base) return 0;
+    return (uintptr_t)slot - (uintptr_t)t->stack_base < t->stack_size;
+}
+
 /* Grow the current task's stack to at least `want` bytes before a
  * native chain that has no slang checkpoint of its own to trigger
  * growth from. Callers pass the size their library actually needs:

@@ -1,14 +1,26 @@
-str produced 710 consumed 1420 sunk 710
-str pushed 710 mapped 710 slotted 18 read 600
-box produced 243670 consumed 487340 sunk 243670
-box pushed 243670 mapped 243670 slotted 6170 read 600
-list produced 870 consumed 1740 sunk 870
-list pushed 870 mapped 870 slotted 22 read 600
-map produced 243440 consumed 486880 sunk 243440
-map pushed 243440 mapped 243440 slotted 6164 read 600
-opt produced 243670 consumed 487340 sunk 243670
-opt pushed 243670 mapped 243670 slotted 6170 read 600
-result produced 243670 consumed 487340 sunk 243670
-result pushed 243670 mapped 243670 slotted 6170 read 600
-pair produced 243830 consumed 487660 sunk 243830
-pair pushed 243830 mapped 243830 slotted 6174 read 600
+str produced 9284 consumed 844 sunk 422
+str pushed 424 mapped 422 slotted 54 read 5100
+box produced 3199460 consumed 290860 sunk 145430
+box pushed 145431 mapped 145430 slotted 18318 read 5100
+list produced 11396 consumed 1036 sunk 518
+list pushed 521 mapped 518 slotted 66 read 5100
+map produced 3196512 consumed 290592 sunk 145296
+map pushed 145298 mapped 145296 slotted 18300 read 5100
+opt produced 3199460 consumed 290860 sunk 145430
+opt pushed 145431 mapped 145430 slotted 18318 read 5100
+result produced 3199460 consumed 290860 sunk 145430
+result pushed 145431 mapped 145430 slotted 18318 read 5100
+pair produced 3201572 consumed 291052 sunk 145526
+pair pushed 145528 mapped 145526 slotted 18330 read 5100
+bytes produced 216260 consumed 19660 sunk 9830
+bytes pushed 9930 mapped 9830 slotted 1230 read 5100
+enum produced 1608486 consumed 146226 sunk 73113
+enum pushed 73115 mapped 73113 slotted 18360 read 5100
+gcbox produced 3201572 consumed 291052 sunk 145526
+gcbox pushed 145528 mapped 145526 slotted 18330 read 5100
+native produced 18568 consumed 1688 sunk 844
+native pushed 848 mapped 844 slotted 108 read 5100
+gstr produced 63360 consumed 5760 sunk 2880
+gstr pushed 2910 mapped 2880 slotted 360 read 5100
+gbytes produced 175296 consumed 15936 sunk 7968
+gbytes pushed 8051 mapped 7968 slotted 996 read 5100
