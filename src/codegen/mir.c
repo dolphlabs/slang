@@ -32,11 +32,33 @@ typedef struct {
     int loopcap;
     int loop_depth;
     int block_depth;
+    int scope;
     int next_defer_id;
     MirDefer *defers;
     int ndefers;
     int defer_cap;
 } Lower;
+
+/* Names declared from here to scope_close are gone after it. */
+static void scope_open(Lower *L) {
+    MirFn *fn = L->fn;
+    fn->scopes = (int *)xrealloc(fn->scopes,
+                                 (size_t)(fn->nscopes + 1) * sizeof(int));
+    fn->scopes[fn->nscopes] = L->scope;
+    L->scope = fn->nscopes++;
+}
+
+static void scope_close(Lower *L) { L->scope = L->fn->scopes[L->scope]; }
+
+static void block_in(Lower *L) {
+    L->block_depth++;
+    scope_open(L);
+}
+
+static void block_out(Lower *L) {
+    L->block_depth--;
+    scope_close(L);
+}
 
 static MirPlace *pl_local(const char *name) {
     MirPlace *p = (MirPlace *)xmalloc(sizeof(MirPlace));
@@ -140,6 +162,7 @@ static int sealed(Lower *L) {
 static void set_term(Lower *L, MirTerm t) {
     if (sealed(L))
         return;
+    t.scope = L->scope;
     L->fn->blocks[L->cur].term = t;
 }
 
@@ -167,6 +190,7 @@ static void emit_if(Lower *L, MirPlace *cond, int then_bb, int else_bb,
 static void push_stmt(Lower *L, MirStmt *s) {
     if (sealed(L))
         return;
+    s->scope = L->scope;
     MirBlock *b = &L->fn->blocks[L->cur];
     if (b->nstmts == b->cap) {
         b->cap = b->cap ? b->cap * 2 : 8;
@@ -186,6 +210,7 @@ static void add_local(Lower *L, const char *name, const char *ty) {
     fn->locals[fn->nlocals].name = xstrdup(name);
     fn->locals[fn->nlocals].ty = ty;
     fn->locals[fn->nlocals].inner_scope = (L->block_depth > 0);
+    fn->locals[fn->nlocals].scope = L->scope;
     fn->nlocals++;
 }
 
@@ -329,6 +354,7 @@ static void mir_push_defer(Lower *L, MirDefer md) {
 static void mir_add_defer_slot(Lower *L, const char *name, const char *ty) {
     add_local(L, name, ty);
     L->fn->locals[L->fn->nlocals - 1].inner_scope = 0;
+    L->fn->locals[L->fn->nlocals - 1].scope = 0;
     var_push(L->cg, name, ty);
 }
 
@@ -453,9 +479,9 @@ static void lower_stmt(Lower *L, Stmt *s) {
         emit_if(L, cond, then_bb, else_bb, s->line);
         L->cur = then_bb;
         var_scope_push(L->cg);
-        L->block_depth++;
+        block_in(L);
         lower_block(L, s->as.if_stmt.then_blk);
-        L->block_depth--;
+        block_out(L);
         var_scope_pop(L->cg);
         mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
         emit_goto(L, join, s->line);
@@ -463,9 +489,9 @@ static void lower_stmt(Lower *L, Stmt *s) {
         L->cur = else_bb;
         if (s->as.if_stmt.else_blk) {
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             lower_block(L, s->as.if_stmt.else_blk);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
         }
         mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
@@ -488,10 +514,10 @@ static void lower_stmt(Lower *L, Stmt *s) {
         push_loop(L, hdr, exit);
         var_scope_push(L->cg);
         L->loop_depth++;
-        L->block_depth++;
+        block_in(L);
         lower_stmts(L, s->as.while_stmt.body->stmts,
                     s->as.while_stmt.body->count);
-        L->block_depth--;
+        block_out(L);
         L->loop_depth--;
         var_scope_pop(L->cg);
         pop_loop(L);
@@ -500,6 +526,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         return;
     }
     case ST_FOR: {
+        scope_open(L);
         add_local(L, s->as.for_stmt.name, "int");
         var_scope_push(L->cg);
         var_push(L->cg, s->as.for_stmt.name, "int");
@@ -523,10 +550,10 @@ static void lower_stmt(Lower *L, Stmt *s) {
         push_loop(L, inc, exit);
         var_scope_push(L->cg);
         L->loop_depth++;
-        L->block_depth++;
+        block_in(L);
         lower_stmts(L, s->as.for_stmt.body->stmts,
                     s->as.for_stmt.body->count);
-        L->block_depth--;
+        block_out(L);
         L->loop_depth--;
         var_scope_pop(L->cg);
         pop_loop(L);
@@ -538,6 +565,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         emit_assign(L, pl_local(s->as.for_stmt.name), rv_expr(plus), s->line);
         emit_goto(L, hdr, s->line);
         L->cur = exit;
+        scope_close(L);
         var_scope_pop(L->cg);
         return;
     }
@@ -545,6 +573,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         const char *it = infer_type(L->cg, s->as.for_in.iter);
         const char *n1, *n2;
         var_scope_push(L->cg);
+        scope_open(L);
         if (for_in_types(it, s->as.for_in.name2 != NULL, &n1, &n2)) {
             var_push(L->cg, s->as.for_in.name, n1);
             if (n2)
@@ -576,14 +605,15 @@ static void lower_stmt(Lower *L, Stmt *s) {
         push_loop(L, hdr, exit);
         var_scope_push(L->cg);
         L->loop_depth++;
-        L->block_depth++;
+        block_in(L);
         lower_block(L, s->as.for_in.body);
-        L->block_depth--;
+        block_out(L);
         L->loop_depth--;
         var_scope_pop(L->cg);
         pop_loop(L);
         emit_goto(L, hdr, s->line);
         L->cur = exit;
+        scope_close(L);
         var_scope_pop(L->cg);
         return;
     }
@@ -658,7 +688,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         int base_n = L->ndefers;
         L->cur = else_bb;
         var_scope_push(L->cg);
-        L->block_depth++;
+        block_in(L);
         /* `else let e = err_of(r)` binds e for the whole else block, so
            this pass has to know about it too -- escape and move
            both declare it before walking the body, and MIR was the
@@ -677,7 +707,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
             var_push(L->cg, s->as.guard_let.err_name, gtev);
         }
         lower_block(L, s->as.guard_let.body);
-        L->block_depth--;
+        block_out(L);
         var_scope_pop(L->cg);
         L->ndefers = base_n;
         L->cur = ok_bb;
@@ -711,7 +741,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         emit_if(L, cond, then_bb, else_bb, s->line);
         L->cur = then_bb;
         var_scope_push(L->cg);
-        L->block_depth++;
+        block_in(L);
         if (inner) {
             add_local(L, s->as.if_let.name, inner);
             var_redecl_check(L->cg, s->as.if_let.name, s->line);
@@ -720,7 +750,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
                         lower_rvalue(L, s->as.if_let.expr), s->line);
         }
         lower_block(L, s->as.if_let.then_blk);
-        L->block_depth--;
+        block_out(L);
         var_scope_pop(L->cg);
         mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
         emit_goto(L, join, s->line);
@@ -728,7 +758,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         L->cur = else_bb;
         if (s->as.if_let.else_blk) {
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             if (s->as.if_let.err_name && tev) {
                 int eline = s->as.if_let.err_line ? s->as.if_let.err_line
                                                   : s->line;
@@ -737,7 +767,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
                 var_push(L->cg, s->as.if_let.err_name, tev);
             }
             lower_block(L, s->as.if_let.else_blk);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
         }
         mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
@@ -881,9 +911,9 @@ static void lower_stmt(Lower *L, Stmt *s) {
         return;
     }
     case ST_UNSAFE:
-        L->block_depth++;
+        block_in(L);
         lower_block(L, s->as.unsafe_blk.body);
-        L->block_depth--;
+        block_out(L);
         return;
     case ST_SELECT: {
         /* Every arm's channel (and a send arm's value) is evaluated
@@ -911,7 +941,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
             L->cur = arm;
             L->ndefers = base_n;
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             if (sc->bind) {
                 const char *ct = infer_type(L->cg, sc->ch);
                 char *elem = chan_elem(ct);
@@ -921,7 +951,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
                 var_push(L->cg, sc->bind, ot);
             }
             lower_block(L, sc->body);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
             mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
             emit_goto(L, join, sc->line);
@@ -931,9 +961,9 @@ static void lower_stmt(Lower *L, Stmt *s) {
             L->cur = d;
             L->ndefers = base_n;
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             lower_block(L, s->as.select_stmt.def);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
             mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
             emit_goto(L, join, s->line);
@@ -974,7 +1004,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
             L->ndefers = base_n;
             push_switch(L, join, base_n);
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             if (ed && sc->nbindings > 0) {
                 int vidx = (int)sc->vals[0]->as.int_lit.value;
                 for (int k = 0; k < sc->nbindings; k++) {
@@ -989,7 +1019,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
                 }
             }
             lower_block(L, sc->body);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
             {
                 LoopFrame *sw = &L->loops[L->nloops - 1];
@@ -1008,9 +1038,9 @@ static void lower_stmt(Lower *L, Stmt *s) {
             L->ndefers = base_n;
             push_switch(L, join, base_n);
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             lower_block(L, s->as.switch_stmt.def);
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
             {
                 LoopFrame *sw = &L->loops[L->nloops - 1];
@@ -1064,7 +1094,7 @@ static MirRvalue *lower_switch_value(Lower *L, Expr *e) {
         int pushed = 0;
         if (ed && sc->nbindings > 0) {
             var_scope_push(L->cg);
-            L->block_depth++;
+            block_in(L);
             pushed = 1;
             int vidx = (int)sc->vals[0]->as.int_lit.value;
             for (int k = 0; k < sc->nbindings; k++) {
@@ -1080,7 +1110,7 @@ static MirRvalue *lower_switch_value(Lower *L, Expr *e) {
         }
         emit_assign(L, pl_local(tmp), lower_rvalue(L, sc->value), e->line);
         if (pushed) {
-            L->block_depth--;
+            block_out(L);
             var_scope_pop(L->cg);
         }
         pop_loop(L);
@@ -1121,6 +1151,7 @@ static MirFn *lower_fn(CG *cg, const char *pkg, const char *name, Block *body,
     memset(&L, 0, sizeof(L));
     L.cg = cg;
     L.fn = fn;
+    scope_open(&L);
     L.cur = new_bb(&L);
     var_scope_reset(cg);
     var_scope_push(cg);

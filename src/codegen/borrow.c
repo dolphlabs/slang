@@ -28,7 +28,23 @@ typedef struct {
     int *def;
     int *loc_ht;
     int loc_ht_mask;
+    int *same;     /* per local: the one before it of the same name, or -1 */
+    int cur_scope; /* the scope of what is being looked at */
+    int *replaced; /* per parameter: does the body store over it, or part of
+                      it? Then it no longer holds what the caller passed */
+    int more;      /* `replaced` changed: go round again */
 } BK;
+
+/* The path of a loan of a variable that points to an object (a gc struct, a
+ * gc box) taken by a reference into that object. The variable's count is
+ * what keeps the object, so while the reference is in use the variable must
+ * not be stored to; what the object's fields do is their own business. */
+#define PIN "@"
+
+/* Who borrows what a reference made and used within one statement does. */
+#define USE_BORROWER "_sl_use"
+#define RET_BORROWER "_sl_ret"
+#define NEW_BORROWER "_sl_new"
 
 static unsigned long long bk_hash(const char *s) {
     unsigned long long h = 1469598103934665603ULL;
@@ -37,24 +53,52 @@ static unsigned long long bk_hash(const char *s) {
     return h;
 }
 
+static int scope_within(BK *bk, int scope, int outer) {
+    while (scope != outer && scope)
+        scope = bk->fn->scopes[scope];
+    return scope == outer;
+}
+
+/* Two locals of one name live in different blocks. loc_key names the one in
+ * scope: the name itself if it is the only one, or followed by \x01 and its
+ * index. loc_idx takes either form. */
 static int loc_idx(BK *bk, const char *name) {
     MirFn *fn = bk->fn;
-    if (!bk->loc_ht) {
-        for (int i = fn->nlocals - 1; i >= 0; i--) {
-            if (!strcmp(fn->locals[i].name, name))
-                return i;
-        }
-        return -1;
-    }
+    const char *at = strchr(name, '\x01');
+    if (at)
+        return atoi(at + 1);
     int slot = (int)(bk_hash(name) & (unsigned long long)bk->loc_ht_mask);
-    for (;;) {
+    for (;; slot = (slot + 1) & bk->loc_ht_mask) {
         int idx = bk->loc_ht[slot];
         if (idx < 0)
             return -1;
-        if (!strcmp(fn->locals[idx].name, name))
-            return idx;
-        slot = (slot + 1) & bk->loc_ht_mask;
+        if (strcmp(fn->locals[idx].name, name))
+            continue;
+        for (int i = idx; i >= 0; i = bk->same[i])
+            if (scope_within(bk, bk->cur_scope, fn->locals[i].scope))
+                return i;
+        return idx;
     }
+}
+
+static const char *loc_key(BK *bk, const char *name) {
+    int i = loc_idx(bk, name);
+    if (i < 0 || strchr(name, '\x01'))
+        return name;
+    if (bk->same[i] < 0) {
+        int last = 1;
+        for (int k = i + 1; last && k < bk->nlocs; k++)
+            last = bk->same[k] != i;
+        if (last)
+            return name;
+    }
+    return xasprintf("%s\x01%d", name, i);
+}
+
+/* The name as written. */
+static const char *shown(const char *key) {
+    size_t n = strcspn(key, "\x01");
+    return key[n] ? xasprintf("%.*s", (int)n, key) : key;
 }
 
 static const char *local_ty(BK *bk, const char *name) {
@@ -144,6 +188,7 @@ static int path_overlap(const char *a, const char *b) {
 
 static char *disp_place(const char *root, const char *path) {
     path = path_of(path);
+    root = shown(root);
     if (!path[0])
         return xstrdup(root);
     return xasprintf("%s.%s", root, path);
@@ -153,6 +198,8 @@ static void ls_add(LoanSet *s, const char *root, const char *path,
                    const char *borrower, int mut, int line) {
     int i;
     path = path_of(path);
+    if (!strcmp(path, PIN))
+        mut = 0;
     for (i = 0; i < s->n; i++) {
         if (strcmp(s->items[i].root, root) ||
             !path_eq(s->items[i].path, path))
@@ -193,7 +240,8 @@ static void ls_kill_borrower(LoanSet *s, const char *name) {
 static void ls_kill_temps(LoanSet *s) {
     int i = 0;
     while (i < s->n) {
-        if (!s->items[i].borrower) {
+        if (!s->items[i].borrower ||
+            !strcmp(s->items[i].borrower, USE_BORROWER)) {
             s->items[i] = s->items[s->n - 1];
             s->n--;
             continue;
@@ -250,7 +298,7 @@ static void check_borrow(BK *bk, const char *root, const char *path, int mut,
                          int line) {
     int i;
     char *here;
-    if (!root || skip_gc(bk, root))
+    if (!root || (*path_of(path) && skip_gc(bk, root)))
         return;
     here = disp_place(root, path);
     for (i = 0; i < bk->cur.n; i++) {
@@ -273,10 +321,19 @@ static void check_borrow(BK *bk, const char *root, const char *path, int mut,
     }
 }
 
+static void param_replaced(BK *bk, const char *root) {
+    int i = loc_idx(bk, root);
+    if (i < 0 || !bk->is_param[i] || bk->replaced[i])
+        return;
+    bk->replaced[i] = 1;
+    bk->more = 1;
+}
+
 static void check_write(BK *bk, const char *root, const char *path, int line) {
     int i;
-    if (!root || skip_gc(bk, root))
+    if (!root || (*path_of(path) && skip_gc(bk, root)))
         return;
+    param_replaced(bk, root);
     for (i = 0; i < bk->cur.n; i++) {
         Loan *l = &bk->cur.items[i];
         if (strcmp(l->root, root) || !path_overlap(l->path, path))
@@ -352,18 +409,18 @@ static const char *place_ty(BK *bk, MirPlace *p) {
     return NULL;
 }
 
-static const char *place_base(MirPlace *p) {
+static const char *place_base(BK *bk, MirPlace *p) {
     if (!p)
         return NULL;
     switch (p->kind) {
     case MP_LOCAL:
-        return p->as.local;
+        return loc_key(bk, p->as.local);
     case MP_FIELD:
-        return place_base(p->as.field.base);
+        return place_base(bk, p->as.field.base);
     case MP_DEREF:
-        return place_base(p->as.deref);
+        return place_base(bk, p->as.deref);
     case MP_INDEX:
-        return place_base(p->as.index.base);
+        return place_base(bk, p->as.index.base);
     }
     return NULL;
 }
@@ -411,7 +468,7 @@ static char *fields_of(MirPlace *p) {
 }
 
 static void access_place(BK *bk, MirPlace *p, int write, int moving, int line) {
-    const char *base = place_base(p);
+    const char *base = place_base(bk, p);
     char *path;
     if (!base)
         return;
@@ -476,9 +533,172 @@ static const char *place_shared_ref_base(BK *bk, MirPlace *p) {
     return NULL;
 }
 
+static char *place_text(MirPlace *p) {
+    switch (p->kind) {
+    case MP_LOCAL:
+        return xstrdup(p->as.local);
+    case MP_FIELD:
+        return xasprintf("%s.%s", place_text(p->as.field.base),
+                         p->as.field.field);
+    case MP_DEREF:
+        return xasprintf("*%s", place_text(p->as.deref));
+    case MP_INDEX: {
+        Expr *i = p->as.index.index;
+        char *b = place_text(p->as.index.base);
+        if (i && i->kind == EX_IDENT)
+            return xasprintf("%s[%s]", b, i->as.ident.name);
+        if (i && i->kind == EX_INT)
+            return xasprintf("%s[%lld]", b, (long long)i->as.int_lit.value);
+        return xasprintf("%s[i]", b);
+    }
+    }
+    return NULL;
+}
+
+static int is_object(BK *bk, const char *t) {
+    char *inner = NULL;
+    return t && (type_wrap(t, &inner) == TW_GC || struct_type_is_gc(bk->cg, t));
+}
+
+/* Is the variable or field at `p` one that only this function can store to,
+ * so that an object it holds stays while nothing here replaces it? A local
+ * is, and so is what a caller lent as a shared reference to an object: the
+ * call holds that. A field of an object, an element of a list and what is
+ * behind any other reference are not: code that reaches them another way may
+ * store there and free what they held. `ret`: the reference is returned at
+ * once, so nothing runs that could.
+ *
+ * *bad is set to a place `p` reads an object out of that is not. */
+static int place_owned(BK *bk, MirPlace *p, int ret, MirPlace **bad) {
+    MirPlace *b;
+    const char *t;
+    char *in = NULL;
+    int owned, deref = p->kind == MP_DEREF;
+    switch (p->kind) {
+    case MP_FIELD:
+        b = p->as.field.base;
+        break;
+    case MP_DEREF:
+        b = p->as.deref;
+        break;
+    case MP_INDEX:
+        b = p->as.index.base;
+        break;
+    default:
+        return 1;
+    }
+    owned = place_owned(bk, b, ret, bad);
+    t = place_ty(bk, b);
+    if (!t)
+        return owned;
+    switch (type_wrap(t, &in)) {
+    case TW_REF:
+        t = in;
+        owned = is_object(bk, t);
+        if (deref)
+            return owned;
+        break;
+    case TW_REFMUT:
+        t = in;
+        owned = ret && is_object(bk, t);
+        if (deref)
+            return owned;
+        break;
+    case TW_RAW:
+    case TW_RAWMUT:
+    case TW_PTR:
+        return 1; /* unsafe code's to get right */
+    case TW_OWN:
+        t = in;
+        if (deref)
+            return owned;
+        break;
+    default:
+        break;
+    }
+    if (is_object(bk, t)) {
+        if (deref && struct_type_is_gc(bk->cg, t))
+            return owned;
+        if (!owned && !*bad) {
+            *bad = b;
+            if (wrap_is_ref(place_ty(bk, b), NULL)) {
+                MirPlace *d = (MirPlace *)xmalloc(sizeof *d);
+                memset(d, 0, sizeof *d);
+                d->kind = MP_DEREF;
+                d->as.deref = b;
+                *bad = d;
+            }
+        }
+        return 0;
+    }
+    return p->kind == MP_INDEX ? 0 : owned;
+}
+
+static void refuse_ref(const char *what, int ret, int line) {
+    if (ret)
+        cg_error(line,
+                 "cannot return a reference into '%s': other code can "
+                 "replace it, which frees what the reference points to; "
+                 "return '%s' itself, or a copy of what is needed",
+                 what, what);
+    cg_error(line,
+             "cannot keep a reference into '%s': other code can replace it, "
+             "which frees what the reference points to; bind it to a "
+             "variable first (`let v = %s;`) and borrow from that",
+             what, what);
+}
+
+static void refuse_tmp(int ret, int line) {
+    if (ret)
+        cg_error(line,
+                 "cannot return a reference into a temporary: it is gone "
+                 "when the function returns");
+    cg_error(line,
+             "cannot keep a reference into a temporary: it is freed while "
+             "the reference is in use; bind it to a variable first (`let v "
+             "= ...;`) and borrow from that");
+}
+
+static int is_ret(const char *dest) {
+    return dest && !strcmp(dest, RET_BORROWER);
+}
+
+/* `dest` keeps a reference to `p`: refuse it if what holds the object `p`
+ * is in could go meanwhile. */
+static void check_kept(BK *bk, MirPlace *p, const char *dest, int line) {
+    MirPlace *bad = NULL;
+    const char *base = place_base(bk, p);
+    if (!base || loc_idx(bk, base) < 0)
+        return;
+    int owned = place_owned(bk, p, is_ret(dest), &bad);
+    /* a reference to a variable that names an object is one to the object,
+       as far as whoever is given it can tell. A deferred call's receiver is
+       read when it runs, so it is not. */
+    if (!bad && !owned && is_object(bk, place_ty(bk, p)) &&
+        strncmp(dest, "_def_", 5))
+        bad = p;
+    if (bad)
+        refuse_ref(place_text(bad), is_ret(dest), line);
+}
+
+/* The loan `dest` holds for a reference to `p`, or into the object there. */
+static void add_loan(BK *bk, MirPlace *p, int into, int mut, const char *dest,
+                     int line) {
+    const char *base = place_base(bk, p);
+    int deep = place_deep(p);
+    if (skip_gc(bk, base)) {
+        if (into || deep)
+            ls_add(&bk->cur, base, PIN, dest, 0, line);
+        else
+            ls_add(&bk->cur, base, "", dest, mut, line);
+        return;
+    }
+    ls_add(&bk->cur, base, fields_of(p), dest, mut, line);
+}
+
 static void borrow_place(BK *bk, MirPlace *p, int mut, const char *dest,
                          int line) {
-    const char *base = place_base(p);
+    const char *base = place_base(bk, p);
     char *path;
     if (!base)
         return;
@@ -491,15 +711,20 @@ static void borrow_place(BK *bk, MirPlace *p, int mut, const char *dest,
                      "instead",
                      disp_place(base, fields_of(p)), sref);
     }
-    if (skip_gc(bk, base))
-        return;
+    if (dest)
+        check_kept(bk, p, dest, line);
     if (local_is_ref(bk, base)) {
         copy_loans(bk, base, dest, mut, line);
         return;
     }
+    /* a reference into an object given to a call: the call holds it */
+    if (!dest && place_deep(p) && skip_gc(bk, base))
+        return;
     path = fields_of(p);
     check_borrow(bk, base, path, mut, line);
-    ls_add(&bk->cur, base, path, dest, mut, line);
+    if (mut && (!place_deep(p) || !skip_gc(bk, base)))
+        param_replaced(bk, base);
+    add_loan(bk, p, 0, mut, dest, line);
 }
 
 static void mark_name(BK *bk, const char *name, int isdef) {
@@ -516,7 +741,7 @@ static void mark_place(BK *bk, MirPlace *p, int isdef) {
     const char *base;
     if (!p)
         return;
-    base = place_base(p);
+    base = place_base(bk, p);
     if (!base)
         return;
     if (isdef && !place_deep(p))
@@ -620,6 +845,7 @@ static void mark_rvalue(BK *bk, MirRvalue *r) {
 static void mark_stmt(BK *bk, MirStmt *s) {
     memset(bk->use, 0, (size_t)bk->nlocs * sizeof(int));
     memset(bk->def, 0, (size_t)bk->nlocs * sizeof(int));
+    bk->cur_scope = s->scope;
     if (s->dest)
         mark_place(bk, s->dest, 1);
     mark_rvalue(bk, s->src);
@@ -628,6 +854,12 @@ static void mark_stmt(BK *bk, MirStmt *s) {
 static void mark_term(BK *bk, MirTerm *t) {
     memset(bk->use, 0, (size_t)bk->nlocs * sizeof(int));
     memset(bk->def, 0, (size_t)bk->nlocs * sizeof(int));
+    bk->cur_scope = t->scope;
+    if (t->kind == MT_FOR_IN) {
+        mark_name(bk, t->name, 1);
+        if (t->name2)
+            mark_name(bk, t->name2, 1);
+    }
     if (t->cond)
         mark_place(bk, t->cond, 0);
     mark_rvalue(bk, t->ret);
@@ -700,9 +932,12 @@ static void compute_liveness(BK *bk) {
                 changed = 1;
             }
             mark_term(bk, &bb->term);
-            for (i = 0; i < nl; i++)
+            for (i = 0; i < nl; i++) {
+                if (bk->def[i])
+                    tmp[i] = 0;
                 if (bk->use[i])
                     tmp[i] = 1;
+            }
             for (i = bb->nstmts - 1; i >= 0; i--) {
                 mark_stmt(bk, bb->stmts[i]);
                 for (s = 0; s < nl; s++) {
@@ -732,9 +967,12 @@ static void kill_dead(BK *bk, int bbi, int after) {
     bits = (unsigned char *)xmalloc((size_t)nl);
     memcpy(bits, bk->live_out + bbi * nl, (size_t)nl);
     mark_term(bk, &bb->term);
-    for (i = 0; i < nl; i++)
+    for (i = 0; i < nl; i++) {
+        if (bk->def[i])
+            bits[i] = 0;
         if (bk->use[i])
             bits[i] = 1;
+    }
     for (i = bb->nstmts - 1; i > after; i--) {
         mark_stmt(bk, bb->stmts[i]);
         for (s = 0; s < nl; s++) {
@@ -748,7 +986,7 @@ static void kill_dead(BK *bk, int bbi, int after) {
     while (i < bk->cur.n) {
         Loan *l = &bk->cur.items[i];
         int idx;
-        if (!l->borrower) {
+        if (!l->borrower || !strcmp(l->borrower, USE_BORROWER)) {
             bk->cur.items[i] = bk->cur.items[bk->cur.n - 1];
             bk->cur.n--;
             continue;
@@ -841,7 +1079,7 @@ static FuncSig *call_sig_of(BK *bk, Expr *e, int *self_off, char **recv) {
             FuncSig *sig = sig_find_in(bk->cg, pkg, right);
             return sig ? sig : generic_call_sig(bk->cg, pkg, right, e);
         }
-        *recv = left;
+        *recv = (char *)loc_key(bk, left);
         *self_off = 1;
         {
             const char *rt = local_ty(bk, left);
@@ -859,17 +1097,54 @@ static FuncSig *call_sig_of(BK *bk, Expr *e, int *self_off, char **recv) {
     }
 }
 
-/* Can a value of this type name something borrowed: a reference, or a
- * struct with one among its fields? */
+/* Can a value of this type name something borrowed: a reference, a struct
+ * with one among its fields, or an opt, result, list or map of these? */
 static int holds_ref(BK *bk, const char *t) {
     StructDef *sd;
-    if (!t)
-        return 0;
+    char *a = NULL, *b = NULL;
+    if (!t || !strchr(t, '&')) {
+        sd = t ? struct_of_type(bk->cg, t) : NULL;
+        for (int i = 0; sd && i < sd->nfields; i++)
+            if (wrap_is_ref(sd->ftypes[i], NULL))
+                return 1;
+        if (!t || sd)
+            return 0;
+    }
     if (wrap_is_ref(t, NULL))
         return 1;
+    if (is_opt(t))
+        return holds_ref(bk, opt_inner(t));
+    if (is_arr(t))
+        return holds_ref(bk, arr_elem(t));
+    if (is_result(t)) {
+        result_te(t, &a, &b);
+        return holds_ref(bk, a) || holds_ref(bk, b);
+    }
+    if (is_map(t)) {
+        map_kv(t, &a, &b);
+        return holds_ref(bk, b);
+    }
     sd = struct_of_type(bk->cg, t);
     for (int i = 0; sd && i < sd->nfields; i++)
         if (wrap_is_ref(sd->ftypes[i], NULL))
+            return 1;
+    return 0;
+}
+
+/* Is a value of this type an object, or a struct with one among its fields?
+ * A function given one can return a reference into the object. */
+static int holds_object(BK *bk, const char *t) {
+    StructDef *sd;
+    char *in = NULL;
+    if (!t)
+        return 0;
+    if (is_object(bk, t))
+        return 1;
+    if (type_wrap(t, &in) != TW_NONE)
+        return 0;
+    sd = struct_of_type(bk->cg, t);
+    for (int i = 0; sd && i < sd->nfields; i++)
+        if (holds_object(bk, sd->ftypes[i]))
             return 1;
     return 0;
 }
@@ -881,11 +1156,12 @@ static int param_feeds_ret(BK *bk, FuncSig *sig, int pi) {
     char *ret_lt, *plt;
     if (!sig || !sig->ret_slang || pi < 0 || pi >= sig->nparams)
         return 0;
-    if (!holds_ref(bk, sig->param_slang[pi]))
-        return 0;
     ret_lt = type_lifetime(sig->ret_slang);
     if (!ret_lt)
-        return 1;
+        return holds_ref(bk, sig->param_slang[pi]) ||
+               holds_object(bk, sig->param_slang[pi]);
+    if (!holds_ref(bk, sig->param_slang[pi]))
+        return 0;
     plt = type_lifetime(sig->param_slang[pi]);
     return plt && !strcmp(plt, ret_lt);
 }
@@ -908,9 +1184,51 @@ static int arena_method_call(BK *bk, Expr *e, char **recv, const char **meth) {
     ty = local_ty(bk, left);
     if (!ty || !type_is_arena(ty))
         return 0;
-    *recv = left;
+    *recv = (char *)loc_key(bk, left);
     *meth = right;
     return 1;
+}
+
+/* The result of a call, which `bind` keeps, may be a reference into the
+ * object that argument `a` is, or holds: `a` must keep it as long. `pt` is
+ * the parameter's type, or NULL when the callee is not known. */
+static void feed_object(BK *bk, Expr *a, const char *pt, const char *bind) {
+    MirPlace *p = ast_place(bk->cg, a), *bad = NULL;
+    const char *t = p ? place_ty(bk, p) : NULL;
+    const char *base = place_base(bk, p);
+    char *in = NULL;
+    int by_ref, is_ref;
+    if (!t)
+        t = a->inf_ty;
+    if (!t || (p && loc_idx(bk, base) < 0))
+        return;
+    is_ref = wrap_is_ref(t, NULL);
+    by_ref = pt ? wrap_is_ref(pt, NULL) : is_ref;
+    if (is_ref)
+        type_wrap(t, &in);
+    if (!holds_object(bk, is_ref ? in : t) || (by_ref && !is_ref && !p))
+        return;
+    if (!p) {
+        /* a call that returned a reference was looked at on its own */
+        if (!is_ref)
+            refuse_tmp(is_ret(bind), a->line);
+        return;
+    }
+    if (is_ref) {
+        MirPlace d;
+        memset(&d, 0, sizeof d);
+        d.kind = MP_DEREF;
+        d.as.deref = p;
+        if (!place_owned(bk, &d, is_ret(bind), &bad) &&
+            (bad || !by_ref || is_object(bk, in)))
+            refuse_ref(place_text(bad ? bad : &d), is_ret(bind), a->line);
+    } else if (!place_owned(bk, p, is_ret(bind), &bad)) {
+        refuse_ref(place_text(bad ? bad : p), is_ret(bind), a->line);
+    }
+    if (local_is_ref(bk, base))
+        copy_loans(bk, base, bind, 0, a->line);
+    else
+        add_loan(bk, p, 1, 0, bind, a->line);
 }
 
 static void walk_call(BK *bk, Expr *e, const char *ret_to) {
@@ -947,14 +1265,34 @@ static void walk_call(BK *bk, Expr *e, const char *ret_to) {
             borrow_place(bk, &tmp, rmut, NULL, e->line);
         else
             access_place(bk, &tmp, 0, 0, e->line);
-        if (ret_to && holds_ref(bk, rt) && param_feeds_ret(bk, sig, 0)) {
+        if (holds_ref(bk, rt) && param_feeds_ret(bk, sig, 0)) {
+            const char *bind = ret_to ? ret_to : USE_BORROWER;
+            const char *pt = sig->param_slang[0];
+            if (local_is_ref(bk, recv) || holds_object(bk, pt)) {
+                Expr self;
+                memset(&self, 0, sizeof(self));
+                self.kind = EX_IDENT;
+                self.line = e->line;
+                self.as.ident.name = (char *)shown(recv);
+                feed_object(bk, &self, pt, bind);
+            }
             if (local_is_ref(bk, recv) || has_loans(bk, recv))
-                copy_loans(bk, recv, ret_to, 0, e->line);
-            else
-                ls_add(&bk->cur, recv, "", ret_to, 0, e->line);
+                copy_loans(bk, recv, bind, 0, e->line);
+            else if (!holds_object(bk, pt))
+                ls_add(&bk->cur, recv, "", bind, 0, e->line);
         }
     }
     ret_ref = holds_ref(bk, rt);
+    /* push(xs, &v): the list borrows v from here on */
+    if (!sig && e->as.call.nargs == 2 && !strcmp(e->as.call.name, "push")) {
+        MirPlace *to = ast_place(bk->cg, e->as.call.args[0]);
+        const char *base = place_base(bk, to);
+        if (base && loc_idx(bk, base) >= 0 && holds_ref(bk, place_ty(bk, to))) {
+            walk_expr(bk, e->as.call.args[0], NULL);
+            walk_expr(bk, e->as.call.args[1], base);
+            return;
+        }
+    }
     /* the callee of a call through a function value is an expression like
      * any other: what it borrows and moves counts */
     if (e->as.call.callee)
@@ -962,13 +1300,27 @@ static void walk_call(BK *bk, Expr *e, const char *ret_to) {
     for (i = 0; i < e->as.call.nargs; i++) {
         Expr *a = e->as.call.args[i];
         const char *bind = NULL;
-        if (ret_to && ret_ref) {
-            if (!sig)
-                bind = ret_to;
-            else if (param_feeds_ret(bk, sig, i + self_off))
-                bind = ret_to;
-        }
+        if (ret_ref && (!sig || param_feeds_ret(bk, sig, i + self_off)))
+            bind = ret_to ? ret_to : USE_BORROWER;
         walk_expr(bk, a, bind);
+        if (bind)
+            feed_object(bk, a, sig ? sig->param_slang[i + self_off] : NULL,
+                        bind);
+    }
+}
+
+/* The value a path of fields, elements and `*` starts from, when that is not
+ * a variable: the call in f(x).a.b. */
+static Expr *path_start(Expr *e) {
+    for (;;) {
+        if (e->kind == EX_FIELD)
+            e = e->as.field.base;
+        else if (e->kind == EX_INDEX)
+            e = e->as.index.base;
+        else if (e->kind == EX_UNARY && !strcmp(e->as.unary.op, "*"))
+            e = e->as.unary.operand;
+        else
+            return e;
     }
 }
 
@@ -986,14 +1338,14 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
         ty = place_ty(bk, p);
         if (!ty && place_deep(p))
             ty = e->inf_ty;
-        if (ty && !type_is_copy(bk->cg, ty) && !local_is_ref(bk, place_base(p)))
+        if (ty && !type_is_copy(bk->cg, ty) && !local_is_ref(bk, place_base(bk, p)))
             moving = 1;
         if (!place_deep(p) &&
-            (local_is_ref(bk, place_base(p)) || has_loans(bk, place_base(p)))) {
+            (local_is_ref(bk, place_base(bk, p)) || has_loans(bk, place_base(bk, p)))) {
             if (ret_to)
-                copy_loans(bk, place_base(p), ret_to, 0, e->line);
+                copy_loans(bk, place_base(bk, p), ret_to, 0, e->line);
             if (ty && !type_is_copy(bk->cg, ty))
-                ls_kill_borrower(&bk->cur, place_base(p));
+                ls_kill_borrower(&bk->cur, place_base(bk, p));
         } else {
             access_place(bk, p, 0, moving, e->line);
         }
@@ -1002,8 +1354,11 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
     case EX_FIELD:
     case EX_INDEX: {
         MirPlace *p = ast_place(bk->cg, e);
-        if (ret_to && p && has_loans(bk, place_base(p)))
-            copy_loans(bk, place_base(p), ret_to, 0, e->line);
+        if (!p)
+            walk_expr(bk, path_start(e), holds_ref(bk, e->inf_ty) ? ret_to
+                                                                  : NULL);
+        if (ret_to && p && has_loans(bk, place_base(bk, p)))
+            copy_loans(bk, place_base(bk, p), ret_to, 0, e->line);
         access_place(bk, p, 0, 0, e->line);
         if (e->kind == EX_INDEX)
             walk_expr(bk, e->as.index.index, NULL);
@@ -1013,12 +1368,21 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
         if (!strcmp(e->as.unary.op, "&") || !strcmp(e->as.unary.op, "&mut")) {
             MirPlace *p = ast_place(bk->cg, e->as.unary.operand);
             int mut = !strcmp(e->as.unary.op, "&mut");
-            if (p)
+            if (p) {
                 borrow_place(bk, p, mut, ret_to, e->line);
+            } else {
+                Expr *from = path_start(e->as.unary.operand);
+                if (ret_to && from->inf_ty && !holds_ref(bk, from->inf_ty) &&
+                    from != e->as.unary.operand)
+                    refuse_tmp(is_ret(ret_to), e->line);
+                walk_expr(bk, from, ret_to);
+            }
             return;
         }
         if (!strcmp(e->as.unary.op, "*")) {
             MirPlace *p = ast_place(bk->cg, e);
+            if (!p)
+                walk_expr(bk, path_start(e), NULL);
             access_place(bk, p, 0, 0, e->line);
             return;
         }
@@ -1049,13 +1413,12 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
         walk_call(bk, e, ret_to);
         return;
     case EX_METHOD: {
-        int mut = 0;
         /* walk_call tracks which named local a method borrows from. A
          * receiver that is an arbitrary expression has no name to record a
          * loan against, so a result that borrows from `self` cannot be
          * tracked -- and a reference into a temporary would dangle anyway.
          * Refuse it with a way out, instead of accepting it unchecked. */
-        if (wrap_is_ref(e->inf_ty, &mut))
+        if (holds_ref(bk, e->inf_ty))
             cg_error(e->line,
                      "method '%s' returns a reference, so it cannot be "
                      "called on a temporary or a field/element path: bind "
@@ -1103,12 +1466,14 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
         return;
     case EX_LIST:
         for (i = 0; i < e->as.list.nelems; i++)
-            walk_expr(bk, e->as.list.elems[i], NULL);
+            walk_expr(bk, e->as.list.elems[i],
+                      holds_ref(bk, e->inf_ty) ? ret_to : NULL);
         return;
     case EX_MAPLIT:
         for (i = 0; i < e->as.maplit.npairs; i++) {
             walk_expr(bk, e->as.maplit.keys[i], NULL);
-            walk_expr(bk, e->as.maplit.vals[i], NULL);
+            walk_expr(bk, e->as.maplit.vals[i],
+                      holds_ref(bk, e->inf_ty) ? ret_to : NULL);
         }
         return;
     case EX_STRUCTLIT: {
@@ -1116,14 +1481,14 @@ static void walk_expr(BK *bk, Expr *e, const char *ret_to) {
             struct_find_canon(bk->cg, structlit_type(bk->cg, e));
         for (i = 0; i < e->as.structlit.nfields; i++) {
             const char *bind = NULL;
-            if (ret_to && sd) {
+            if (sd) {
                 int f;
                 for (f = 0; f < sd->nfields; f++) {
                     int mut = 0;
                     if (strcmp(sd->fields[f], e->as.structlit.fields[i]))
                         continue;
                     if (wrap_is_ref(sd->ftypes[f], &mut))
-                        bind = ret_to;
+                        bind = ret_to ? ret_to : USE_BORROWER;
                     break;
                 }
             }
@@ -1141,7 +1506,7 @@ static void walk_rvalue(BK *bk, MirRvalue *r, const char *dest) {
         return;
     switch (r->kind) {
     case MR_USE: {
-        const char *base = place_base(r->place);
+        const char *base = place_base(bk, r->place);
         int moving = 0;
         const char *ty = place_ty(bk, r->place);
         if (base && local_is_ref(bk, base) && !place_deep(r->place)) {
@@ -1198,11 +1563,24 @@ static int in_own_storage(BK *bk, const char *root, const char *path) {
     return t && !wrap_is_ref(t, NULL);
 }
 
+/* The function has stored over by-value parameter `name`, so what it holds
+ * now is this function's to release. */
+static void check_ret_replaced(BK *bk, const char *name, int line) {
+    int i = loc_idx(bk, name);
+    if (i >= 0 && bk->is_param[i] && bk->replaced[i] &&
+        !local_is_ref(bk, name))
+        cg_error(line,
+                 "cannot return a reference into parameter '%s': the function "
+                 "may store a new value in it, which is gone when the "
+                 "function returns",
+                 shown(name));
+}
+
 static void no_ret_param(const char *name, int line) {
     cg_error(line,
              "cannot return borrow of parameter '%s': it is passed by value, "
              "so it is gone when the function returns; take it as a reference",
-             name);
+             shown(name));
 }
 
 /* What is returned borrows `origin`. A return type that names a lifetime
@@ -1222,8 +1600,10 @@ static void check_ret_lt(BK *bk, const char *origin, int line) {
                  "where '%s' expected",
                  origin, got, want);
     if (got || !name_is_param(bk, origin) ||
-        !holds_ref(bk, local_ty(bk, origin)))
+        (!holds_ref(bk, local_ty(bk, origin)) &&
+         !holds_object(bk, local_ty(bk, origin))))
         return;
+    origin = shown(origin);
     if (local_is_ref(bk, origin))
         cg_error(line,
                  "lifetime mismatch: cannot return '%s', which has no "
@@ -1244,7 +1624,8 @@ static void check_ret_loans(BK *bk, const char *borrower, int line) {
             continue;
         if (!name_is_param(bk, l->root)) {
             if (!local_is_ref(bk, l->root))
-                cg_error(line, "cannot return borrow of local '%s'", l->root);
+                cg_error(line, "cannot return borrow of local '%s'",
+                         shown(l->root));
         } else if (holds_ref(bk, bk->cg->cur_ret) &&
                    /* a parameter holding references is seeded with a loan of
                       itself, which stands for what they refer to */
@@ -1252,21 +1633,22 @@ static void check_ret_loans(BK *bk, const char *borrower, int line) {
                      holds_ref(bk, local_ty(bk, l->root))) &&
                    in_own_storage(bk, l->root, l->path)) {
             no_ret_param(l->root, line);
+        } else {
+            check_ret_replaced(bk, l->root, line);
         }
         check_ret_lt(bk, l->root, line);
     }
 }
-
-#define RET_BORROWER "_sl_ret"
 
 static void check_return(BK *bk, MirRvalue *r, int line) {
     const char *base;
     if (!r)
         return;
     if (r->kind == MR_REF || r->kind == MR_REFMUT) {
-        base = place_base(r->place);
+        base = place_base(bk, r->place);
         if (!base)
             return;
+        check_kept(bk, r->place, RET_BORROWER, line);
         if (local_is_ref(bk, base)) {
             if (has_loans(bk, base))
                 check_ret_loans(bk, base, line);
@@ -1275,14 +1657,15 @@ static void check_return(BK *bk, MirRvalue *r, int line) {
             return;
         }
         if (!name_is_param(bk, base))
-            cg_error(line, "cannot return borrow of local '%s'", base);
+            cg_error(line, "cannot return borrow of local '%s'", shown(base));
         if (in_own_storage(bk, base, fields_of(r->place)))
             no_ret_param(base, line);
+        check_ret_replaced(bk, base, line);
         check_ret_lt(bk, base, line);
         return;
     }
     if (r->kind == MR_USE) {
-        base = place_base(r->place);
+        base = place_base(bk, r->place);
         if (!base)
             return;
         if (r->place && r->place->kind == MP_DEREF)
@@ -1303,7 +1686,8 @@ static void check_return(BK *bk, MirRvalue *r, int line) {
             else if (local_is_ref(bk, arecv))
                 check_ret_lt(bk, arecv, line);
             else if (!name_is_param(bk, arecv))
-                cg_error(line, "cannot return borrow of local '%s'", arecv);
+                cg_error(line, "cannot return borrow of local '%s'",
+                         shown(arecv));
             return;
         }
         if (holds_ref(bk, r->expr->inf_ty) || holds_ref(bk, bk->cg->cur_ret)) {
@@ -1314,27 +1698,63 @@ static void check_return(BK *bk, MirRvalue *r, int line) {
                 (!strcmp(r->expr->as.unary.op, "&") ||
                  !strcmp(r->expr->as.unary.op, "&mut"))) {
                 MirPlace *p = ast_place(bk->cg, r->expr->as.unary.operand);
-                base = place_base(p);
+                base = place_base(bk, p);
                 if (base && !local_is_ref(bk, base) && !name_is_param(bk, base))
-                    cg_error(line, "cannot return borrow of local '%s'", base);
+                    cg_error(line, "cannot return borrow of local '%s'", shown(base));
             }
         }
     }
 }
 
+/* Whatever a reference in use here borrows must still be there. */
+static void check_scopes(BK *bk, int line) {
+    for (int i = 0; i < bk->cur.n; i++) {
+        Loan *l = &bk->cur.items[i];
+        int root = loc_idx(bk, l->root);
+        if (!l->borrower || root < 0 || bk->is_param[root] ||
+            scope_within(bk, bk->cur_scope, bk->fn->locals[root].scope))
+            continue;
+        cg_error(line ? line : l->line,
+                 "'%s' does not live long enough: it is gone after the block "
+                 "it is declared in, and '%s' still borrows it",
+                 shown(l->root), shown(l->borrower));
+    }
+}
+
 static void walk_stmt(BK *bk, MirStmt *s) {
     const char *dest = NULL;
+    int keeps = 0;
+    bk->cur_scope = s->scope;
+    check_scopes(bk, s->line);
     if (s->dest && s->dest->kind == MP_LOCAL)
-        dest = s->dest->as.local;
+        dest = loc_key(bk, s->dest->as.local);
     if (s->dest) {
-        const char *base = place_base(s->dest);
-        if (base && dest && !strcmp(base, dest) && !place_deep(s->dest) &&
-            local_is_ref(bk, dest))
-            ls_kill_borrower(&bk->cur, dest);
-        else
+        const char *base = place_base(bk, s->dest);
+        keeps = holds_ref(bk, place_ty(bk, s->dest));
+        if (!dest || !local_is_ref(bk, dest))
             access_place(bk, s->dest, 1, 0, s->line);
+        /* v.r = &x: v borrows x too, besides what it did */
+        if (!dest && keeps && base && loc_idx(bk, base) >= 0)
+            dest = base;
     }
-    walk_rvalue(bk, s->src, dest);
+    if (dest && keeps) {
+        /* the old value's loans go only once the new one is worked out: it
+           may be made from it (r = f(r)) */
+        int whole = !place_deep(s->dest), n;
+        walk_rvalue(bk, s->src,
+                    strncmp(dest, "_def_", 5) ? NEW_BORROWER : dest);
+        if (whole && strncmp(dest, "_def_", 5))
+            ls_kill_borrower(&bk->cur, dest);
+        n = bk->cur.n;
+        for (int i = 0; i < n; i++) {
+            Loan l = bk->cur.items[i];
+            if (l.borrower && !strcmp(l.borrower, NEW_BORROWER))
+                ls_add(&bk->cur, l.root, l.path, dest, l.mut, l.line);
+        }
+        ls_kill_borrower(&bk->cur, NEW_BORROWER);
+    } else {
+        walk_rvalue(bk, s->src, dest);
+    }
     if (dest && !strncmp(dest, "_def_", 5)) {
         int i;
         for (i = 0; i < bk->cur.n; i++) {
@@ -1346,12 +1766,37 @@ static void walk_stmt(BK *bk, MirStmt *s) {
                 cg_error(s->line,
                          "deferred call cannot borrow inner-scope variable '%s': "
                          "declare '%s' at function scope or pass it by value",
-                         l->root, l->root);
+                         shown(l->root), shown(l->root));
         }
     }
 }
 
+/* The loop variable takes the next element: the last one goes, and a new
+ * one that holds references borrows what the list does. */
+static void bind_loop_var(BK *bk, MirTerm *t, const char *name) {
+    const char *key, *base;
+    if (!name)
+        return;
+    key = loc_key(bk, name);
+    for (int i = 0; i < bk->cur.n; i++) {
+        Loan *l = &bk->cur.items[i];
+        if (l->borrower && !strcmp(l->root, key) && strcmp(l->borrower, key))
+            cg_error(l->line,
+                     "'%s' does not live long enough: the loop's next round "
+                     "gives it a new value, and '%s' still borrows it",
+                     shown(key), shown(l->borrower));
+    }
+    if (!holds_ref(bk, local_ty(bk, key)) || !t->iter)
+        return;
+    ls_kill_borrower(&bk->cur, key);
+    base = t->iter->kind == MR_USE ? place_base(bk, t->iter->place) : NULL;
+    if (base && has_loans(bk, base))
+        copy_loans(bk, base, key, 0, t->line);
+}
+
 static void walk_term(BK *bk, MirTerm *t) {
+    bk->cur_scope = t->scope;
+    check_scopes(bk, t->line);
     if (t->cond)
         access_place(bk, t->cond, 0, 0, t->line);
     if (t->kind == MT_RETURN)
@@ -1359,6 +1804,10 @@ static void walk_term(BK *bk, MirTerm *t) {
     else
         walk_rvalue(bk, t->ret, NULL);
     walk_rvalue(bk, t->iter, NULL);
+    if (t->kind == MT_FOR_IN) {
+        bind_loop_var(bk, t, t->name);
+        bind_loop_var(bk, t, t->name2);
+    }
 }
 
 static void seed_params(BK *bk) {
@@ -1394,6 +1843,7 @@ static void seed_params(BK *bk) {
 static void run_block(BK *bk, int bbi, LoanSet *out) {
     MirBlock *bb = &bk->fn->blocks[bbi];
     int i;
+    kill_dead(bk, bbi, -1);
     for (i = 0; i < bb->nstmts; i++) {
         walk_stmt(bk, bb->stmts[i]);
         kill_dead(bk, bbi, i);
@@ -1425,26 +1875,28 @@ static void check_fn(CG *cg, MirFn *fn) {
     bk.cg = cg;
     bk.fn = fn;
     bk.nlocs = fn->nlocals;
-    if (fn->nlocals > 8) {
-        int cap = 32;
-        while (cap < fn->nlocals * 2)
-            cap *= 2;
-        bk.loc_ht_mask = cap - 1;
-        bk.loc_ht = (int *)xmalloc((size_t)cap * sizeof(int));
-        memset(bk.loc_ht, 0xff, (size_t)cap * sizeof(int));
-        for (i = 0; i < fn->nlocals; i++) {
-            int slot = (int)(bk_hash(fn->locals[i].name) &
-                             (unsigned long long)bk.loc_ht_mask);
-            while (bk.loc_ht[slot] >= 0 &&
-                   strcmp(fn->locals[bk.loc_ht[slot]].name, fn->locals[i].name))
-                slot = (slot + 1) & bk.loc_ht_mask;
-            bk.loc_ht[slot] = i;
-        }
+    int cap = 32;
+    while (cap < fn->nlocals * 2)
+        cap *= 2;
+    bk.loc_ht_mask = cap - 1;
+    bk.loc_ht = (int *)xmalloc((size_t)cap * sizeof(int));
+    memset(bk.loc_ht, 0xff, (size_t)cap * sizeof(int));
+    bk.same = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
+    for (i = 0; i < fn->nlocals; i++) {
+        int slot = (int)(bk_hash(fn->locals[i].name) &
+                         (unsigned long long)bk.loc_ht_mask);
+        while (bk.loc_ht[slot] >= 0 &&
+               strcmp(fn->locals[bk.loc_ht[slot]].name, fn->locals[i].name))
+            slot = (slot + 1) & bk.loc_ht_mask;
+        bk.same[i] = bk.loc_ht[slot];
+        bk.loc_ht[slot] = i;
     }
     bk.use = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     bk.def = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     bk.is_param = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     memset(bk.is_param, 0, (size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
+    bk.replaced = (int *)xmalloc((size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
+    memset(bk.replaced, 0, (size_t)(bk.nlocs ? bk.nlocs : 1) * sizeof(int));
     sig = mir_sig(cg, fn);
     cg->cur_ret = sig ? sig->ret_slang : NULL;
     if (sig) {
@@ -1477,6 +1929,7 @@ static void check_fn(CG *cg, MirFn *fn) {
     changed = 1;
     while (changed) {
         changed = 0;
+        bk.more = 0;
         for (b = 0; b < nbb; b++) {
             LoanSet next;
             memset(&next, 0, sizeof(next));
@@ -1491,8 +1944,11 @@ static void check_fn(CG *cg, MirFn *fn) {
                 changed = 1;
             }
         }
+        changed |= bk.more;
     }
     free(bk.loc_ht);
+    free(bk.same);
+    free(bk.replaced);
 }
 
 void compute_borrowck(CG *cg, Package *pkgs, int npkgs, int main_index) {

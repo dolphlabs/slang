@@ -1084,6 +1084,8 @@ void hold_over_blocks(CG *cg, Expr *e, Block **bodies, int n);
 int hold_block_drops(CG *cg, Block *b);
 Expr *hold_value(CG *cg, Expr *e, int eff, StrBuf *pre, StrBuf *post,
                  int *uw_first);
+Expr *hold_lent(CG *cg, Expr *place, const char *pt, int eff, StrBuf *pre,
+                StrBuf *post, int *uw_first);
 Expr *hold_owner(CG *cg, Expr *place, int eff, StrBuf *pre, StrBuf *post,
                  int *uw_first);
 Expr *hold_store_base(CG *cg, Stmt *s);

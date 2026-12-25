@@ -1016,8 +1016,13 @@ static Expr *hold_borrow(CG *cg, Expr *arg, const char *pt, int eff,
     TypeWrap w = type_wrap(pt, &in);
     if (w != TW_REF && w != TW_REFMUT)
         return NULL;
-    if (arg->kind == EX_UNARY && arg->as.unary.op[0] == '&')
-        return hold_owner(cg, arg->as.unary.operand, eff, pre, post, uw_first);
+    if (arg->kind == EX_UNARY && arg->as.unary.op[0] == '&') {
+        Expr *lent =
+            hold_lent(cg, arg->as.unary.operand, pt, eff, pre, post, uw_first);
+        return lent ? lent
+                    : hold_owner(cg, arg->as.unary.operand, eff, pre, post,
+                                 uw_first);
+    }
     return hold_value(cg, arg, eff, pre, post, uw_first);
 }
 
@@ -1590,9 +1595,13 @@ char *gen_method(CG *cg, Expr *e) {
     if (fld < 0) {
         char *in;
         TypeWrap w = type_wrap(sig->param_slang[0], &in);
-        if ((w == TW_REF || w == TW_REFMUT) && expr_lvalue_for_borrow(recv))
-            rheld = hold_owner(cg, recv, effs[nargs], &prelude, &rc_epilogue,
-                               &uw_first);
+        if ((w == TW_REF || w == TW_REFMUT) && expr_lvalue_for_borrow(recv)) {
+            rheld = hold_lent(cg, recv, sig->param_slang[0], effs[nargs],
+                              &prelude, &rc_epilogue, &uw_first);
+            if (!rheld)
+                rheld = hold_owner(cg, recv, effs[nargs], &prelude,
+                                   &rc_epilogue, &uw_first);
+        }
         else if (w != TW_OWN)
             hold_expr(cg, recv, effs[nargs]);
     }
