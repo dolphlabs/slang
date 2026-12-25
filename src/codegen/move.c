@@ -1032,9 +1032,16 @@ int expr_is_rc_fresh(CG *cg, Expr *e) {
     if (!e->c_tmp && hold_base_needed(cg, e)) return 1;
     /* a read out of a temporary is retained before the temporary is
        released (gen_read_of_tmp, expr.c) */
-    if (e->kind == EX_FIELD)
-        return e->as.field.base->kind != EX_STRING &&
-               expr_is_rc_fresh(cg, e->as.field.base);
+    if (e->kind == EX_FIELD) {
+        Expr *b = e->as.field.base;
+        char *in;
+        if (b->kind == EX_STRING || !expr_is_rc_fresh(cg, b))
+            return 0;
+        /* read through a reference a call returned: what it points to is
+           not a temporary */
+        TypeWrap w = type_wrap(infer_type(cg, b), &in);
+        return w != TW_REF && w != TW_REFMUT;
+    }
     if (e->kind == EX_INDEX)
         return e->as.index.base->kind != EX_STRING &&
                expr_is_rc_fresh(cg, e->as.index.base);
