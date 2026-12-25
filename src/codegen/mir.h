@@ -59,6 +59,7 @@ typedef enum {
 struct MirStmt {
     MirStmtKind kind;
     int line;
+    int scope;
     MirPlace *dest;
     MirRvalue *src;
 };
@@ -75,6 +76,7 @@ typedef enum {
 typedef struct {
     MirTermKind kind;
     int line;
+    int scope;
     int target;
     MirPlace *cond;
     int then_bb;
@@ -96,6 +98,7 @@ typedef struct {
     char *name;
     const char *ty;
     int inner_scope;
+    int scope; /* the block it was declared in */
 } MirLocal;
 
 struct MirFn {
@@ -121,6 +124,10 @@ struct MirFn {
     MirBlock *blocks;
     int nblocks;
     int bcap;
+    /* The parent of each block scope; 0 is the function's own, its own
+     * parent. */
+    int *scopes;
+    int nscopes;
 };
 
 typedef struct {

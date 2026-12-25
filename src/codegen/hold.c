@@ -714,6 +714,21 @@ Expr *hold_value(CG *cg, Expr *e, int eff, StrBuf *pre, StrBuf *post,
     return e;
 }
 
+/* A place naming an object, given as `&T` with T the object's type: the
+ * callee reads the object through it all along, so it gets a reference to a
+ * temp holding the object, not to the place, which could be stored to
+ * meanwhile. Returns what hold_value does. */
+Expr *hold_lent(CG *cg, Expr *place, const char *pt, int eff, StrBuf *pre,
+                StrBuf *post, int *uw_first) {
+    char *in;
+    const char *root;
+    if (type_wrap(pt, &in) != TW_REF || !struct_type_is_gc(cg, in) ||
+        place_of(cg, place, &root) != PL_REACHED ||
+        type_wrap(infer_type(cg, place), &in) != TW_NONE)
+        return NULL;
+    return hold_value(cg, place, eff, pre, post, uw_first);
+}
+
 /* `&place`, or a method's receiver borrowed in place: hold the object the
  * place is inside, as hold_value does. */
 Expr *hold_owner(CG *cg, Expr *place, int eff, StrBuf *pre, StrBuf *post,
