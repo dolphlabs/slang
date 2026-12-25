@@ -1,0 +1,7 @@
+red cool
+dot, dot green
+circle 7, big
+t2!, t2
+v, no blue
+5
+10
