@@ -375,7 +375,10 @@ static sl_res_int_str *sl_proc_spawn_impl(sl_arr *argv_arr, sl_arr *env_arr,
     }
 
     if (dir && dir[0] != '\0') {
-#if defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29)))
+#if defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
+        /* the _np name is deprecated from macOS 26 on */
+        posix_spawn_file_actions_addchdir(&actions, dir);
+#elif defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29)))
         posix_spawn_file_actions_addchdir_np(&actions, dir);
 #endif
     }
