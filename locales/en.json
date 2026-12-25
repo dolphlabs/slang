@@ -30,7 +30,7 @@
   "search.empty": "Nothing matches “{query}”.",
   "search.unavailable": "Search is available once the docs are deployed with the site.",
   "search.pages": "Pages",
-  "hero.pill_long": "v0.4.2: No-GC Scope-Owned (Tri-Tier) memory, 2x exchange throughput, and QUIC/HTTP3",
+  "hero.pill_long": "v0.4.3: No-GC Scope-Owned (Tri-Tier) memory, 2x exchange throughput, and QUIC/HTTP3",
   "hero.pill_short": "What's new",
   "hero.title_1": "Say it in slang.",
   "hero.title_2": "Ship it as C.",
