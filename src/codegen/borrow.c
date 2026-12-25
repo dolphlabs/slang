@@ -859,13 +859,29 @@ static FuncSig *call_sig_of(BK *bk, Expr *e, int *self_off, char **recv) {
     }
 }
 
-static int param_feeds_ret(FuncSig *sig, int pi) {
-    char *ret_lt, *plt, *inner;
-    TypeWrap w;
+/* Can a value of this type name something borrowed: a reference, or a
+ * struct with one among its fields? */
+static int holds_ref(BK *bk, const char *t) {
+    StructDef *sd;
+    if (!t)
+        return 0;
+    if (wrap_is_ref(t, NULL))
+        return 1;
+    sd = struct_of_type(bk->cg, t);
+    for (int i = 0; sd && i < sd->nfields; i++)
+        if (wrap_is_ref(sd->ftypes[i], NULL))
+            return 1;
+    return 0;
+}
+
+/* May the result borrow what argument pi does? Any of them, unless the
+ * return type names a lifetime: then those that name it (check_ret_loans
+ * holds the body to that). */
+static int param_feeds_ret(BK *bk, FuncSig *sig, int pi) {
+    char *ret_lt, *plt;
     if (!sig || !sig->ret_slang || pi < 0 || pi >= sig->nparams)
         return 0;
-    w = type_wrap(sig->param_slang[pi], &inner);
-    if (w != TW_REF && w != TW_REFMUT)
+    if (!holds_ref(bk, sig->param_slang[pi]))
         return 0;
     ret_lt = type_lifetime(sig->ret_slang);
     if (!ret_lt)
@@ -898,7 +914,7 @@ static int arena_method_call(BK *bk, Expr *e, char **recv, const char **meth) {
 }
 
 static void walk_call(BK *bk, Expr *e, const char *ret_to) {
-    int i, ret_mut = 0, ret_ref, self_off = 0;
+    int i, ret_ref, self_off = 0;
     char *recv = NULL;
     const char *ameth = NULL;
     FuncSig *sig = call_sig_of(bk, e, &self_off, &recv);
@@ -931,14 +947,14 @@ static void walk_call(BK *bk, Expr *e, const char *ret_to) {
             borrow_place(bk, &tmp, rmut, NULL, e->line);
         else
             access_place(bk, &tmp, 0, 0, e->line);
-        if (ret_to && wrap_is_ref(rt, &ret_mut) && param_feeds_ret(sig, 0)) {
+        if (ret_to && holds_ref(bk, rt) && param_feeds_ret(bk, sig, 0)) {
             if (local_is_ref(bk, recv) || has_loans(bk, recv))
                 copy_loans(bk, recv, ret_to, 0, e->line);
             else
                 ls_add(&bk->cur, recv, "", ret_to, 0, e->line);
         }
     }
-    ret_ref = wrap_is_ref(rt, &ret_mut);
+    ret_ref = holds_ref(bk, rt);
     /* the callee of a call through a function value is an expression like
      * any other: what it borrows and moves counts */
     if (e->as.call.callee)
@@ -949,7 +965,7 @@ static void walk_call(BK *bk, Expr *e, const char *ret_to) {
         if (ret_to && ret_ref) {
             if (!sig)
                 bind = ret_to;
-            else if (param_feeds_ret(sig, i + self_off))
+            else if (param_feeds_ret(bk, sig, i + self_off))
                 bind = ret_to;
         }
         walk_expr(bk, a, bind);
@@ -1136,6 +1152,11 @@ static void walk_rvalue(BK *bk, MirRvalue *r, const char *dest) {
                 ls_kill_borrower(&bk->cur, base);
             return;
         }
+        /* a struct holding references, or one read out of it, borrows what
+           the struct does */
+        if (dest && base && holds_ref(bk, ty) &&
+            has_loans(bk, base))
+            copy_loans(bk, base, dest, 0, r->line);
         if (ty && !type_is_copy(bk->cg, ty))
             moving = 1;
         access_place(bk, r->place, 0, moving, r->line);
@@ -1153,34 +1174,111 @@ static void walk_rvalue(BK *bk, MirRvalue *r, const char *dest) {
     }
 }
 
+/* Is the storage at root.path inside root itself, not behind a reference, a
+ * gc struct or a list that root only points to? */
+static int in_own_storage(BK *bk, const char *root, const char *path) {
+    const char *t = local_ty(bk, root);
+    path = path_of(path);
+    while (t && *path) {
+        const char *end = strchr(path, '.');
+        size_t n = end ? (size_t)(end - path) : strlen(path);
+        StructDef *sd;
+        int f;
+        if (wrap_is_ref(t, NULL) || struct_type_is_gc(bk->cg, t))
+            return 0;
+        sd = struct_of_type(bk->cg, t);
+        for (f = 0; sd && f < sd->nfields; f++)
+            if (strlen(sd->fields[f]) == n && !strncmp(sd->fields[f], path, n))
+                break;
+        if (!sd || f == sd->nfields)
+            return 0;
+        t = sd->ftypes[f];
+        path = end ? end + 1 : path + n;
+    }
+    return t && !wrap_is_ref(t, NULL);
+}
+
+static void no_ret_param(const char *name, int line) {
+    cg_error(line,
+             "cannot return borrow of parameter '%s': it is passed by value, "
+             "so it is gone when the function returns; take it as a reference",
+             name);
+}
+
+/* What is returned borrows `origin`. A return type that names a lifetime
+ * tells callers to look only at the arguments that name it too, so anything
+ * else must not be returned, a parameter without a lifetime included. */
 static void check_ret_lt(BK *bk, const char *origin, int line) {
     char *want, *got;
     if (!origin)
         return;
     want = type_lifetime(bk->cg->cur_ret);
+    if (!want)
+        return;
     got = type_lifetime(local_ty(bk, origin));
-    if (want && got && strcmp(want, got))
+    if (got && strcmp(want, got))
         cg_error(line,
                  "lifetime mismatch: cannot return '%s' with lifetime '%s' "
                  "where '%s' expected",
                  origin, got, want);
+    if (got || !name_is_param(bk, origin) ||
+        !holds_ref(bk, local_ty(bk, origin)))
+        return;
+    if (local_is_ref(bk, origin))
+        cg_error(line,
+                 "lifetime mismatch: cannot return '%s', which has no "
+                 "lifetime, where '%s' expected: give its type the lifetime "
+                 "'%s' too",
+                 origin, want, want);
+    cg_error(line,
+             "lifetime mismatch: cannot return a reference held by '%s' "
+             "where '%s' expected: remove the lifetime from the return type",
+             origin, want);
 }
 
+/* Everything `borrower` may refer to must outlive the function. */
+static void check_ret_loans(BK *bk, const char *borrower, int line) {
+    for (int i = 0; i < bk->cur.n; i++) {
+        Loan *l = &bk->cur.items[i];
+        if (!l->borrower || strcmp(l->borrower, borrower))
+            continue;
+        if (!name_is_param(bk, l->root)) {
+            if (!local_is_ref(bk, l->root))
+                cg_error(line, "cannot return borrow of local '%s'", l->root);
+        } else if (holds_ref(bk, bk->cg->cur_ret) &&
+                   /* a parameter holding references is seeded with a loan of
+                      itself, which stands for what they refer to */
+                   !(!*path_of(l->path) &&
+                     holds_ref(bk, local_ty(bk, l->root))) &&
+                   in_own_storage(bk, l->root, l->path)) {
+            no_ret_param(l->root, line);
+        }
+        check_ret_lt(bk, l->root, line);
+    }
+}
+
+#define RET_BORROWER "_sl_ret"
+
 static void check_return(BK *bk, MirRvalue *r, int line) {
-    int i, mut = 0;
     const char *base;
     if (!r)
         return;
     if (r->kind == MR_REF || r->kind == MR_REFMUT) {
         base = place_base(r->place);
-        if (base && local_is_ref(bk, base)) {
-            check_ret_lt(bk, base, line);
+        if (!base)
+            return;
+        if (local_is_ref(bk, base)) {
+            if (has_loans(bk, base))
+                check_ret_loans(bk, base, line);
+            else
+                check_ret_lt(bk, base, line);
             return;
         }
-        if (base && !name_is_param(bk, base))
+        if (!name_is_param(bk, base))
             cg_error(line, "cannot return borrow of local '%s'", base);
-        if (base)
-            check_ret_lt(bk, base, line);
+        if (in_own_storage(bk, base, fields_of(r->place)))
+            no_ret_param(base, line);
+        check_ret_lt(bk, base, line);
         return;
     }
     if (r->kind == MR_USE) {
@@ -1189,16 +1287,10 @@ static void check_return(BK *bk, MirRvalue *r, int line) {
             return;
         if (r->place && r->place->kind == MP_DEREF)
             return;
-        if (local_is_ref(bk, base) && !place_deep(r->place))
+        if (has_loans(bk, base))
+            check_ret_loans(bk, base, line);
+        else if (local_is_ref(bk, base) && !place_deep(r->place))
             check_ret_lt(bk, base, line);
-        for (i = 0; i < bk->cur.n; i++) {
-            Loan *l = &bk->cur.items[i];
-            if (!l->borrower || strcmp(l->borrower, base))
-                continue;
-            if (!name_is_param(bk, l->root) && !local_is_ref(bk, l->root))
-                cg_error(line, "cannot return borrow of local '%s'", l->root);
-            check_ret_lt(bk, l->root, line);
-        }
         return;
     }
     if (r->kind == MR_EXPR && r->expr) {
@@ -1206,25 +1298,18 @@ static void check_return(BK *bk, MirRvalue *r, int line) {
         const char *ameth = NULL;
         if (arena_method_call(bk, r->expr, &arecv, &ameth) &&
             arena_alloc_meth(ameth)) {
-            if (local_is_ref(bk, arecv) || has_loans(bk, arecv)) {
-                for (i = 0; i < bk->cur.n; i++) {
-                    Loan *l = &bk->cur.items[i];
-                    if (!l->borrower || strcmp(l->borrower, arecv))
-                        continue;
-                    if (!name_is_param(bk, l->root) &&
-                        !local_is_ref(bk, l->root))
-                        cg_error(line, "cannot return borrow of local '%s'",
-                                 l->root);
-                    check_ret_lt(bk, l->root, line);
-                }
-                if (local_is_ref(bk, arecv))
-                    check_ret_lt(bk, arecv, line);
-            } else if (!name_is_param(bk, arecv))
+            if (has_loans(bk, arecv))
+                check_ret_loans(bk, arecv, line);
+            else if (local_is_ref(bk, arecv))
+                check_ret_lt(bk, arecv, line);
+            else if (!name_is_param(bk, arecv))
                 cg_error(line, "cannot return borrow of local '%s'", arecv);
             return;
         }
-        if (wrap_is_ref(r->expr->inf_ty, &mut)) {
-            walk_rvalue(bk, r, NULL);
+        if (holds_ref(bk, r->expr->inf_ty) || holds_ref(bk, bk->cg->cur_ret)) {
+            walk_rvalue(bk, r, RET_BORROWER);
+            check_ret_loans(bk, RET_BORROWER, line);
+            ls_kill_borrower(&bk->cur, RET_BORROWER);
             if (r->expr->kind == EX_UNARY &&
                 (!strcmp(r->expr->as.unary.op, "&") ||
                  !strcmp(r->expr->as.unary.op, "&mut"))) {

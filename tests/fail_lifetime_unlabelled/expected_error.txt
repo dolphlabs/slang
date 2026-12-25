@@ -1,0 +1,1 @@
+cannot return 'b', which has no lifetime, where 'a' expected
