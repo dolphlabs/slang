@@ -193,8 +193,9 @@ chan_recv(results) ?? -1;  // none after close+drain -> -1
   top-level code. `exit(code)` always ends the whole process
   regardless of which task calls it — it means what it always means.
 
-**What this does not give you.** There is no ownership/borrow checker
-here — slang's answer to "many tasks, no data races" is thread
+**What this does not give you.** The borrow checker covers references
+(`&T`, `&mut T`) inside one task; it does not look at what tasks share.
+slang's answer to "many tasks, no data races" is thread
 isolation plus channels for the values that need to move between
 tasks, not a type system that forbids sharing mutable state. Passing
 a struct, list, or map into a spawned task and mutating it from more

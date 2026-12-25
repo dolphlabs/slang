@@ -1,0 +1,1 @@
+cannot return 'b' with lifetime 'b' where 'a' expected
