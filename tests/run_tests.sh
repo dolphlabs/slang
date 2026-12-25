@@ -1512,7 +1512,7 @@ done
 # leak must still fail. The leak is a cycle between shared objects, which
 # nothing collects yet (mem-roadmap.md, item 5); once it is, leak some other
 # way here.
-for name in rc_leak_paths rc_orc_cycles rc_panic_unwind; do
+for name in rc_leak_paths rc_orc_cycles rc_panic_unwind pkg_runtime_names; do
     if ! ./slangc "tests/$name/main.sl" --dev --mem-verify --run \
             >/dev/null 2>/tmp/sl_dev_mv.err </dev/null; then
         echo "FAIL dev build $name with --mem-verify"

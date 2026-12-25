@@ -2228,8 +2228,10 @@ char *sanitize_pkg(const char *name) {
     return s;
 }
 
+/* Not "sl_": that is the runtime's, and a package `env` with a function
+ * `lock` would be the runtime's own sl_env_lock. */
 char *mangle_func(const char *pkg, const char *name) {
-    return xasprintf("sl_%s_%s", sanitize_pkg(pkg), sanitize_ident(name));
+    return xasprintf("slf_%s_%s", sanitize_pkg(pkg), sanitize_ident(name));
 }
 
 /* The C symbol for a signature. A method's includes its struct, so
