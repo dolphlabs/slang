@@ -957,6 +957,8 @@ static void break_pop(CG *cg) { cg->break_len--; }
 
 static void check_guard_else_leaves(CG *cg, Block *body, int line);
 static void gen_if_let(CG *cg, Stmt *s);
+static int switch_leaves(CG *cg, Stmt *s, int flags);
+static int block_leaves(CG *cg, Block *b, int flags);
 
 /* Leaf-loop poll: whether an expression can run without any call,
  * allocation, or park. Conservative: anything unrecognized returns 0.
@@ -2928,6 +2930,14 @@ void gen_stmt(CG *cg, Stmt *s) {
             cg->indent++;
             gen_scoped_block(cg, s->as.switch_stmt.def);
             cg->indent--;
+        } else if (kind == 4 && switch_leaves(cg, s, 0)) {
+            /* The arms cover every variant and all of them leave, so nothing
+               follows the switch. C cannot see that, and warned that the
+               function might not return a value. */
+            emit_line(cg, "} else {");
+            emit_line(cg, "    sl_rt_panic(\"switch: not a variant of the "
+                          "enum\", %s);",
+                      panic_at(cg, s->line));
         }
         emit_line(cg, "}");
         int used = cg->break_used[cg->break_len - 1];
@@ -3269,20 +3279,61 @@ int call_never_returns(CG *cg, Expr *e) {
     return pkg && noret_has(cg, pkg, dot + 1);
 }
 
+/* Does b contain a break of the switch around it? One inside a loop or a
+ * nested switch is theirs. */
+static int block_breaks(Block *b) {
+    if (!b)
+        return 0;
+    for (int i = 0; i < b->count; i++) {
+        Stmt *s = b->stmts[i];
+        switch (s->kind) {
+        case ST_BREAK:
+            return 1;
+        case ST_IF:
+            if (block_breaks(s->as.if_stmt.then_blk) ||
+                block_breaks(s->as.if_stmt.else_blk))
+                return 1;
+            break;
+        case ST_IF_LET:
+            if (block_breaks(s->as.if_let.then_blk) ||
+                block_breaks(s->as.if_let.else_blk))
+                return 1;
+            break;
+        case ST_GUARD_LET:
+            if (block_breaks(s->as.guard_let.body))
+                return 1;
+            break;
+        case ST_UNSAFE:
+            if (block_breaks(s->as.unsafe_blk.body))
+                return 1;
+            break;
+        case ST_SELECT:
+            for (int j = 0; j < s->as.select_stmt.ncases; j++)
+                if (block_breaks(s->as.select_stmt.cases[j].body))
+                    return 1;
+            if (block_breaks(s->as.select_stmt.def))
+                return 1;
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
 #define LEAVE_BREAK 1      /* a break leaves (it is not inside a switch) */
 #define LEAVE_EXITS_ONLY 2 /* only a call that never returns counts */
 
 /* Does control never reach the end of b? True when its last statement is
  * return, continue, break (with LEAVE_BREAK), a call that never returns
  * (exit, panic, or a function compute_noreturn found), or an if/else, if
- * let/else, or switch with a default whose every branch is itself such a
+ * let/else, or switch over every value whose every branch is itself such a
  * block. With LEAVE_EXITS_ONLY, return/break/continue do not count: the
  * question is then whether the enclosing FUNCTION can return at all.
- * Conservative: a loop, a select, or an enum switch exhaustive without a
- * default answer no, so a guard's else built from one is rejected even
- * when it does leave -- end it with an explicit return instead. A break
- * inside a switch leaves only the switch, so it does not count there;
- * continue still reaches the enclosing loop. */
+ * Conservative: a loop or a select answers no, so a guard's else built from
+ * one is rejected even when it does leave -- end it with an explicit return
+ * instead. A break inside a switch leaves only the switch, so it does not
+ * count there; continue still reaches the enclosing loop. */
 static int block_leaves(CG *cg, Block *b, int flags) {
     if (!b || b->count == 0)
         return 0;
@@ -3304,21 +3355,37 @@ static int block_leaves(CG *cg, Block *b, int flags) {
         return last->as.if_let.else_blk &&
                block_leaves(cg, last->as.if_let.then_blk, flags) &&
                block_leaves(cg, last->as.if_let.else_blk, flags);
-    case ST_SWITCH: {
-        int arm = flags & ~LEAVE_BREAK;
-        if (!last->as.switch_stmt.def ||
-            !block_leaves(cg, last->as.switch_stmt.def, arm))
-            return 0;
-        for (int i = 0; i < last->as.switch_stmt.ncases; i++)
-            if (!block_leaves(cg, last->as.switch_stmt.cases[i].body, arm))
-                return 0;
-        return 1;
-    }
+    case ST_SWITCH:
+        return switch_leaves(cg, last, flags & ~LEAVE_BREAK);
     case ST_UNSAFE:
         return block_leaves(cg, last->as.unsafe_blk.body, flags);
     default:
         return 0;
     }
+}
+
+/* Does a switch never complete? Every arm must leave, and there must be
+ * one for every value: a default, or an enum's variants, which
+ * switch_validate requires in full. A break anywhere in an arm ends the
+ * switch, whatever the arm's last statement is. */
+static int switch_leaves(CG *cg, Stmt *s, int flags) {
+    Block *def = s->as.switch_stmt.def;
+    int n = s->as.switch_stmt.ncases;
+    if (def) {
+        if (!block_leaves(cg, def, flags) || block_breaks(def))
+            return 0;
+    } else {
+        SwitchCase *c = s->as.switch_stmt.cases;
+        if (n == 0 || c->nvals == 0 || c->vals[0]->kind != EX_INT ||
+            !c->vals[0]->as.int_lit.enum_ty)
+            return 0;
+    }
+    for (int i = 0; i < n; i++) {
+        Block *b = s->as.switch_stmt.cases[i].body;
+        if (!block_leaves(cg, b, flags) || block_breaks(b))
+            return 0;
+    }
+    return 1;
 }
 
 int block_leaves_scope(CG *cg, Block *b) {
