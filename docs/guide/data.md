@@ -150,6 +150,26 @@ reference, where a plain `struct` is copied. What manages that heap is now
 reference counting, with a cycle collector for the reference loops
 counting alone cannot free; nothing is traced and there are no collection
 pauses.
+
+A reference into a `gc struct` borrows the variable that names it, since
+that variable is what keeps the object: while the reference is in use, the
+variable cannot be stored to, lent as `&mut` or go out of scope. Where
+other code could replace the object, as with a field of another `gc struct`
+or an element of a list, or where nothing names it, the compiler asks for a
+variable first:
+
+```slang
+gc struct Kid { v: Point }
+gc struct Hub { p: Point, kid: Kid }
+
+let r = &h.p;        // h cannot be stored to while r is in use
+let k = h.kid;       // let r = &h.kid.v; is an error: h.kid may be replaced
+let q = &k.v;        // k keeps this one, whatever happens to h.kid
+```
+
+Passing `&h.kid.v` straight to a function needs no variable: the call keeps
+the object for as long as it runs.
+
 A method can be called on any expression, not only on a variable, so calls
 chain: `p.moved(1, 2).sum()`, `make().sum()`, `points[0].sum()`,
 `scores["ann"].sum()`, `line.tl.sum()`. The receiver is evaluated exactly once,
