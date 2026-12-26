@@ -7239,7 +7239,7 @@ Makefile       build/test/clean
   function, never an environment. `break`/`continue` work inside
   loops.
 - Package-level lists are not supported yet (scalars and bytes are).
-- Map keys are limited to integers, `str`, and `bool`.
+- Map keys are limited to integers, `str`, `bool` and enums.
 - No data-race protection: `spawn` gives you real concurrency and
   per-task failure isolation, and the borrow checker does not see
   across tasks. Mutating a shared struct/list/map from more than one task is on
@@ -7249,17 +7249,19 @@ Makefile       build/test/clean
   ThreadSanitizer keeps each thread's call stack in a fixed buffer of
   65,536 entries and overruns it silently. Other builds grow the stack
   as deep as memory allows.
-- `select` has no timeout arm and no way to disable an arm. A closed
-  channel's recv arm is ready forever (see Concurrency above), and
-  there is no nil channel to switch it off with; for a deadline, feed
-  a channel from a spawned timer task.
+- A closed channel's recv arm in a `select` is ready forever (see
+  Concurrency above), and there is no nil channel to switch it off with:
+  put a `when` guard on the arm. `case after(ns)` and `case
+  until(deadline)` are the timeout arms.
 - `defer` is function-scoped and call-only (`defer close(fd);` or
   `defer conn.close();`): there are no `defer { ... }` blocks or
   closures, no `defer` at top level or inside loops (extract a helper
   function), and deferred calls cannot borrow inner-block locals.
   Mutexes are not recursive (locking one twice from the same task is
   a checked error, not a hang).
-- TLS: no session resumption tuning. Handshake and send/recv park;
+- TLS: a server's session resumption can be turned on or off
+  (`tls_ctx_session_cache`), not tuned further, and it is always off with
+  mTLS. Handshake and send/recv park;
   `getaddrinfo` in `tls_dial` parks the task while a dedicated
   thread resolves. mTLS (`tls_ctx_require_client` /
   `tls_ctx_use_cert`) and SNI extra certs (`tls_ctx_add_sni`) are
