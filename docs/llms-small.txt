@@ -474,6 +474,10 @@ println("ok");
 - Mixing `i32` and `int`: widening is implicit; narrowing needs `as`.
 - A C function that takes a struct: declare the struct `extern struct`, start it
   from `let t: T = c.zero();` (`import "c";`), pass `&mut t` where C wants a pointer.
+- A C function that takes a callback: type it `cb: extern fn(rawptr, i32) -> i32` and
+  pass a top-level `fn` by name. State goes through the `void *`: `let h = c.hold(x);`,
+  `let x: T = c.get(ctx);` inside, `c.drop(h);` after. A callback that waits needs
+  `blocking extern fn`.
 - A plain `struct` holding itself through `opt` or `result` is rejected
   (both are held by value): make it a `gc struct Node { next: opt[Node] }`.
 

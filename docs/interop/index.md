@@ -90,12 +90,57 @@ println(sqlite3_libversion());
   `p.field`, needs an `unsafe` block, since C may have freed it.
 - Only types with an unambiguous C representation may cross an
   `extern fn` boundary: numeric types, `bool`, `str`, `bytes`,
-  `rawptr`, extern structs, and `ptr[T]` of those types. GC'd containers
+  `rawptr`, extern structs, `extern fn(..)`, and `ptr[T]` of those types. GC'd containers
   (`opt`, `result`, `map`, lists) and plain structs are rejected at compile
   time — their internal layout isn't something arbitrary C code should ever
   see.
 
 The `c` package reads what C hands back: see [`c`](#c) under Standard packages.
+
+**Callbacks.** `extern fn(A, B) -> R` is the type of a C function pointer.
+Where one is expected, name a function:
+
+```slang
+import "c";
+
+extern fn sqlite3_exec(db: rawptr, sql: str,
+                       row: extern fn(rawptr, i32, ptr[rawptr], ptr[rawptr]) -> i32,
+                       ctx: rawptr, err: rawptr) -> i32;
+
+fn on_row(ctx: rawptr, n: i32, vals: ptr[rawptr], cols: ptr[rawptr]) -> i32 {
+    let names: [str] = c.get(ctx);
+    unsafe { push(names, c.str(*vals) ?? ""); }
+    return 0;
+}
+
+let names: [str] = [];
+let h = c.hold(names);
+sqlite3_exec(db, "select name from users", on_row, h, nullptr);
+c.drop(h);
+```
+
+There are no closures, so what the callback works on travels through C's
+`void *` argument, as a handle from `c.hold`. The parameters are what C
+passes: a `char *` is a `rawptr`, read with `c.str`. `nullptr` leaves a
+callback out, and an `extern fn` can be named too (`free`, as a destructor).
+It works the same in an extern struct's field.
+
+- **During a plain `extern fn` call** the callback runs at once, on the same
+  thread. It cannot wait there, since C is in the middle of its call: no
+  channel, mutex, sleep or socket. slangc follows what it calls and rejects one
+  that may wait, a call through a function value included. Declare the C
+  function `blocking extern fn` to allow it, or use `select` with `default`.
+  Behind a struct's field, or a C function that only registers the callback,
+  slangc cannot see which call will run it; there the check is made when it
+  runs, and is a panic.
+- **From another thread**, C's own or that of a `blocking extern fn`, it runs as
+  a task of its own while that thread waits for the result. It may wait.
+- **A panic does not cross C.** C gets zero, and so do its later callbacks in
+  that call, without running; when the C function returns, the panic goes on in
+  the task that called it. From another thread it is reported, and C gets zero.
+
+`tests/ffi_sqlite` uses SQLite this way, with callbacks for rows, an SQL
+function and a sort order.
 
 **C++ is out of scope for the compiler itself.** There's no
 name-mangling/ABI support planned. Wrap the C++ library in your own
@@ -112,8 +157,9 @@ consume the shim exactly like any other C library above.
   call. In particular, a temporary argument (`f("id-" + to_str(n))`, or
   `f(bytes_ptr(make()), n)`) is freed as soon as the call returns: if C
   keeps the pointer, put the value in a variable that outlives its use.
-- Callback function pointers — C calling back into slang — aren't
-  supported yet.
+- A handle from `c.hold` keeps its value alive until `c.drop`. If C keeps a
+  callback after the call that registered it, drop the handle only once C can
+  no longer call it.
 - **Safe OS-stack switching for `extern fn`.** A task's stack is moved
   when it grows, which C code holding pointers into it cannot survive. To
   keep deep C recursion or large C stack frames off it, every `extern fn` call

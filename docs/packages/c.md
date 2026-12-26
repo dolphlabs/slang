@@ -14,6 +14,9 @@
 | `c.alloc() -> ptr[T]` | the same in C's heap, for C to keep; `let p: ptr[Timeval] = c.alloc();` |
 | `c.free(p)` | C's `free` |
 | `c.size_of(v) -> int` | the size of `v`'s type in C |
+| `c.hold(x) -> rawptr` | keeps `x` alive and gives a handle to it, for C's `void *` argument. `x` is a gc struct, list, map, channel, mutex, `str` or `bytes` |
+| `c.get(h) -> T` | the value behind a handle: `let r: Rows = c.get(ctx);`. A handle that was dropped, or holds another type, panics |
+| `c.drop(h)` | ends the handle |
 
 ---
 
