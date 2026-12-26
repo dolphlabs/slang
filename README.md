@@ -7323,14 +7323,12 @@ Every allocation is statically routed by `slangc`'s escape analysis
 
 ## Roadmap ideas
 
-- Block scoping and shadowing
 - If/block expressions (`let max = if a > b { a } else { b }`)
 - Range `.step(n)`
 - A bytecode VM mode for fast iteration without invoking `cc`
 - `extern struct` layouts, for passing C structs by value instead of
   only through opaque `rawptr` handles
 - Callback function pointers (C calling back into slang)
-- `select` over multiple channels
 
 ## Funding
 
