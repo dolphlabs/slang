@@ -41,6 +41,7 @@
 #endif
 
 int cmd_doc(int argc, char **argv); /* doc.c */
+int cmd_bind(int argc, char **argv); /* cbind.c */
 
 static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
@@ -66,6 +67,7 @@ static void print_usage(void) {
           "       slangc get [file.sl|dir]   resolve deps, write slang.lock\n"
           "       slangc test [dir] [--run substr] [-v] [--keep] [--race] [--asan]   run test_* functions in *_test.sl\n"
           "       slangc doc [<pkg>[.<name>]]   a package's API: signatures and doc comments\n"
+          "       slangc bind <header.h> [-o file.sl] [--link lib]   slang declarations for a C header\n"
           "       slangc --version",
           stderr);
     fputc(10, stderr);
@@ -2727,6 +2729,13 @@ int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "doc")) {
         sl_compiler_argv0 = argv[0];
         return cmd_doc(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "bind")) {
+        static char header_cc[PATH_MAX];
+        if (!resolve_cc(header_cc, sizeof(header_cc)))
+            return 1;
+        cheader_cc = header_cc;
+        return cmd_bind(argc, argv);
     }
     if (argc >= 2 && (!strcmp(argv[1], "--version") ||
                       !strcmp(argv[1], "-V"))) {

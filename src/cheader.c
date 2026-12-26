@@ -6,6 +6,9 @@
 #include <unistd.h>
 
 const char *cheader_cc = "cc";
+/* A rejected question is an error, to be told apart by its line. gcc would
+ * give the line of the macro it uses; clang would stop at 20. */
+static const char *per_line = "-ftrack-macro-expansion=0";
 
 /* ---- tokens ---- */
 
@@ -21,6 +24,7 @@ typedef struct {
     CToken *t;
     int n, cap, pos;
     CHeader *h;
+    const char *main_file;
     int nanon;
 } P;
 
@@ -30,7 +34,7 @@ static void decl_push(CDecls *d, const char *name, CType *type, char *text,
         d->cap = d->cap ? d->cap * 2 : 64;
         d->items = (CDecl *)xrealloc(d->items, (size_t)d->cap * sizeof(CDecl));
     }
-    d->items[d->n++] = (CDecl){xstrdup(name), type, text, file};
+    d->items[d->n++] = (CDecl){xstrdup(name), type, text, file, 0};
 }
 
 CDecl *cdecls_find(CDecls *d, const char *name) {
@@ -75,9 +79,24 @@ static const char *lex_directive(P *p, const char *s, const char *file) {
     if (isdigit((unsigned char)*q)) {
         const char *a = memchr(q, '"', (size_t)(end - q));
         const char *b = a ? memchr(a + 1, '"', (size_t)(end - a - 1)) : NULL;
-        if (b && ((size_t)(b - a - 1) != strlen(file) ||
-                  strncmp(file, a + 1, (size_t)(b - a - 1))))
-            return cut(a + 1, (size_t)(b - a - 1));
+        if (!b)
+            return file;
+        char *to = cut(a + 1, (size_t)(b - a - 1));
+        if (!p->main_file)
+            p->main_file = to;
+        /* the first one entered from the file that includes it; a compiler
+           may read one of its own before that */
+        else if (!p->h->first_file && *to != '<' &&
+                 !strcmp(file, p->main_file) && strcmp(to, p->main_file))
+            p->h->first_file = to;
+        else if (p->h->first_file && *to != '<' &&
+                 !strcmp(file, p->h->first_file) && b[1] == ' ' && b[2] == '1') {
+            CHeader *h = p->h;
+            h->uses = (const char **)xrealloc(
+                h->uses, (size_t)(h->nuses + 1) * sizeof(char *));
+            h->uses[h->nuses++] = to;
+        }
+        return strcmp(file, to) ? to : file;
     } else if (!strncmp(q, "define ", 7)) {
         q += 7;
         const char *n = q;
@@ -130,6 +149,9 @@ static void lex(P *p, const char *s) {
             kind = q == '"' ? C_STR : C_NUM;
         } else if (!strncmp(s, "...", 3)) {
             s += 3;
+        } else if (s[1] && ((s[1] == '=' && strchr("=!<>", *s)) ||
+                            (s[1] == *s && strchr("<>&|", *s)))) {
+            s += 2;
         } else {
             s++;
         }
@@ -228,7 +250,9 @@ static int skip_noise(P *p) {
     return 0;
 }
 
-static CType *parse_specs(P *p, int *is_typedef);
+/* what parse_specs found beside the type */
+enum { SP_TYPEDEF = 1, SP_STATIC = 2 };
+static CType *parse_specs(P *p, int *flags);
 static CType *parse_declarator(P *p, CType *base, char **name);
 
 static void parse_fields(P *p, CStruct *s) {
@@ -332,7 +356,7 @@ static char *builtin_name(int uns, int sgn, int shorts, int longs, int chars,
 }
 
 /* Everything before the declarator. NULL when no type is there. */
-static CType *parse_specs(P *p, int *is_typedef) {
+static CType *parse_specs(P *p, int *flags) {
     static const char *const exact[] = {
         "void", "_Bool", "bool", "__int128", "__int128_t", "__uint128_t",
         "_Float16", "__fp16", "_Float32", "_Float64", "_Float128",
@@ -349,9 +373,12 @@ static CType *parse_specs(P *p, int *is_typedef) {
             break;
         const char *s = k->s;
         if (!strcmp(s, "typedef")) {
-            if (is_typedef)
-                *is_typedef = 1;
-        } else if (!strcmp(s, "extern") || !strcmp(s, "static")) {
+            if (flags)
+                *flags |= SP_TYPEDEF;
+        } else if (!strcmp(s, "static")) {
+            if (flags)
+                *flags |= SP_STATIC;
+        } else if (!strcmp(s, "extern")) {
             ;
         } else if (!strcmp(s, "const") || !strcmp(s, "__const") ||
                    !strcmp(s, "__const__")) {
@@ -529,14 +556,14 @@ static void parse_external(P *p) {
     }
     if (take(p, ";"))
         return;
-    int is_typedef = 0;
-    CType *base = parse_specs(p, &is_typedef);
+    int flags = 0;
+    CType *base = parse_specs(p, &flags);
     while (base && !at(p, ";") && cur(p)->kind != C_END) {
         char *name = NULL;
         CType *t = parse_declarator(p, base, &name);
         while (skip_noise(p))
             ;
-        if (name && is_typedef) {
+        if (name && flags & SP_TYPEDEF) {
             decl_push(&p->h->typedefs, name, t, NULL, file);
             CStruct *s =
                 t->kind == CT_NAME ? cheader_struct(p->h, t->name) : NULL;
@@ -544,6 +571,7 @@ static void parse_external(P *p) {
                 s->alias = name;
         } else if (name && t->kind == CT_FN) {
             decl_push(&p->h->fns, name, t, NULL, file);
+            p->h->fns.items[p->h->fns.n - 1].is_static = flags & SP_STATIC;
         }
         if (at(p, "{")) { /* a body: nothing follows it */
             skip_group(p);
@@ -581,6 +609,11 @@ CType *ctype_resolve(CHeader *h, CType *t) {
         t = d->type;
     }
     return t;
+}
+
+CType *ctype_param(CHeader *h, CType *t) {
+    CType *r = ctype_resolve(h, t);
+    return r->kind == CT_ARRAY ? ct_new(CT_PTR, r->of) : t;
 }
 
 char *ctype_text(CHeader *h, CType *t, const char *inner) {
@@ -673,6 +706,8 @@ CHeader *cheader_read(const char *includes, char **said) {
     memset(&p, 0, sizeof(p));
     p.h = h;
     lex(&p, text);
+    if (cdecls_find(&h->macros, "__clang__"))
+        per_line = "-ferror-limit=0";
     while (cur(&p)->kind != C_END) {
         int from = p.pos;
         parse_external(&p);
@@ -693,11 +728,12 @@ unsigned long long cfact(CFacts *f, const char *expr) {
         size_t c = (size_t)f->cap;
         f->exprs = (char **)xrealloc(f->exprs, c * sizeof(char *));
         f->failed = (int *)xrealloc(f->failed, c * sizeof(int));
+        f->known = (int *)xrealloc(f->known, c * sizeof(int));
         f->vals = (unsigned long long *)xrealloc(
             f->vals, c * sizeof(unsigned long long));
     }
     f->exprs[f->n] = xstrdup(expr);
-    f->failed[f->n] = 0;
+    f->failed[f->n] = f->known[f->n] = 0;
     f->vals[f->n++] = 0;
     return 0;
 }
@@ -721,7 +757,7 @@ static int ask_once(CFacts *f, const char *includes, char **said) {
               "#define SL_SIGNED(T) _Generic(*(T *)0, signed char: 1, "
               "short: 1, int: 1, long: 1, long long: 1, default: 0)\n");
     for (int i = 0; i < f->n; i++) {
-        if (f->failed[i])
+        if (f->failed[i] || f->known[i])
             continue;
         sb_append(&b, xasprintf("#line %d \"slang-fact\"\n"
                                 "const char sl_fact_%d[] = {",
@@ -739,7 +775,7 @@ static int ask_once(CFacts *f, const char *includes, char **said) {
     }
     f->asked = 1;
     size_t n = 0;
-    char *obj = run_cc(b.data, "-c -O0", &n, said);
+    char *obj = run_cc(b.data, xasprintf("-c -O0 %s", per_line), &n, said);
     if (!obj) {
         int found = 0;
         for (const char *s = *said; (s = strstr(s, "slang-fact:")); s++) {
@@ -757,8 +793,10 @@ static int ask_once(CFacts *f, const char *includes, char **said) {
         if (memcmp(obj + i, FACT_MARK, m))
             continue;
         int id = atoi(cut(obj + i + m, 6));
-        if (id < f->n)
+        if (id < f->n) {
             f->vals[id] = strtoull(cut(obj + i + m + 7, 16), NULL, 16);
+            f->known[id] = 1;
+        }
     }
     return 1;
 }

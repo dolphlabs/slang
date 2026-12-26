@@ -40,6 +40,7 @@ typedef struct {
     CType *type;
     char *text; /* a macro's body; an enum constant's enum, or NULL */
     const char *file;
+    int is_static; /* a static function: no symbol to link to */
 } CDecl;
 
 typedef struct {
@@ -51,6 +52,9 @@ typedef struct {
     CDecls fns, typedefs, enumerators, macros, enums;
     CStruct *structs;
     int nstructs;
+    const char *first_file; /* the path of the first header read */
+    const char **uses; /* and of those it includes itself */
+    int nuses;
 } CHeader;
 
 /* The command that runs the C compiler, with any --target and sysroot. */
@@ -66,6 +70,9 @@ CStruct *cheader_struct(CHeader *h, const char *name);
 /* `t` with its typedefs followed. */
 CType *ctype_resolve(CHeader *h, CType *t);
 
+/* A parameter of a type that names an array is a pointer to its elements. */
+CType *ctype_param(CHeader *h, CType *t);
+
 /* Declares `inner` as `t` in C: ("(*%s)(int)"..). inner "" gives the bare
  * type. */
 char *ctype_text(CHeader *h, CType *t, const char *inner);
@@ -75,6 +82,7 @@ char *ctype_text(CHeader *h, CType *t, const char *inner);
 typedef struct {
     char **exprs;
     int *failed; /* the compiler rejected this one */
+    int *known;  /* and this one has its answer */
     unsigned long long *vals;
     int n, cap;
     int asked; /* answers are in */

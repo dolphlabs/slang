@@ -88,7 +88,9 @@ static const char *slang_name(K *k, CType *c) {
     if (r->kind == CT_ARRAY)
         return "a fixed array, [T; N]";
     if (is_record(r))
-        return "an extern struct";
+        return r->name[0] == 'u' ? xasprintf("an array of its size, [u8; %llu]",
+                                             size_of(k, c))
+                                 : "an extern struct";
     if (r->kind == CT_NAME && !strcmp(r->name, "_Bool"))
         return "bool";
     if (r->kind == CT_NAME && is_float_name(r->name))
@@ -158,7 +160,7 @@ static char *check_type(K *k, const char *t, CType *c) {
             char *bad = check_type(k, e, r->of);
             if (bad)
                 return xasprintf("holds an element that %s", bad);
-        } else if (!is_record(r) || strcmp(e, "u8")) {
+        } else if (!is_record(r) || !is_num(e)) {
             return mismatch(k, t, c);
         }
         if (k->f.asked && size != (unsigned long long)slang_size(k->cg, t, &align))
@@ -228,7 +230,7 @@ static char *check_type(K *k, const char *t, CType *c) {
             return xasprintf("takes %d parameter%s, but in C it is '%s'", n,
                              n == 1 ? "" : "s", ctype_text(k->h, c, ""));
         for (int i = 0; i < n; i++) {
-            char *bad = check_type(k, ps[i], to->params[i]);
+            char *bad = check_type(k, ps[i], ctype_param(k->h, to->params[i]));
             if (bad)
                 return xasprintf("has a parameter %d that %s", i + 1, bad);
         }
@@ -291,7 +293,8 @@ static void check_fn(K *k, FuncDecl *f, FuncSig *sig) {
         return;
     }
     for (int i = 0; i < c->nparams; i++) {
-        char *bad = check_type(k, sig->param_slang[i], c->params[i]);
+        char *bad = check_type(k, sig->param_slang[i],
+                               ctype_param(k->h, c->params[i]));
         if (bad)
             report(k, f->line, "extern fn '%s': parameter '%s' %s", f->name,
                    f->params[i], bad);

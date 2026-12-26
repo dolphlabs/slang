@@ -480,6 +480,8 @@ println("ok");
   `blocking extern fn`.
 - `include "sqlite3.h";` checks the file's extern declarations against the header;
   always add it. Names that differ take a tag: `extern struct T `c:"struct t"` { a: i32 `c:"t_a"` }`.
+- `slangc bind sqlite3.h --link sqlite3 -o sqlite/sqlite.sl` writes a header's functions,
+  structs and constants as a package. Prefer it to writing declarations by hand.
 - C, Python or Go calls slang: give an `extern fn` a body and build with
   `slangc x.sl --lib shared -o libx` (or `static`), which writes `x.h` too. Return
   `result[T, str]`: C gets 0 or 1 with `out` and `err`, and a panic is the error.
