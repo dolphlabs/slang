@@ -2257,9 +2257,16 @@ static unsigned long long fnv64(const char *s) {
     return h;
 }
 
+/* The trampoline a call to an extern fn goes through (gen_prototypes). One
+ * C function may be declared blocking in one package and not in another, so
+ * the two have a trampoline each. */
+char *extern_sym(const FuncSig *sig) {
+    return xasprintf(sig->is_blocking ? "sl_xk_%s" : "sl_x_%s", sig->name);
+}
+
 char *mangle_sig(FuncSig *sig) {
     if (sig->is_extern)
-        return xasprintf("sl_x_%s", sig->name);
+        return extern_sym(sig);
     if (sig->method_of) {
         /* An instance's canonical name carries its arguments and their
          * dots (`main.Box[main.Point]`), which neither the last-dot split

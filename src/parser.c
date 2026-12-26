@@ -2407,12 +2407,29 @@ Program *parse_program(Token *tokens, int ntokens) {
             continue;
         }
 
+        /* 'blocking' is a word only here, so it stays free as a name */
+        int is_blocking = 0;
+        if (check(&p, T_IDENT) && !strcmp(peek(&p)->text, "blocking") &&
+            p.pos + 1 < p.count) {
+            TokenType next = p.toks[p.pos + 1].type;
+            if (next == T_KW_FN)
+                parse_error(peek(&p),
+                            "'blocking' is for C functions: write 'blocking "
+                            "extern fn'; a slang fn that waits already parks "
+                            "its task");
+            if (next == T_KW_EXTERN) {
+                is_blocking = 1;
+                advance(&p);
+            }
+        }
+
         if (check(&p, T_KW_EXTERN)) {
             advance(&p); /* 'extern' */
             if (!check(&p, T_KW_FN))
                 parse_error(peek(&p), "expected 'fn' after 'extern'");
             FuncDecl *f = parse_fn_decl(&p, 1);
             f->is_pub = is_pub;
+            f->is_blocking = is_blocking;
             if (prog->nfuncs == prog->fcap) {
                 prog->fcap = prog->fcap ? prog->fcap * 2 : 8;
                 prog->funcs = (FuncDecl **)xrealloc(

@@ -139,6 +139,9 @@ void sig_register_raw(CG *cg, Package *p, FuncDecl *f,
     sig.pkg = p->name;
     sig.is_pub = f->is_pub;
     sig.is_extern = f->is_extern;
+    sig.is_blocking = f->is_blocking;
+    if (f->is_blocking)
+        cg->want_blocking = 1;
     sig.ret_slang = f->ret_type;
     sig.nparams = f->nparams;
     sig.method_of = method_of;
@@ -1863,8 +1866,10 @@ void emit_native_runtime(CG *cg) {
     if (!want_time && !want_net && !want_proc && !want_fs && !want_log &&
         !want_crypto && !want_sql && !want_regex && !want_os &&
         !want_io && !want_strings && !want_encoding && !want_compress &&
-        !want_math && !want_unicode && !want_vec)
+        !want_math && !want_unicode && !want_vec && !cg->want_blocking)
         return;
+    if (cg->want_blocking)
+        emit_runtime_file(cg, "sl_blocking.c");
     if (want_time)
         emit_runtime_file(cg, "sl_time.c");
     if (want_net && cg->want_dns)
@@ -2124,7 +2129,8 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
         if (f->is_extern) {
             int seen = 0;
             for (int k = 0; k < nseen_ext; k++) {
-                if (!strcmp(seen_ext[k]->name, f->name)) {
+                if (!strcmp(seen_ext[k]->name, f->name) &&
+                    seen_ext[k]->is_blocking == sig->is_blocking) {
                     seen = 1;
                     /* they share the trampoline below, and only one of
                        the two could be what it returns */
@@ -2157,7 +2163,15 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
             /* Bind the raw C symbol under `sl_xraw_<name>` and wrap it in a
              * stack-switching trampoline `sl_x_<name>` that runs on the OS
              * worker stack via sl_rt_extern_call. Direct calls, function
-             * values, and `spawn` wrappers all target `sl_x_<name>`. */
+             * values, and `spawn` wrappers all target `sl_x_<name>`. A
+             * blocking one is `sl_xk_<name>`, through sl_rt_blocking_call. */
+            const char *k = sig->is_blocking ? "k" : "";
+            const char *xsym = extern_sym(sig);
+            const char *xraw = xasprintf("sl_x%sraw_%s", k, f->name);
+            const char *xbody = xasprintf("sl_x%sb_%s", k, f->name);
+            const char *xargs = xasprintf("sl_x%sa_%s", k, f->name);
+            const char *via = sig->is_blocking ? "sl_rt_blocking_call"
+                                               : "sl_rt_extern_call";
             StrBuf formal, forward;
             sb_init(&formal);
             sb_init(&forward);
@@ -2195,28 +2209,28 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
             const char *raw_c = ret_str ? ctype_of(cg, "str") : ret_c;
             if (cg->split_emit_mode == 3) {
                 StrBuf *prev = cg_use_hdr(cg);
-                emit_line(cg, "extern %s sl_x_%s(%s);", ret_c, f->name,
+                emit_line(cg, "extern %s %s(%s);", ret_c, xsym,
                           params.data);
                 cg->out = prev;
             }
-            emit_line(cg, "extern %s sl_xraw_%s(%s) __asm__(SL_X_SYM(\"%s\"));",
-                      raw_c, f->name, params.data, f->name);
+            emit_line(cg, "extern %s %s(%s) __asm__(SL_X_SYM(\"%s\"));",
+                      raw_c, xraw, params.data, f->name);
             const char *xvis = cg->split_emit_mode == 3
                                    ? ""
                                    : "static __attribute__((unused)) ";
             if (sig->nparams == 0 && !sig->ret_slang) {
                 emit_line(cg,
-                          "static __attribute__((unused)) void sl_xb_%s(void "
+                          "static __attribute__((unused)) void %s(void "
                           "*_p) {",
-                          f->name);
+                          xbody);
                 cg->indent++;
                 emit_line(cg, "(void)_p;");
-                emit_line(cg, "sl_xraw_%s();", f->name);
+                emit_line(cg, "%s();", xraw);
                 cg->indent--;
                 emit_line(cg, "}");
-                emit_line(cg, "%svoid sl_x_%s(void) {", xvis, f->name);
+                emit_line(cg, "%svoid %s(void) {", xvis, xsym);
                 cg->indent++;
-                emit_line(cg, "sl_rt_extern_call(sl_xb_%s, NULL);", f->name);
+                emit_line(cg, "%s(%s, NULL);", via, xbody);
                 cg->indent--;
                 emit_line(cg, "}");
             } else {
@@ -2229,30 +2243,29 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                 if (sig->ret_slang)
                     emit_line(cg, "%s ret;", raw_c);
                 cg->indent--;
-                emit_line(cg, "} sl_xa_%s;", f->name);
+                emit_line(cg, "} %s;", xargs);
                 emit_line(cg,
-                          "static __attribute__((unused)) void sl_xb_%s(void "
+                          "static __attribute__((unused)) void %s(void "
                           "*_p) {",
-                          f->name);
+                          xbody);
                 cg->indent++;
-                emit_line(cg, "sl_xa_%s *_a = (sl_xa_%s *)_p;", f->name,
-                          f->name);
+                emit_line(cg, "%s *_a = (%s *)_p;", xargs, xargs);
                 if (sig->ret_slang)
-                    emit_line(cg, "_a->ret = sl_xraw_%s(%s);", f->name,
+                    emit_line(cg, "_a->ret = %s(%s);", xraw,
                               forward.data);
                 else
-                    emit_line(cg, "sl_xraw_%s(%s);", f->name, forward.data);
+                    emit_line(cg, "%s(%s);", xraw, forward.data);
                 if (ret_str)
                     emit_line(cg, "if (_a->ret) _a->ret = sl_strdup(_a->ret);");
                 cg->indent--;
                 emit_line(cg, "}");
-                emit_line(cg, "%s%s sl_x_%s(%s) {", xvis, ret_c, f->name,
+                emit_line(cg, "%s%s %s(%s) {", xvis, ret_c, xsym,
                           formal.data);
                 cg->indent++;
-                emit_line(cg, "sl_xa_%s _a;", f->name);
+                emit_line(cg, "%s _a;", xargs);
                 for (int m = 0; m < sig->nparams; m++)
                     emit_line(cg, "_a.a%d = _a%d;", m, m);
-                emit_line(cg, "sl_rt_extern_call(sl_xb_%s, &_a);", f->name);
+                emit_line(cg, "%s(%s, &_a);", via, xbody);
                 if (ret_opt_str)
                     emit_line(cg, "return (%s){ .has = _a.ret != NULL, .v = _a.ret };",
                               ret_c);
