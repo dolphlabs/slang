@@ -628,6 +628,8 @@ int fn_parts(const char *t, char ***out, char **ret) {
     char **ps = (char **)xmalloc(32 * sizeof(char *));
     *ret = NULL;
     *out = ps;
+    if (is_cfn(t))
+        t += strlen("extern ");
     if (!is_fn(t))
         return 0;
     p = t + 3;
@@ -836,12 +838,15 @@ void check_extern_type(CG *cg, const char *t, int line, const char *what) {
                  "'extern struct %s'",
                  what, t, sd->name);
     if (is_num(t) || is_str(t) || is_bytes(t) || !strcmp(t, "bool") ||
-        is_rawptr(t))
+        is_rawptr(t) || is_cfn(t))
         return;
+    if (is_fn(t))
+        cg_error(line, "extern fn %s type '%s' is a slang function value; C "
+                       "needs 'extern %s'", what, t, t);
     cg_error(line,
              "extern fn %s type '%s' is not FFI-safe; only numeric "
-             "types, bool, str, bytes, rawptr, extern structs, and ptr[T] "
-             "may cross an extern boundary",
+             "types, bool, str, bytes, rawptr, extern structs, extern "
+             "fn(..) and ptr[T] may cross an extern boundary",
              what, t);
 }
 
@@ -853,7 +858,7 @@ static int extern_field_ok(CG *cg, const char *t) {
         return extern_field_ok(cg, inner);
     if (is_fixed(t))
         return extern_field_ok(cg, fixed_parts(t, NULL));
-    if (is_num(t) || !strcmp(t, "bool") || is_rawptr(t))
+    if (is_num(t) || !strcmp(t, "bool") || is_rawptr(t) || is_cfn(t))
         return 1;
     StructDef *sd = struct_find_canon(cg, t);
     return sd && sd->is_extern;
@@ -871,8 +876,8 @@ void check_extern_field(CG *cg, StructDef *sd, int j) {
                  sd->fields[j], sd->name, t, in->name);
     cg_error(sd->line,
              "field '%s' of extern struct '%s' cannot be %s: C can hold "
-             "numbers, bool, rawptr, ptr[T], extern structs and fixed arrays "
-             "([u8; 16])%s",
+             "numbers, bool, rawptr, ptr[T], extern structs, extern fn(..) "
+             "and fixed arrays ([u8; 16])%s",
              sd->fields[j], sd->name, t,
              is_str(t) || is_bytes(t)
                  ? "; for a char *, use rawptr and read it with c.str"
@@ -2277,14 +2282,16 @@ int want_pkg(CG *cg, const char *name) {
  * type is known from context (annotated lets, returns, assignments,
  * call arguments). Returns the previous expectation so the caller can
  * restore it. */
-/* What c.zero() and c.alloc() make, and nothing else reads from the
+/* What c.zero(), c.alloc() and c.get() make, and a function named for C
+ * to call. Nothing else reads these from the
  * context: a generic function's return-only parameter is not bound to one
  * (generic_call_sig), for the reason expect_push gives. */
 int c_made_type(CG *cg, const char *t) {
-    if (!strncmp(t, "ptr[", 4))
+    if (!strncmp(t, "ptr[", 4) || is_cfn(t) || is_str(t) || is_bytes(t) ||
+        is_mutex(t))
         return 1;
     StructDef *sd = strchr(t, '.') ? struct_find_canon(cg, t) : NULL;
-    return sd && sd->is_extern;
+    return sd && (sd->is_extern || sd->is_gc);
 }
 
 const char *expect_push(CG *cg, const char *t) {
@@ -2512,7 +2519,7 @@ static const char *ctype_of_uncached(CG *cg, const char *t) {
         return "sl_chan *";
     if (is_join(t))
         return "sl_join *";
-    if (is_fn(t))
+    if (is_fn(t) || is_cfn(t))
         return fn_cname(cg, t);
     if (is_opt(t))
         return opt_cname(cg, opt_inner(t));
@@ -2648,7 +2655,7 @@ const char *canon_type(CG *cg, const char *t, int line) {
         const char *ci = canon_type(cg, join_elem(t), line);
         return xasprintf("join[%s]", ci);
     }
-    if (is_fn(t)) {
+    if (is_fn(t) || is_cfn(t)) {
         /* Canonicalise the parts, so fn(Point) and fn(geom.Point)
            resolve to one type rather than two that never compare
            equal. */
@@ -2658,7 +2665,7 @@ const char *canon_type(CG *cg, const char *t, int line) {
         if (np < 0)
             cg_error(line, "malformed function type '%s'", t);
         sb_init(&b);
-        sb_append(&b, "fn(");
+        sb_append(&b, is_cfn(t) ? "extern fn(" : "fn(");
         for (int i = 0; i < np; i++) {
             if (i)
                 sb_append(&b, ",");
@@ -2669,6 +2676,8 @@ const char *canon_type(CG *cg, const char *t, int line) {
             sb_append(&b, "->");
             sb_append(&b, canon_type(cg, r, line));
         }
+        if (is_cfn(b.data))
+            check_cfn_type(cg, b.data, line);
         fn_cname(cg, b.data); /* register the instantiation */
         return b.data;
     }

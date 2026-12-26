@@ -1,0 +1,1 @@
+but C will call it as fn(rawptr,i32)->i32

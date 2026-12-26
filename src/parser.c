@@ -937,6 +937,11 @@ static Type *parse_type_atom(Parser *p) {
     case T_TY_LINK:
         advance(p);
         return ty_named(xstrdup("link"));
+    case T_KW_EXTERN: /* extern fn(A) -> R: a C function pointer */
+        advance(p);
+        if (!check(p, T_KW_FN))
+            parse_error(peek(p), "expected 'fn(..)' after 'extern' in a type");
+        return ty_named(xasprintf("extern %s", type_string(parse_type(p))));
     case T_KW_FN: {
         /* fn(A, B) -> R, or fn(A) for one returning nothing. The value
          * is a plain function pointer: slang has no closures, so there

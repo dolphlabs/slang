@@ -1,0 +1,6 @@
+body=rest n=1
+body=ride n=1
+body=buy milk n=2
+body=call the bank today n=4
+body=NULL
+error: near "nothing": syntax error

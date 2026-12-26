@@ -1,0 +1,4 @@
+18
+6
+24
+callback 'waits' may wait, but C called it on a slang worker: it calls time.sleep at main.sl:36; declare the extern fn that called it as 'blocking extern fn'

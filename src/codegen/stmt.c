@@ -2769,6 +2769,8 @@ void gen_stmt(CG *cg, Stmt *s) {
         }
 
         emit_line(cg, "sl_rt_checkpoint_s(SL_SELF());");
+        if (!s->as.select_stmt.def)
+            note_wait(cg, "has a select without default", s->line);
         emit_line(cg,
                   "int _sl_seli%d = sl_select_run(_sl_selc%d, "
                   "_sl_seln%d, %d, %d);",

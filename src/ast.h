@@ -144,7 +144,8 @@ struct Expr {
         struct { int value; } bool_lit;
         /* gsig: a generic function named as a value, its instance for
          * the fn type expected there (FuncSig *, set by inference). */
-        struct { char *name; void *gsig; } ident;
+        struct { char *name; void *gsig; void *cb; } ident; /* cb: the C
+               entry of the function it names (codegen/callback.c) */
         struct { char *op; Expr *lhs; Expr *rhs; } binary;
         struct { char *op; Expr *operand; } unary;
         /* `name` names the callee for an ordinary call. `callee` is set

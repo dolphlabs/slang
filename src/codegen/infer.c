@@ -864,6 +864,9 @@ const char *infer_call(CG *cg, Expr *e) {
                 recv_t = NULL; /* no implicit self for a field call */
                 goto have_sig;
             }
+            for (int i = 0; i < sd->nfields; i++)
+                if (!strcmp(sd->fields[i], right))
+                    refuse_cfn_call(cg, name, sd->ftypes[i], e->line);
             sig = method_find(cg, sd, right, e->line);
             if (!sig)
                 cg_error(e->line, "type '%s' has no method '%s'%s",
@@ -876,6 +879,7 @@ const char *infer_call(CG *cg, Expr *e) {
         }
     } else if (e->as.call.callee) {
         const char *ct = infer_type(cg, e->as.call.callee);
+        refuse_cfn_call(cg, "this", ct, e->line);
         if (!is_fn(ct))
             cg_error(e->line,
                      "this expression is not callable (type %s)", ct);
@@ -885,6 +889,9 @@ const char *infer_call(CG *cg, Expr *e) {
         if (fvt) {
             sig = fn_sig_of_type(cg, fvt, name, e->line);
         } else {
+            VarSym *v = var_find(cg, name);
+            if (v)
+                refuse_cfn_call(cg, name, v->slang, e->line);
             sig = sig_find_in(cg, cg->cur_pkg, name);
             if (!sig)
                 sig = generic_call_sig(cg, cg->cur_pkg, name, e);
@@ -1172,6 +1179,9 @@ static const char *infer_type_uncached(CG *cg, Expr *e) {
     case EX_BYTES:  return "bytes";
     case EX_BOOL:   return "bool";
     case EX_IDENT: {
+        const char *cbt = callback_type(cg, e);
+        if (cbt)
+            return cbt;
         FuncSig *gs = generic_fn_value(cg, e);
         if (gs)
             return fn_type_of_sig(cg, gs);

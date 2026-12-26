@@ -1,0 +1,1 @@
+C cannot call through 'f'
