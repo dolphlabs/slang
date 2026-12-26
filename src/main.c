@@ -20,6 +20,7 @@
 #include "lexer.h"
 #include "parser.h"
 #include "codegen.h"
+#include "cheader.h"
 #include "codegen/mir.h"
 #include "rtpath.h"
 #include "project.h"
@@ -2106,6 +2107,15 @@ static int build(const char *input, const char *outname, int emit_c,
             pch_dir = project_cache_subdir("pch");
         }
     }
+    for (int i = 0; i < pkgs.count; i++)
+        if (pkgs.items[i].prog->nincludes) {
+            static char header_cc[PATH_MAX];
+            if (!resolve_cc(header_cc, sizeof(header_cc)))
+                return 1;
+            cheader_cc = header_cc;
+            break;
+        }
+
     if (use_rt_cache) {
         codegen_program_dev_units(pkgs.items, pkgs.count, main_index, &rt_out,
                                   &du, &want_tls, &want_dns, &want_crypto,

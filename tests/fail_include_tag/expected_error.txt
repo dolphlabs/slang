@@ -1,0 +1,1 @@
+extern struct 'tm' is 'struct tm' in C: write extern struct tm

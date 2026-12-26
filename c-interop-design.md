@@ -173,6 +173,12 @@ is reported as a slang error at the declaration. That file is separate, so the
 header cannot clash with the runtime. Without `include`, nothing is checked,
 as today.
 
+As built, the file holds answers rather than assertions, so that an error can
+say what C has: slangc reads the header's declarations from `cc -E`
+(`src/cheader.c`), asks the compiler for sizes, signs and offsets as constants
+in an object file, and reads them from there. Nothing runs, so it works when
+cross-compiling.
+
 `link` also accepts a C file, for shims: `link "./shim.c";`.
 
 ## 6. Library output
@@ -237,7 +243,7 @@ Each phase ships by itself, with tests that fail before it.
   the generated header. About 3 us a call from the host, which runs as a task.
   The entry checks cost a function that only recurses 3x (`fib(38)` 120 to
   355 ms), JSON and struct work nothing measurable.
-- [ ] **5. `include` checks.**
+- [x] **5. `include` checks.** About 0.1 s a build for a file that has one.
 - [ ] **6. `slangc bind foo.h`,** which writes the declarations from a header.
 
 slang-analyser needs the new syntax in phases 1 to 5.

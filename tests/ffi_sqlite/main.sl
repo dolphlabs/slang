@@ -1,6 +1,7 @@
 // SQLite through its own C API, with slang functions it calls back: a row
 // at a time, inside a query, and to sort by.
 
+include "sqlite3.h";
 link "sqlite3";
 import "c";
 import "strings";

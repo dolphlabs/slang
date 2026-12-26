@@ -1079,7 +1079,8 @@ static const char *parse_type_name(Parser *p) {
 
 static Stmt *parse_if_stmt(Parser *p);
 static Stmt *parse_statement(Parser *p);
-static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc);
+static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc,
+                               int is_extern);
 static Stmt *parse_enum_decl(Parser *p, int is_pub);
 static Stmt *parse_impl_decl(Parser *p);
 
@@ -1677,7 +1678,8 @@ static Stmt *parse_for_stmt(Parser *p) {
 }
 
 /* [gc] struct Name { field: T, ... } — top level only */
-static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc) {
+static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc,
+                               int is_extern) {
     Token *kw = advance(p); /* 'struct' */
     Token *name = expect(p, T_IDENT, "a struct name");
     char **tparams = NULL;
@@ -1687,6 +1689,13 @@ static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc) {
     if (ntparams && nlts)
         parse_error(kw, "a generic struct cannot declare lifetime "
                         "parameters yet");
+    char *ctag = NULL;
+    if (check(p, T_TAG)) {
+        if (!is_extern)
+            parse_error(peek(p), "only an extern struct has a tag of its own, "
+                                 "for its name in C; other tags go on fields");
+        ctag = xstrdup(advance(p)->text);
+    }
     expect(p, T_LBRACE, "'{'");
 
     char **fields = NULL;
@@ -1718,7 +1727,8 @@ static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc) {
     s->as.struct_decl.name = name->text;
     s->as.struct_decl.is_pub = is_pub;
     s->as.struct_decl.is_gc = is_gc;
-    s->as.struct_decl.is_extern = 0;
+    s->as.struct_decl.is_extern = is_extern;
+    s->as.struct_decl.ctag = ctag;
     s->as.struct_decl.fields = fields;
     s->as.struct_decl.ftypes = ftypes;
     s->as.struct_decl.ftags = ftags;
@@ -2451,6 +2461,25 @@ Program *parse_program(Token *tokens, int ntokens) {
             continue;
         }
 
+        /* include "x.h"; 'include' is a word only here */
+        if (check(&p, T_IDENT) && !strcmp(peek(&p)->text, "include") &&
+            p.pos + 1 < p.count && p.toks[p.pos + 1].type == T_STRING) {
+            Include inc = {NULL, parse_file, peek(&p)->line};
+            advance(&p);
+            inc.name = advance(&p)->text;
+            size_t n = strlen(inc.name);
+            if (!n || strpbrk(inc.name, "\"<>\\\n"))
+                parse_error(peek(&p), "include takes a C header: "
+                                      "include \"sys/time.h\", or "
+                                      "\"./shim.h\" for one beside this file");
+            expect(&p, T_SEMI, "';'");
+            prog->includes = (Include *)xrealloc(
+                prog->includes,
+                (size_t)(prog->nincludes + 1) * sizeof(Include));
+            prog->includes[prog->nincludes++] = inc;
+            continue;
+        }
+
         /* 'blocking' is a word only here, so it stays free as a name */
         int is_blocking = 0;
         if (check(&p, T_IDENT) && !strcmp(peek(&p)->text, "blocking") &&
@@ -2471,7 +2500,7 @@ Program *parse_program(Token *tokens, int ntokens) {
             advance(&p); /* 'extern' */
             if (check(&p, T_KW_STRUCT) && !is_blocking) {
                 Token *kw = peek(&p);
-                Stmt *s = parse_struct_decl(&p, is_pub, 0);
+                Stmt *s = parse_struct_decl(&p, is_pub, 0, 1);
                 if (s->as.struct_decl.ntparams || s->as.struct_decl.nlts)
                     parse_error(kw, "an extern struct cannot have type or "
                                     "lifetime parameters: C has neither");
@@ -2480,7 +2509,6 @@ Program *parse_program(Token *tokens, int ntokens) {
                                     "C struct whose fields you do not need, "
                                     "use rawptr",
                                 s->as.struct_decl.name);
-                s->as.struct_decl.is_extern = 1;
                 block_push(prog->main_body, s);
                 continue;
             }
@@ -2509,12 +2537,12 @@ Program *parse_program(Token *tokens, int ntokens) {
             advance(&p);
             if (!check(&p, T_KW_STRUCT))
                 parse_error(peek(&p), "expected 'struct' after 'gc'");
-            block_push(prog->main_body, parse_struct_decl(&p, is_pub, 1));
+            block_push(prog->main_body, parse_struct_decl(&p, is_pub, 1, 0));
             continue;
         }
 
         if (check(&p, T_KW_STRUCT)) {
-            block_push(prog->main_body, parse_struct_decl(&p, is_pub, 0));
+            block_push(prog->main_body, parse_struct_decl(&p, is_pub, 0, 0));
             continue;
         }
 

@@ -1,0 +1,1 @@
+parameter 'cmp' takes 1 parameter, but in C it is
