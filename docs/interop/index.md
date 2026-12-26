@@ -23,6 +23,16 @@ println(sqlite3_libversion());
   auto-decay (it is a boxed struct internally); pass `bytes_ptr(b)`
   and `len(b)` as two separate `rawptr`/`i32` arguments instead of
   inventing implicit multi-argument expansion for one type.
+- **A returned `str` is a copy.** C may overwrite, share or free its own
+  buffer afterwards. Declare the return type `opt[str]` when the C function
+  can return NULL, which becomes `none`; NULL for a plain `str` is a panic.
+  slang never frees the C original, so when the caller is meant to free it,
+  declare the return as `rawptr` and pass it to the library's own free.
+
+  ```slang
+  extern fn getenv(name: str) -> opt[str];
+  println(getenv("NO_SUCH_VARIABLE") ?? "unset");
+  ```
 - **`rawptr`** is an opaque foreign pointer (`void *`) for handles a C
   library owns, like `sqlite3*` or `FILE*`. It can be passed around
   and compared against **`nullptr`**, nothing else — no arithmetic,
