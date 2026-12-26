@@ -71,3 +71,24 @@ int32_t sl_ffi_big_frame(int32_t seed) {
     buf[32767] = (unsigned char)((seed + 29) & 0xFF);
     return seed + (int32_t)buf[0] + (int32_t)buf[16384] + (int32_t)buf[32767];
 }
+
+/* Strings C keeps owning (tests/ffi_str). */
+const char *sl_ffi_shared_buf(int32_t n) {
+    static char buf[32];
+    snprintf(buf, sizeof(buf), "call %d", (int)n);
+    return buf;
+}
+
+const char *sl_ffi_tls_buf(int32_t n) {
+    static _Thread_local char buf[32];
+    snprintf(buf, sizeof(buf), "task %d", (int)n);
+    return buf;
+}
+
+const char *sl_ffi_after(const char *s, int32_t n) {
+    return s + n;
+}
+
+const char *sl_ffi_maybe_str(int32_t yes) {
+    return yes ? "found" : NULL;
+}

@@ -1,0 +1,1 @@
+extern fn parameter type 'opt[str]' is not FFI-safe

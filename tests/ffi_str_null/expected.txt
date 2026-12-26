@@ -1,0 +1,3 @@
+found
+extern fn 'sl_ffi_maybe_str' returned NULL for a str; declare it '-> opt[str]' at main.sl:6
+still running

@@ -776,6 +776,8 @@ int type_is_raw_ptr(const char *t);
 int is_arr(const char *t);
 int is_map(const char *t);
 void check_extern_type(const char *t, int line, const char *what);
+void check_extern_ret_type(const char *t, int line);
+int extern_ret_is_opt_str(const char *ret);
 void map_kv(const char *t, char **k, char **v);
 int for_in_types(const char *it, int two, const char **t1, const char **t2);
 int is_map_key(CG *cg, const char *t);

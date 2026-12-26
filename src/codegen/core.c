@@ -791,6 +791,16 @@ void check_extern_type(const char *t, int line, const char *what) {
              what, t);
 }
 
+/* An extern fn may also return opt[str]: a C string that can be NULL. */
+int extern_ret_is_opt_str(const char *ret) {
+    return ret && !strcmp(ret, "opt[str]");
+}
+
+void check_extern_ret_type(const char *t, int line) {
+    if (!extern_ret_is_opt_str(t))
+        check_extern_type(t, line, "return");
+}
+
 /* The types a for-in over `it` binds: *t1 for its first name, *t2 for its
  * second (NULL with one name). A list gives its elements, bytes and a str
  * their bytes as ints; with two names those three bind the index first

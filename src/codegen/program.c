@@ -512,7 +512,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             check_declared_lts(sig->lts, sig->nlts, sig->ret_slang, sig->line);
         }
         if (sig->is_extern && sig->ret_slang)
-            check_extern_type(sig->ret_slang, sig->line, "return");
+            check_extern_ret_type(sig->ret_slang, sig->line);
     }
     /* After the imports are known, before any body is checked: a guard
      * whose else ends in die(..) must already know die never returns. */
@@ -2113,7 +2113,7 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
     emit_line(cg, "#define SL_X_STR2(x) #x");
     emit_line(cg, "#define SL_X_STR(x) SL_X_STR2(x)");
     emit_line(cg, "#define SL_X_SYM(n) SL_X_STR(__USER_LABEL_PREFIX__) n");
-    const char **seen_ext = NULL;
+    FuncSig **seen_ext = NULL;
     int nseen_ext = 0, cap_ext = 0;
     /* plain functions (including `extern fn`) then methods, per package */
     while (func_cursor_next(cg, pkgs, npkgs, &fc, 1)) {
@@ -2124,8 +2124,24 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
         if (f->is_extern) {
             int seen = 0;
             for (int k = 0; k < nseen_ext; k++) {
-                if (!strcmp(seen_ext[k], f->name)) {
+                if (!strcmp(seen_ext[k]->name, f->name)) {
                     seen = 1;
+                    /* they share the trampoline below, and only one of
+                       the two could be what it returns */
+                    if (extern_ret_is_opt_str(seen_ext[k]->ret_slang) !=
+                        extern_ret_is_opt_str(sig->ret_slang)) {
+                        diag_file = sig->file;
+                        cg_error(sig->line,
+                                 "extern fn '%s' is declared with two return "
+                                 "types: '%s' here and '%s' in package '%s'; "
+                                 "declare both '-> opt[str]'",
+                                 f->name,
+                                 sig->ret_slang ? sig->ret_slang : "nothing",
+                                 seen_ext[k]->ret_slang
+                                     ? seen_ext[k]->ret_slang
+                                     : "nothing",
+                                 seen_ext[k]->pkg);
+                    }
                     break;
                 }
             }
@@ -2133,10 +2149,10 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                 continue;
             if (nseen_ext == cap_ext) {
                 cap_ext = cap_ext ? cap_ext * 2 : 16;
-                seen_ext = (const char **)xrealloc(
-                    seen_ext, (size_t)cap_ext * sizeof(char *));
+                seen_ext = (FuncSig **)xrealloc(
+                    seen_ext, (size_t)cap_ext * sizeof(FuncSig *));
             }
-            seen_ext[nseen_ext++] = f->name;
+            seen_ext[nseen_ext++] = sig;
 
             /* Bind the raw C symbol under `sl_xraw_<name>` and wrap it in a
              * stack-switching trampoline `sl_x_<name>` that runs on the OS
@@ -2166,6 +2182,17 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
             const char *ret_c = sig->ret_slang
                                     ? ctype_of(cg, sig->ret_slang)
                                     : "void";
+            /* A returned C string stays C's: a static or thread-local
+             * buffer the next call overwrites, memory another call frees,
+             * or a pointer into an argument that is released after this
+             * one. So it is copied, and copied on the worker's stack
+             * inside sl_rt_extern_call's preempt bracket: past that the
+             * task may be on another thread, with another thread's
+             * buffer. NULL is checked back on the task's own stack, which
+             * a panic can unwind. */
+            int ret_opt_str = extern_ret_is_opt_str(sig->ret_slang);
+            int ret_str = ret_opt_str || (sig->ret_slang && is_str(sig->ret_slang));
+            const char *raw_c = ret_str ? ctype_of(cg, "str") : ret_c;
             if (cg->split_emit_mode == 3) {
                 StrBuf *prev = cg_use_hdr(cg);
                 emit_line(cg, "extern %s sl_x_%s(%s);", ret_c, f->name,
@@ -2173,7 +2200,7 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                 cg->out = prev;
             }
             emit_line(cg, "extern %s sl_xraw_%s(%s) __asm__(SL_X_SYM(\"%s\"));",
-                      ret_c, f->name, params.data, f->name);
+                      raw_c, f->name, params.data, f->name);
             const char *xvis = cg->split_emit_mode == 3
                                    ? ""
                                    : "static __attribute__((unused)) ";
@@ -2200,7 +2227,7 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                               ctype_of(cg, sig->param_slang[m]), m);
                 }
                 if (sig->ret_slang)
-                    emit_line(cg, "%s ret;", ret_c);
+                    emit_line(cg, "%s ret;", raw_c);
                 cg->indent--;
                 emit_line(cg, "} sl_xa_%s;", f->name);
                 emit_line(cg,
@@ -2215,6 +2242,8 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                               forward.data);
                 else
                     emit_line(cg, "sl_xraw_%s(%s);", f->name, forward.data);
+                if (ret_str)
+                    emit_line(cg, "if (_a->ret) _a->ret = sl_strdup(_a->ret);");
                 cg->indent--;
                 emit_line(cg, "}");
                 emit_line(cg, "%s%s sl_x_%s(%s) {", xvis, ret_c, f->name,
@@ -2224,8 +2253,17 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                 for (int m = 0; m < sig->nparams; m++)
                     emit_line(cg, "_a.a%d = _a%d;", m, m);
                 emit_line(cg, "sl_rt_extern_call(sl_xb_%s, &_a);", f->name);
-                if (sig->ret_slang)
+                if (ret_opt_str)
+                    emit_line(cg, "return (%s){ .has = _a.ret != NULL, .v = _a.ret };",
+                              ret_c);
+                else if (sig->ret_slang) {
+                    if (ret_str)
+                        emit_line(cg, "if (!_a.ret) sl_rt_panic(\"extern fn '%s' returned NULL for a str; declare it '-> opt[str]'\", %s);",
+                                  f->name,
+                                  src_loc_literal(f->file ? f->file : fc.pkg->name,
+                                                  f->line));
                     emit_line(cg, "return _a.ret;");
+                }
                 cg->indent--;
                 emit_line(cg, "}");
             }

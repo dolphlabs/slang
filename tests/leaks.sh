@@ -8,8 +8,8 @@
 #
 #   tests/leaks.sh [jobs]        LEAK_TESTS="a b" to run only those
 #
-# Tests that need fixtures this script does not build (the ffi library,
-# the package-manager tests) are skipped.
+# Tests that need fixtures this script does not build (the package-manager
+# tests) are skipped.
 set -u
 
 if [ "${1:-}" = "--one" ]; then
@@ -35,7 +35,16 @@ jobs=${1:-4}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_leaks.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 allow=tests/leaks_allow.txt
-skip=" ffi ffi_stack pkgpin pkgsubdir pkgtrans "
+
+# tests/ffi* link the C fixture library, as in run_tests.sh.
+if ! cc -std=c11 -O2 -c tests/ffi/lib.c -o "$work/lib.o" ||
+        ! ar rcs "$work/libslffi.a" "$work/lib.o"; then
+    echo "FAIL ffi (fixture library failed to build)"
+    exit 1
+fi
+LIBRARY_PATH="$work${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LIBRARY_PATH
+skip=" pkgpin pkgsubdir pkgtrans "
 
 if [ -n "${LEAK_TESTS:-}" ]; then
     names=$LEAK_TESTS
