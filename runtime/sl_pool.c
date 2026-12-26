@@ -551,6 +551,13 @@ static void sl_parked_shard_lock(sl_parked_shard *ps) {
 
 __attribute__((noinline))
 static void sl_task_park(pthread_mutex_t *held_mu) {
+    if (sl_rt_cur()->in_callback) {
+        /* slangc finds these; switching away would leave C's frames on the
+           worker's stack for the next task to overwrite */
+        fprintf(stderr, "slang: internal error: a callback waited while C "
+                        "called it on a worker\n");
+        abort();
+    }
     /* Bracketed entry through the switch's own
      * resume point, not just the registry-shard-held stretch -- protects the
      * whole park-registration-then-switch-out transition, the same
@@ -661,6 +668,10 @@ __attribute__((noinline))
 static void sl_task_yield_now(void) {
     sl_rt_preempt_disable();
     sl_task *t = SL_RT_TLS_CUR(); /* not bare: SL_RT_TLS_ADDR_FN */
+    if (t->in_callback) {
+        sl_rt_preempt_enable();
+        return;
+    }
     t->preempted = 1;
     if (sl_sched_stat_enabled())
         atomic_fetch_add_explicit(&sl_sched_stat_preempt_yield, 1,

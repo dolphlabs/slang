@@ -233,7 +233,9 @@ static int callee_eff(HoldEnv *env, Expr *e) {
             } else {
                 HoldName *f = hold_name(cg, pkg, right, 0);
                 if (!f && is_native_pkg(cg, pkg))
-                    return 0; /* a runtime function runs no slang code */
+                    return strcmp(pkg, "c") || strcmp(right, "drop")
+                               ? 0 /* a runtime function runs no slang code */
+                               : EFF_DROP;
                 return !f || f->loud ? EFF_DROP : 0;
             }
         }

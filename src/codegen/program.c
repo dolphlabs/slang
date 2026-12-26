@@ -1938,10 +1938,12 @@ void emit_native_runtime(CG *cg) {
         !want_crypto && !want_sql && !want_regex && !want_os &&
         !want_io && !want_strings && !want_encoding && !want_compress &&
         !want_math && !want_unicode && !want_vec && !want_c &&
-        !cg->want_blocking)
+        !cg->want_blocking && !cg->ncallbacks)
         return;
     if (cg->want_blocking)
         emit_runtime_file(cg, "sl_blocking.c");
+    if (cg->ncallbacks)
+        emit_runtime_file(cg, "sl_callback.c");
     if (want_time)
         emit_runtime_file(cg, "sl_time.c");
     if (want_net && cg->want_dns)
@@ -2525,6 +2527,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     cg->cur_ret = sig->ret_slang;
     cg->cur_pkg = p->name;
     cg->cur_func = f->name;
+    cg->cur_sig = sig;
     cg->in_leaf_fn = sig->leaf;
 
     for (int j = 0; j < f->nparams; j++) {
@@ -2669,6 +2672,7 @@ void gen_function(CG *cg, Package *p, FuncDecl *f) {
     cg->in_leaf_fn = 0;
     cg->cur_ret = NULL;
     cg->cur_func = NULL;
+    cg->cur_sig = NULL;
     cg->fn_ndefers = 0;
     cg->in_defer_cleanup = 0;
 }
@@ -2802,6 +2806,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_globals(cg, pkgs, npkgs, main_index);
 
     gen_prototypes(cg, pkgs, npkgs);
+    emit_callbacks(cg);
 
     emit_spawn_trampolines(cg);
 
@@ -3407,6 +3412,7 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
     free(scratch.data);
     if (diag_count())
         exit(1); /* every error found was reported by cg_error */
+    check_callbacks(cg);
     cg->dry_done = 1;
 
     /* The analysis passes run here, after the dry run and before the

@@ -1,0 +1,25 @@
+20
+4
+6
+["n0", "n1", "n2", "n3"]
+607.5
+["name-0", "name-1", "name-2", "(none)"]
+0
+1
+2
+3
+4
+3
+-1
+6
+20
+80
+360
+360
+bad call 2 at ffi_callback.bad:122
+[3, 100, 100, 100]
+5
+[9, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+c.get: the handle holds a [int], not a ffi_callback.Rows at ffi_callback.stale:139
+c.get: not a handle from c.hold, or it was already dropped at ffi_callback.stale:139
+c.get: not a handle from c.hold, or it was already dropped at ffi_callback.stale:139

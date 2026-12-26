@@ -166,7 +166,11 @@ typedef struct {
     int cap;
 } VarTable;
 
-typedef struct {
+typedef struct WaitNote WaitNote; /* callback.c, as are these two */
+typedef struct Callback Callback;
+typedef struct CallbackUse CallbackUse;
+
+typedef struct FuncSig {
     char *name;
     char *pkg;               /* owning package name */
     const char *ret_slang;   /* NULL => void */
@@ -202,6 +206,8 @@ typedef struct {
     uint64_t param_no_escape;
     uint64_t param_no_retain;
     int has_arena_allocs; /* 1 if body has any ESC_ARENA local */
+    WaitNote *notes; /* what its body calls and where it waits (callback.c) */
+    int nnotes, notes_cap;
 } FuncSig;
 
 /* One instance of a generic method: a body no package declares, which
@@ -517,6 +523,7 @@ struct CG {
     int nnoret;
     FuncDecl *noret_fn;
     const char *cur_func;
+    FuncSig *cur_sig; /* NULL outside a function */
     int in_function;
     /* The function being generated is a leaf (compute_leaf_fns): it
      * promises its callers no checkpoint (gen_function checks). */
@@ -565,6 +572,10 @@ struct CG {
     int nfixed, fixed_cap;
     unsigned char *fixed_done; /* its C struct is emitted */
     int want_blocking; /* set once a blocking extern fn is declared */
+    Callback **callbacks; /* the functions named for C to call */
+    int ncallbacks;
+    CallbackUse *cb_uses; /* where one is given to a plain extern fn */
+    int ncb_uses;
     int want_shutdown; /* set once proc.shutdown_requested is type-checked:
         the program handles SIGINT/SIGTERM itself (see program.c's main) */
     int want_json; /* set once a json.decode/json.encode is type-checked */
@@ -809,6 +820,20 @@ int is_result(const char *t);
 int is_chan(const char *t);
 int is_mutex(const char *t);
 int is_fn(const char *t);
+
+/* callback.c: slang functions that C calls */
+int is_cfn(const char *t);
+void check_cfn_type(CG *cg, const char *t, int line);
+const char *callback_type(CG *cg, Expr *e);
+char *callback_gen(CG *cg, Expr *e);
+void refuse_cfn_call(CG *cg, const char *name, const char *t, int line);
+void note_callback_arg(CG *cg, FuncSig *sig, Expr *arg);
+void note_wait(CG *cg, const char *what, int line);
+void note_call(CG *cg, FuncSig *sig, int through_value, int line);
+void note_native(CG *cg, const char *pkg, const char *fn, int line);
+void check_callbacks(CG *cg);
+void emit_callbacks(CG *cg);
+
 char *fn_type_of_sig(CG *cg, FuncSig *sig);
 const char *fn_var_type(CG *cg, const char *name);
 FuncSig *fn_sig_of_type(CG *cg, const char *t, const char *name, int line);

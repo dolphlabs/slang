@@ -1,0 +1,1 @@
+callback 'on' may wait: it calls outer, which calls inner, which calls chan_recv at main.sl:4; declare 'cb_each' as 'blocking extern fn'

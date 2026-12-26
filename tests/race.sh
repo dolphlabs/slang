@@ -28,7 +28,7 @@ tests=${RACE_TESTS:-"
     sched_runnext sched_wakeup
     gc_stress json_deep_nesting bytes_global
     stack_grow_hoisted big_frame
-    ffi_blocking ffi_struct
+    ffi_blocking ffi_struct ffi_callback
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT

@@ -17,6 +17,9 @@ static const struct {
     {"take_str", 1, "take_str(p: rawptr) -> opt[str]"},
     {"bytes", 2, "bytes(p: rawptr, n: int) -> bytes"},
     {"free", 1, "free(p: rawptr)"},
+    {"hold", 1, "hold(value: T) -> rawptr"},
+    {"get", 1, "get(handle: rawptr) -> T   (let r: Rows = c.get(ctx);)"},
+    {"drop", 1, "drop(handle: rawptr)"},
 };
 #define N_C_FNS ((int)(sizeof(C_FNS) / sizeof(C_FNS[0])))
 
@@ -64,6 +67,21 @@ static const char *type_from_context(CG *cg, const char *fname, Expr *e) {
     return t;
 }
 
+/* T of c.get(h). A handle keeps a counted value alive. */
+static const char *held_type(CG *cg, const char *fname, const char *t,
+                             int line) {
+    char *inner;
+    StructDef *sd = struct_find_canon(cg, t);
+    if (type_wrap(t, &inner) == TW_NONE && type_is_rc_managed(cg, t))
+        return t;
+    if (sd && !sd->is_extern)
+        cg_error(line, "c.%s works on values slang counts, and %s is copied; "
+                       "declare it 'gc struct %s'", fname, t, sd->name);
+    cg_error(line, "c.%s works on a gc struct, list, map, channel, str or "
+                   "bytes (got %s)", fname, t);
+    return NULL;
+}
+
 const char *c_call_infer(CG *cg, const char *fname, Expr *e) {
     const char *names[N_C_FNS];
     int f = -1;
@@ -80,6 +98,18 @@ const char *c_call_infer(CG *cg, const char *fname, Expr *e) {
                  fname, C_FNS[f].nargs, e->as.call.nargs);
     if (!strcmp(fname, "zero") || !strcmp(fname, "alloc"))
         return type_from_context(cg, fname, e);
+
+    if (!strcmp(fname, "get")) {
+        const char *t = cg->expect ? cg->expect : e->inf_ty;
+        if (!t)
+            cg_error(e->line, "cannot tell the type of 'c.get()'; annotate "
+                              "the binding, e.g. let rows: Rows = c.get(ctx)");
+        const char *ht = infer_type(cg, e->as.call.args[0]);
+        if (!is_rawptr(ht))
+            cg_error(e->line, "c.get takes the rawptr c.hold returned (got "
+                              "%s)", ht);
+        return held_type(cg, fname, t, e->line);
+    }
 
     const char *saved = cg->expect;
     cg->expect = NULL;
@@ -98,6 +128,16 @@ const char *c_call_infer(CG *cg, const char *fname, Expr *e) {
             cg_error(e->line, "c.size_of takes an extern struct, a fixed "
                               "array, a number or a bool (got %s)", at);
         return "int";
+    }
+    if (!strcmp(fname, "hold")) {
+        held_type(cg, fname, at, e->line);
+        return "rawptr";
+    }
+    if (!strcmp(fname, "drop")) {
+        if (!is_rawptr(at))
+            cg_error(e->line, "c.drop takes the rawptr c.hold returned (got "
+                              "%s)", at);
+        return NULL;
     }
     if (!is_c_pointer(cg, at))
         cg_error(e->line,
@@ -127,6 +167,24 @@ char *c_call_gen(CG *cg, const char *fname, Expr *e) {
     const char *at = infer_type(cg, e->as.call.args[0]);
     if (!strcmp(fname, "size_of"))
         return xasprintf("((long long)sizeof(%s))", ctype_of(cg, at));
+
+    if (!strcmp(fname, "hold")) {
+        /* given to other threads, as a value sent on a channel is */
+        char *v = xasprintf("_sl_hv%d", cg->tmp_id++);
+        char *a = gen_expr(cg, e->as.call.args[0]);
+        return xasprintf("({ %s %s = %s; %s%ssl_c_hold((void *)%s, \"%s\", %d); })",
+                         ctype_of(cg, at), v, a, rc_publish(cg, at, v),
+                         rc_store_retain(cg, at, v,
+                                         expr_is_rc_fresh(cg, e->as.call.args[0])),
+                         v, at, is_str(at));
+    }
+    if (!strcmp(fname, "get"))
+        return xasprintf("((%s)sl_c_get(%s, \"%s\", %s))", ctype_of(cg, rt),
+                         gen_expr(cg, e->as.call.args[0]), rt,
+                         panic_at(cg, e->line));
+    if (!strcmp(fname, "drop"))
+        return xasprintf("sl_c_drop(%s, %s)", gen_expr(cg, e->as.call.args[0]),
+                         panic_at(cg, e->line));
 
     StrBuf pre;
     sb_init(&pre);

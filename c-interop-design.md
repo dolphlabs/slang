@@ -129,8 +129,10 @@ directly, on the same native stack.
   declare 'sqlite3_exec' as 'blocking extern fn', or use select with default
   ```
 
-  A call through a function value counts as one that may wait. A runtime
-  check backs this up.
+  A call through a function value counts as one that may wait. Where slangc
+  cannot see which call runs a callback (a struct's field, a C function that
+  only registers it), a callback that may wait panics when C calls it on a
+  worker.
 - *A panic does not cross C frames.* The entry function catches it and returns
   zero to C. Later callbacks in the same call return zero without running, and
   the panic continues in the task once C returns.
@@ -229,7 +231,8 @@ Each phase ships by itself, with tests that fail before it.
 - [x] **1. `blocking extern fn`.** Useful to servers at once, and callbacks need it.
   A 5 ms sleep beside eight 300 ms calls: 300 ms before, 6 ms after.
 - [x] **2. `extern struct`, fixed arrays, the `c` package, `link "./x.c"`.**
-- [ ] **3. Callbacks:** entry functions, the waiting check, panics, foreign threads.
+- [x] **3. Callbacks:** entry functions, the waiting check, panics, foreign threads.
+  7 ns a callback on a worker; a plain extern call is unchanged at 13.9 ns.
 - [ ] **4. Library output:** first the runtime without signal handlers, then
   exports and the generated header.
 - [ ] **5. `include` checks.**

@@ -44,7 +44,7 @@ tests=${SANITIZE_TESTS:-"
     bytes_global
     stack_grow stack_grow_hoisted stack_grow_recursion big_frame
     ffi ffi_stack ffi_args ffi_str ffi_str_null ffi_blocking ffi_blocking_hold
-    ffi_struct ffi_struct_places link_source
+    ffi_struct ffi_struct_places link_source ffi_callback ffi_callback_guard ffi_sqlite
 "}
 
 ASAN_OPTIONS="detect_stack_use_after_return=0:detect_leaks=0:abort_on_error=0:halt_on_error=1${ASAN_OPTIONS:+:$ASAN_OPTIONS}"

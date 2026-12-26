@@ -2088,6 +2088,7 @@ SL_API __attribute__((noinline)) void sl_protect_run(void (*body)(void *), void 
     rec.preempt_depth = atomic_load_explicit(&t->preempt_disable_depth,
                                              memory_order_acquire);
     rec.uw_top = t->uw_top;
+    rec.in_c = 0;
     if (sl_recover_save(rec.regs) == 0) {
         t->join = join;
         t->recover = &rec;

@@ -390,6 +390,9 @@ typedef struct sl_task {
      * ending the task. It points into this task's own stack, so
      * sl_task_grower_entry translates it when the stack moves. */
     struct sl_recover *recover;
+    int in_callback;            /* callbacks running, with C's frames under
+                                   them (sl_callback.c): it cannot switch */
+    struct sl_cb_fail *cb_fail; /* a callback's panic, for when C returns */
     unsigned long long task_id; /* monotonic ID assigned in sl_task_stack_init */
     const char *spawn_at;       /* static literal "file.sl:line (fn)" or "main" */
     _Atomic(const char *) wait_reason; /* static literal wait reason while parked */
@@ -418,6 +421,7 @@ typedef struct sl_recover {
     struct sl_recover *prev;
     void *join;
     int preempt_depth;
+    int in_c; /* a callback's: the frames are on whatever stack C runs on */
     sl_uw_frame *uw_top; /* where a panic's unwinding stops */
 } sl_recover;
 
@@ -1530,7 +1534,9 @@ static inline int sl_rt_on_task_stack(const sl_task *t) {
     char probe;
     uintptr_t sp = (uintptr_t)&probe;
     uintptr_t lo = (uintptr_t)t->stack_base;
-    return sp >= lo && sp < lo + t->stack_size;
+    /* not in a callback, even where C ran on the task's stack (ThreadSanitizer
+       builds): C's frames are on it and cannot be moved */
+    return sp >= lo && sp < lo + t->stack_size && !t->in_callback;
 }
 
 /* Whether `slot` lies on the running task's own stack. A store through a
@@ -1587,11 +1593,11 @@ SL_API void sl_rt_need_stack(size_t want) {
  * a task that migrated between the two would carry one thread's native
  * rsp onto another. The 256 bytes skipped are slack below the saved
  * context block, not needed by the ABI. */
-static void *sl_rt_native_stack_top(void) {
+static void *sl_rt_native_stack_top(sl_task *t) {
 #ifdef SL_TSAN
+    (void)t;
     return NULL;
 #endif
-    sl_task *t = sl_rt_cur();
     if (!t || !t->stack_base || !sl_rt_on_task_stack(t))
         return NULL;
 #ifdef SL_ASAN
@@ -1641,14 +1647,41 @@ static void sl_rt_call_on_native(void (*fn)(void *), void *arg, void *top) {
  * (so ptr[T] arguments pointing into a task frame remain valid), and the
  * preempt bracket prevents async preemption or worker migration while
  * executing on this OS thread's native stack. */
+static __attribute__((noreturn)) void sl_cb_fail_raise(sl_task *t);
 SL_API void sl_rt_extern_call(void (*fn)(void *), void *arg) {
     sl_rt_preempt_disable();
-    void *top = sl_rt_native_stack_top();
+    sl_task *t = sl_rt_cur(); /* on this thread until the enable below */
+    void *top = sl_rt_native_stack_top(t);
     if (top)
         sl_rt_call_on_native(fn, arg, top);
     else
         fn(arg);
+    if (!t)
+        return;
+    int failed = t->cb_fail != NULL;
+    atomic_fetch_sub_explicit(&t->preempt_disable_depth, 1,
+                              memory_order_acq_rel);
+    if (__builtin_expect(failed, 0))
+        sl_cb_fail_raise(t);
+}
+
+/* A panic in a callback, kept while C's frames unwind by returning. */
+typedef struct sl_cb_fail {
+    char loc[1024];
+    char detail[256];
+} sl_cb_fail;
+
+static sl_cb_fail *sl_cb_fail_new(const char *loc, const char *detail) {
+    sl_rt_preempt_disable();
+    sl_cb_fail *f = (sl_cb_fail *)malloc(sizeof *f);
     sl_rt_preempt_enable();
+    if (!f) {
+        fprintf(stderr, "slang: out of memory in a callback's panic: %s\n", loc);
+        exit(1);
+    }
+    snprintf(f->loc, sizeof f->loc, "%s", loc);
+    snprintf(f->detail, sizeof f->detail, "%s", detail);
+    return f;
 }
 
 /* A slang function whose C frame is big is entered through a thin wrapper
@@ -1821,6 +1854,15 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
     sl_rt_preempt_disable();
     sl_task *t = SL_RT_TLS_CUR(); /* not a bare read: snprintf ran
         above at depth 0 (SL_RT_TLS_ADDR_FN's comment) */
+    if (t && t->recover && t->recover->in_c) {
+        /* in a callback: C's frames are under this one, so the panic waits
+           for them to return (sl_cb_run) */
+        sl_uw_unwind(t, t->recover->uw_top, 1);
+        sl_cb_fail *old = t->cb_fail;
+        t->cb_fail = sl_cb_fail_new(loc, detail);
+        free(old);
+        sl_recover_jump(t->recover->regs);
+    }
     char sl_fail_here;
     if (t && t->recover &&
         (uintptr_t)&sl_fail_here >= (uintptr_t)t->stack_base &&
@@ -1883,6 +1925,16 @@ SL_API __attribute__((noreturn)) void sl_rt_fail(const char *msg, const char *at
     if (own_stack)
         sl_uw_unwind(t, NULL, 1);
     exit(1);
+}
+
+/* C has returned: the panic goes on in the task that called it. */
+static __attribute__((noreturn)) void sl_cb_fail_raise(sl_task *t) {
+    sl_cb_fail f = *t->cb_fail;
+    sl_rt_preempt_disable();
+    free(t->cb_fail);
+    t->cb_fail = NULL;
+    sl_rt_preempt_enable();
+    sl_rt_fail(f.loc, NULL, f.detail);
 }
 
 SL_API __attribute__((noreturn)) void sl_rt_error_at(const char *msg, long long a, long long b,

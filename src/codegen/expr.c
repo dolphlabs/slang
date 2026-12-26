@@ -1158,8 +1158,10 @@ char *gen_call(CG *cg, Expr *e) {
             return xasprintf("({ %s%s _sl_br%d = %s; %s_sl_br%d; })",
                              pre.data, ctype_of(cg, rt), id, r, post.data, id);
         }
-        if (handled)
+        if (handled) {
+            note_native(cg, NULL, name, e->line);
             return r;
+        }
     }
 
     FuncSig *sig = NULL;
@@ -1181,8 +1183,10 @@ char *gen_call(CG *cg, Expr *e) {
             if (!strcmp(pkg, "c") && is_native_pkg(cg, pkg))
                 return c_call_gen(cg, right, e);
             sig = sig_find_in(cg, pkg, right);
-            if (!sig && is_native_pkg(cg, pkg))
+            if (!sig && is_native_pkg(cg, pkg)) {
+                note_native(cg, pkg, right, e->line);
                 return native_gen(cg, pkg, right, e);
+            }
             if (!sig)
                 sig = generic_call_sig(cg, pkg, right, e);
             if (!sig)
@@ -1260,6 +1264,9 @@ char *gen_call(CG *cg, Expr *e) {
                 char *innerw;
                 if (type_wrap(recv_t, &innerw) == TW_NONE)
                     self = xasprintf("(&(%s))", self);
+                if (!strcmp(right, "accept") || !strcmp(right, "recv") ||
+                    !strncmp(right, "send", 4) || !strcmp(right, "tls_accept"))
+                    note_wait(cg, xasprintf("calls link.%s", right), e->line);
                 if (!strcmp(right, "accept")) {
                     char *u = gen_expr(cg, e->as.call.args[0]);
                     char *inner = xasprintf("sl_link_accept(%s, %s)", self,
@@ -1430,6 +1437,7 @@ char *gen_call(CG *cg, Expr *e) {
         }
     }
 have_sig:;
+    note_call(cg, sig, callee != NULL, e->line);
 
     int argi = 0;
     if (selfexpr) {
@@ -1519,6 +1527,7 @@ have_sig:;
         Expr *buf = hold_bytes_ptr(cg, sig, e->as.call.args[i], &prelude,
                                    &rc_epilogue, &uw_first);
         char *a = gen_expr(cg, e->as.call.args[i]);
+        note_callback_arg(cg, sig, e->as.call.args[i]);
         if (held)
             held->c_tmp = NULL;
         if (buf)
@@ -1626,6 +1635,7 @@ char *gen_method(CG *cg, Expr *e) {
        once it returns. Leaked before: 84000 blocks in method_recv_gc. */
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
+    note_call(cg, sig, callee != NULL, e->line);
     int *effs = hold_args(cg, e->as.method.args, nargs, sig, argi,
                           call_eff(cg, sig, e));
     Expr *rheld = NULL;
@@ -2301,6 +2311,11 @@ char *gen_expr(CG *cg, Expr *e) {
             /* An opt is a value ({ has, v }): `none` allocates nothing. */
             return xasprintf("((%s){ .has = false })",
                              ctype_of(cg, cg->expect));
+        }
+        {
+            char *cb = callback_gen(cg, e);
+            if (cb)
+                return cb;
         }
         if (generic_fn_value(cg, e))
             return mangle_sig((FuncSig *)e->as.ident.gsig);
