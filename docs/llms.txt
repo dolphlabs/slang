@@ -23,6 +23,7 @@ Start with /llms-small.txt: the whole language on one page, about 3k tokens, eno
 - [balance](packages/balance.md): Package balance.
 - [builder](packages/builder.md): Package builder.
 - [byteutil](packages/byteutil.md): Package byteutil.
+- [c](packages/c.md): Package c.
 - [cache](packages/cache.md): Package cache.
 - [cbor](packages/cbor.md): Package cbor.
 - [compress](packages/compress.md): Package compress.

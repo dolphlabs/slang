@@ -5,7 +5,7 @@
 ## Standard packages
 
 `time`, `net`, `json`, `proc`, `fs`, `log`, `crypto`, `sql`, `regex`,
-`os`, `io`, `strings`, `encoding`, `compress`, `math` and `math/vec` are compiler-provided native packages — no source files, just
+`os`, `io`, `strings`, `encoding`, `compress`, `math`, `math/vec` and `c` (see C interop) are compiler-provided native packages — no source files, just
 `import "time";` / `import "net";` / `import "json";` / `import "proc";`
 / `import "fs";` / `import "log";` / `import "crypto";` / `import "sql";`
 / `import "regex";` / `import "io";` / `import "encoding";` like any other package.
@@ -3754,6 +3754,21 @@ Frames are masked with keys drawn from a 4 KiB pool of `crypto.rand`
 bytes, refilled as it empties. A frame is built in one allocation by
 `encoding.xor_mask`. Large frames are read in chunks and joined once.
 
+#### `c`
+
+`import "c";` has what bindings to a C library need to read what C hands back
+(see C interop for `extern struct` and `ptr[T]`):
+
+| Function | What it does |
+|---|---|
+| `c.str(p) -> opt[str]` | copies the C string at `p`; `none` for NULL. For a char array in a struct, `c.str(&mut u.name)`, it also stops at the array's end |
+| `c.take_str(p) -> opt[str]` | the same, then frees `p` with C's `free` |
+| `c.bytes(p, n) -> bytes` | copies `n` bytes from `p` |
+| `c.zero() -> T` | an extern struct with every byte zero, its type taken from the context: `let t: Timeval = c.zero();` |
+| `c.alloc() -> ptr[T]` | the same in C's heap, for C to keep; `let p: ptr[Timeval] = c.alloc();` |
+| `c.free(p)` | C's `free` |
+| `c.size_of(v) -> int` | the size of `v`'s type in C |
+
 #### `compress`
 
 gzip, zlib and raw DEFLATE, over zlib (`-lz`, added only when a program
@@ -5252,6 +5267,7 @@ actions a row) rendered in about 0.27 ms, against about 0.53 ms for Go's
 - [balance](packages/balance.md) -- source package, 17 public items
 - [builder](packages/builder.md) -- source package, 20 public items
 - [byteutil](packages/byteutil.md) -- source package, 6 public items
+- [c](packages/c.md) -- compiler-provided, 0 public items
 - [cache](packages/cache.md) -- source package, 14 public items
 - [cbor](packages/cbor.md) -- source package, 68 public items
 - [compress](packages/compress.md) -- compiler-provided, 40 public items
