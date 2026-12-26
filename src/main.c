@@ -45,7 +45,9 @@ static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
           "              [--run] [--dev] [--race] [--asan] [--mem-verify]\n"
-          "              [--json] [--dump-mir]\n"
+          "              [--json] [--dump-mir] [--lib shared|static]\n"
+          "       --lib <kind>: a C library of its 'extern fn .. { }' functions,\n"
+          "                     and a header; -o libfoo names it foo\n"
           "       --target <t>: target triple or alias (linux-amd64, linux-arm64,\n"
           "                     linux-amd64-gnu, linux-arm64-gnu, darwin-arm64, darwin-amd64);\n"
           "                     also SLANG_TARGET\n"
@@ -87,6 +89,13 @@ static const char *cc_override = NULL;
 static const char *sysroot_dir = NULL;
 static int static_build = 0;
 static int mem_verify = 0;
+/* --lib shared|static */
+enum { LIB_NONE, LIB_SHARED, LIB_STATIC };
+static int lib_kind = LIB_NONE;
+
+/* What every C file of a library is compiled with: only the functions it
+ * exports are visible, so two slang libraries can share a process. */
+#define LIB_CFLAGS "-fPIC -fvisibility=hidden -DSL_LIB=1 "
 
 static int build(const char *input, const char *outname, int emit_c,
                  int keep_c, int run, int want_mir_dump);
@@ -1009,12 +1018,12 @@ static char *compile_link_source(const char *src, int i, const char *cc_cmd,
                           obj_dir ? obj_dir : tmp && *tmp ? tmp : "/tmp",
                           (long)getpid(), i);
     char *cmd = xasprintf(
-        "%s %s -c '%s' -o '%s'", cc_cmd,
+        "%s %s %s-c '%s' -o '%s'", cc_cmd,
         race_build   ? "-O1 -g -fno-omit-frame-pointer -fsanitize=thread"
         : asan_build ? "-O1 -g -fno-omit-frame-pointer -fsanitize=address"
         : dev_build  ? "-O0 -g"
                      : "-O2",
-        src, obj);
+        lib_kind ? "-fPIC -fvisibility=hidden " : "", src, obj);
     char *said;
     int st = run_capture(cmd, &said);
     if (said[0])
@@ -1972,8 +1981,79 @@ static void prune_dev_cache(const char *obj_dir) {
     free(root);
 }
 
+/* The files a library build writes, from its -o name: libfoo gives
+ * libfoo.so (or .dylib, .a) and foo.h, whose functions foo_free and foo_stop
+ * are named after it. */
+static const char *lib_paths(const char *outname, const char *input,
+                             char **header) {
+    const char *base = strrchr(outname, '/');
+    base = base ? base + 1 : outname;
+    char *dir = xstrdup(outname);
+    dir[base - outname] = '\0';
+    char *name = xstrdup(strncmp(base, "lib", 3) || !base[3] ? base : base + 3);
+    (void)input;
+    *header = xasprintf("%s%s.h", dir, name);
+    return xasprintf("%slib%s.%s", dir, name,
+                     lib_kind == LIB_STATIC            ? "a"
+                     : target_is_darwin(target_triple) ? "dylib"
+                                                       : "so");
+}
+
+/* The name in C: letters, digits and _. */
+static char *lib_c_name(const char *outname, const char *input) {
+    char *header;
+    lib_paths(outname ? outname : derive_stem(input), input, &header);
+    char *slash = strrchr(header, '/');
+    char *n = xstrdup(slash ? slash + 1 : header);
+    n[strlen(n) - 2] = '\0'; /* .h */
+    for (char *p = n; *p; p++)
+        if (!isalnum((unsigned char)*p))
+            *p = '_';
+    return isdigit((unsigned char)n[0]) ? xasprintf("_%s", n) : n;
+}
+
+static char *lib_link_flags(const char *outname) {
+    const char *base = strrchr(outname, '/');
+    base = base ? base + 1 : outname;
+    /* one object of everything: linked again, hidden names become local to
+       it (archive_lib) */
+    if (lib_kind == LIB_STATIC)
+        return xasprintf(LIB_CFLAGS "-r -nostdlib ");
+    if (target_is_darwin(target_triple))
+        return xasprintf(LIB_CFLAGS "-dynamiclib -Wl,-install_name,@rpath/%s ",
+                         base);
+    /* nodelete: its threads outlive a dlclose. defs: a missing C function is
+       an error here, not when the library is loaded (the sanitizers' own
+       are found then). */
+    return xasprintf(LIB_CFLAGS "-shared -Wl,-soname,%s -Wl,-z,nodelete %s",
+                     base, race_build || asan_build ? "" : "-Wl,-z,defs ");
+}
+
+static int archive_lib(const char *obj, const char *out) {
+    char *said;
+    char *cmd;
+    if (!target_is_darwin(target_triple)) {
+        cmd = xasprintf("objcopy --localize-hidden '%s'", obj);
+        if (run_capture(cmd, &said) != 0) {
+            fprintf(stderr, "slang: objcopy failed (it comes with binutils): "
+                            "%s\n", said);
+            remove(obj);
+            return 0;
+        }
+    }
+    remove(out);
+    cmd = xasprintf("ar rcs '%s' '%s'", out, obj);
+    int st = run_capture(cmd, &said);
+    remove(obj);
+    if (st != 0)
+        fprintf(stderr, "slang: ar failed: %s\n", said);
+    return st == 0;
+}
+
 static int build(const char *input, const char *outname, int emit_c,
                  int keep_c, int run, int want_mir_dump) {
+    if (lib_kind)
+        codegen_set_lib(lib_c_name(outname, input));
     /* ---- frontend: load the main package and all imports ---- */
     PkgList pkgs;
     int main_index = load_packages(input, &pkgs);
@@ -2007,7 +2087,8 @@ static int build(const char *input, const char *outname, int emit_c,
     char *obj_dir = NULL;
     char *link_dir = NULL;
     char *pch_dir = NULL;
-    int use_rt_cache = dev_build && !emit_c && !keep_c && !race_build &&
+    int use_rt_cache = dev_build && !lib_kind && !emit_c && !keep_c &&
+                       !race_build &&
                        !static_build && !target_triple &&
                        (!sysroot_dir || !*sysroot_dir) &&
                        !getenv("SLANG_NO_RT_CACHE");
@@ -2040,6 +2121,9 @@ static int build(const char *input, const char *outname, int emit_c,
     if (!outname)
         outname = stem;
 
+    char *header_path = NULL;
+    if (lib_kind)
+        outname = lib_paths(outname, input, &header_path);
     char gen_path[1024];
     snprintf(gen_path, sizeof(gen_path), "%s.gen.c", outname);
     if (!use_rt_cache)
@@ -2047,6 +2131,10 @@ static int build(const char *input, const char *outname, int emit_c,
     else if (du.nunits == 1)
         write_two_parts(gen_path, du.common_h.data, du.common_h.len,
                         du.units[0].data, du.units[0].len);
+
+    if (lib_kind)
+        write_file(header_path, codegen_lib_header(),
+                   strlen(codegen_lib_header()));
 
     if (emit_c) {
         fputs("wrote ", stdout);
@@ -2235,8 +2323,11 @@ static int build(const char *input, const char *outname, int emit_c,
         sb_append(&ltail, link_objs[i]);
         sb_append(&ltail, "'");
     }
+    /* a static library is an object the linker makes from these */
+    char *lib_obj = lib_kind == LIB_STATIC ? xasprintf("%s.o", outname) : NULL;
     sb_append(&ltail, " -o ");
-    sb_append(&ltail, outname);
+    sb_append(&ltail, lib_obj ? lib_obj : outname);
+    size_t libs_at = ltail.len;
     sb_append(&ltail, " -lpthread");
     sb_append(&ltail, " -lm");
     if (want_tls || want_crypto) {
@@ -2270,6 +2361,13 @@ static int build(const char *input, const char *outname, int emit_c,
     }
     if (static_build)
         sb_append(&ltail, " -static");
+
+    char *lib_deps = lib_kind == LIB_STATIC ? xstrdup(ltail.data + libs_at)
+                                            : NULL;
+    if (lib_deps) { /* the program that links it links these */
+        ltail.len = libs_at;
+        ltail.data[libs_at] = '\0';
+    }
 
     const char *release_flags = " -O3 -fwrapv ";
     /* SL_RC_NO_TCACHE: the RC allocator's per-worker cache is shared by
@@ -2409,6 +2507,8 @@ static int build(const char *input, const char *outname, int emit_c,
                 sb_append(&scmd, xasprintf(" -I'%s/include' -L'%s/lib'",
                                            sysroot_dir, sysroot_dir));
             sb_append(&scmd, mode_flags);
+            if (lib_kind)
+                sb_append(&scmd, lib_link_flags(outname));
             sb_append(&scmd, xasprintf("-Wframe-larger-than=%d ", frame_limit()));
             sb_append(&scmd, gen_path);
             if (use_rt_cache && rt_obj[0]) {
@@ -2505,6 +2605,8 @@ static int build(const char *input, const char *outname, int emit_c,
         return 1;
     }
 
+    if (lib_obj && !archive_lib(lib_obj, outname))
+        return 1;
     if (!keep_c && wrote_gen_path)
         remove(gen_path);
     if (use_rt_cache)
@@ -2537,6 +2639,12 @@ static int build(const char *input, const char *outname, int emit_c,
         return 1;
     }
 
+    if (lib_kind) {
+        printf("compiled %s -> %s and %s\n", input, outname, header_path);
+        if (lib_deps)
+            printf("link with:%s\n", lib_deps);
+        return 0;
+    }
     fputs("compiled ", stdout);
     fputs(input, stdout);
     fputs(" -> ", stdout);
@@ -2649,6 +2757,16 @@ int main(int argc, char **argv) {
                 return 1;
             }
             sysroot_dir = argv[++i];
+        } else if (!strcmp(argv[i], "--lib")) {
+            const char *kind = i + 1 < argc ? argv[++i] : "";
+            if (!strcmp(kind, "shared"))
+                lib_kind = LIB_SHARED;
+            else if (!strcmp(kind, "static"))
+                lib_kind = LIB_STATIC;
+            else {
+                fputs("slang: --lib requires 'shared' or 'static'\n", stderr);
+                return 1;
+            }
         } else if (!strcmp(argv[i], "--emit-c")) {
             emit_c = 1;
         } else if (!strcmp(argv[i], "--keep-c")) {
@@ -2708,6 +2826,14 @@ int main(int argc, char **argv) {
         fputs("slang: --static is not supported on macOS/Darwin targets "
               "(Apple does not support static libSystem)\n",
               stderr);
+        return 1;
+    }
+    if (lib_kind && (run || static_build || mem_verify)) {
+        fprintf(stderr, "slang: --lib cannot be combined with %s\n",
+                run ? "--run: C runs it, not slangc"
+                : static_build ? "--static; use --lib static"
+                               : "--mem-verify: a library has no exit to "
+                                 "check at");
         return 1;
     }
     if (static_build && race_build) {

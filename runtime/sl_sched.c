@@ -19,6 +19,22 @@
  * plain `sl_ctx_switch`/`sl_ctx_trampoline` C declarations below
  * resolve correctly either way. */
 
+#ifdef SL_LIB
+/* The assembly's names stay inside the library: two of them in one process
+ * must not find each other's. */
+#ifdef __APPLE__
+#define SL_ASM_HIDE(n) ".private_extern _" n "\n"
+#else
+#define SL_ASM_HIDE(n) ".hidden " n "\n"
+#endif
+__asm__(SL_ASM_HIDE("sl_ctx_switch") SL_ASM_HIDE("sl_ctx_trampoline")
+        SL_ASM_HIDE("sl_preempt_trampoline_entry")
+        SL_ASM_HIDE("sl_preempt_trampoline_end")
+        SL_ASM_HIDE("sl_grower_trampoline") SL_ASM_HIDE("sl_recover_save")
+        SL_ASM_HIDE("sl_recover_jump") SL_ASM_HIDE("sl_rt_call_misalign")
+        SL_ASM_HIDE("sl_rt_call_on_stack"));
+#endif
+
 #if defined(__x86_64__)
 #if defined(__APPLE__)
 __asm__(
@@ -1663,6 +1679,31 @@ static void sl_task_release(sl_task *t) {
     sl_stack_unmap(t->raw_base, t->stack_size);
     free(t);
 }
+
+#ifdef SL_LIB
+/* A worker of a stopped library ends while the process goes on: what it
+ * kept for the next spawn has to go with it. */
+static void sl_task_cache_free(void) {
+    while (sl_task_cache_n > 0) {
+        sl_task *t = sl_task_cache[--sl_task_cache_n];
+        sl_stack_unmap(t->raw_base, t->stack_size);
+        free(t);
+    }
+#ifndef SL_STACK_FREELIST_OFF
+    pthread_mutex_lock(&sl_stack_fl_mu);
+    sl_task *t = sl_stack_fl;
+    sl_stack_fl = NULL;
+    sl_stack_fl_n = 0;
+    pthread_mutex_unlock(&sl_stack_fl_mu);
+    while (t) {
+        sl_task *next = t->next;
+        sl_stack_unmap(t->raw_base, t->stack_size);
+        free(t);
+        t = next;
+    }
+#endif
+}
+#endif
 
 /* Called once, from sl_ctx_trampoline (below),
  * as literally the first thing that runs on a task's own stack --

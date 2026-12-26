@@ -62,6 +62,12 @@ const char *const *codegen_function_symbols(int *n);
 
 /* --mem-verify: count live RC blocks and check none are left at exit.
  * Reference counting is the only memory mode. */
+/* --lib: build a library of this name instead of a program. Its header is
+ * codegen_lib_header, after the C is generated. */
+void codegen_set_lib(const char *name);
+const char *codegen_lib(void);
+const char *codegen_lib_header(void);
+
 void codegen_set_mem_verify(int verify);
 int  codegen_get_mem_verify(void);
 

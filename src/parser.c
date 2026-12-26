@@ -2275,7 +2275,13 @@ static FuncDecl *parse_fn_decl(Parser *p, int is_extern) {
     if (match(p, T_ARROW))
         f->ret_type = xstrdup(parse_type_name(p));
 
-    if (is_extern) {
+    if (is_extern && check(p, T_LBRACE)) {
+        if (nlts)
+            parse_error(kw, "an 'extern fn' that C calls cannot declare "
+                            "lifetime parameters");
+        f->is_export = 1;
+    }
+    if (is_extern && !f->is_export) {
         f->is_extern = 1;
         expect(p, T_SEMI, "';'");
     } else {
@@ -2485,6 +2491,10 @@ Program *parse_program(Token *tokens, int ntokens) {
                                 : "expected 'fn' or 'struct' after 'extern'");
             FuncDecl *f = parse_fn_decl(&p, 1);
             f->is_pub = is_pub;
+            if (is_blocking && f->is_export)
+                parse_error(peek(&p), "'blocking' is for C functions slang "
+                                      "calls; '%s' has a body, so C calls it, "
+                                      "and it may wait as it is", f->name);
             f->is_blocking = is_blocking;
             if (prog->nfuncs == prog->fcap) {
                 prog->fcap = prog->fcap ? prog->fcap * 2 : 8;

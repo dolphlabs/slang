@@ -1,0 +1,1 @@
+extern fn 'malloc' would replace C's own 'malloc' for the whole program

@@ -2112,7 +2112,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         int body_leaf = expr_is_leaf(cg, s->as.while_stmt.cond) &&
                         block_is_leaf(cg, s->as.while_stmt.body);
         cg->leaf_body = NULL;
-        int quiet = body_leaf && !cg->leaf_allocs;
+        int quiet = body_leaf && !cg->leaf_allocs && !codegen_lib();
         int eid = 0;
         if (scalar && poll) {
             eid = cg->tmp_id++;
@@ -2182,7 +2182,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         cg->leaf_body = NULL;
         cg->leaf_range_var = NULL;
         /* The bounds run once, before the loop: only the body counts. */
-        int quiet = body_leaf && !cg->leaf_allocs;
+        int quiet = body_leaf && !cg->leaf_allocs && !codegen_lib();
         int eid = 0;
         if (scalar) {
             eid = cg->tmp_id++;

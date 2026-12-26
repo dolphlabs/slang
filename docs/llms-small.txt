@@ -478,6 +478,10 @@ println("ok");
   pass a top-level `fn` by name. State goes through the `void *`: `let h = c.hold(x);`,
   `let x: T = c.get(ctx);` inside, `c.drop(h);` after. A callback that waits needs
   `blocking extern fn`.
+- C, Python or Go calls slang: give an `extern fn` a body and build with
+  `slangc x.sl --lib shared -o libx` (or `static`), which writes `x.h` too. Return
+  `result[T, str]`: C gets 0 or 1 with `out` and `err`, and a panic is the error.
+  No top-level statements in a library; C frees strings with `x_free`.
 - A plain `struct` holding itself through `opt` or `result` is rejected
   (both are held by value): make it a `gc struct Node { next: opt[Node] }`.
 

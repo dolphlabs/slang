@@ -849,6 +849,6 @@ void compute_escape(CG *cg, Package *pkgs, int npkgs, int main_index) {
     cg->in_function = 1;
     cg->cur_ret = NULL;
     cg->cur_pkg = pkgs[main_index].name;
-    walk_fn(cg, &esc, pkgs[main_index].prog->main_body, NULL, NULL, 0);
+    walk_fn(cg, &esc, program_body(&pkgs[main_index]), NULL, NULL, 0);
     cg->in_function = 0;
 }

@@ -100,6 +100,19 @@ SL_API void sl_rt_active_spawns_dec(void) {
 
 #define SL_RT_OS_STACK 262144
 
+#ifdef SL_LIB
+/* A library's threads, for sl_pool_stop to wait for, and whether it is
+ * telling them to end (runtime/sl_callback.c). */
+static atomic_int sl_lib_ending;
+static pthread_t sl_lib_threads[4];
+static int sl_lib_nthreads;
+#define SL_LIB_ENDING() atomic_load_explicit(&sl_lib_ending, memory_order_acquire)
+#define SL_LIB_TRACK(th) (sl_lib_threads[sl_lib_nthreads++] = (th))
+#else
+#define SL_LIB_ENDING() 0
+#define SL_LIB_TRACK(th) ((void)(th))
+#endif
+
 static int sl_rt_thread_spawn(pthread_t *th, void *(*fn)(void *), void *arg) {
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) != 0)
@@ -113,7 +126,21 @@ static int sl_rt_thread_spawn(pthread_t *th, void *(*fn)(void *), void *arg) {
         pthread_attr_destroy(&attr);
         return -1;
     }
+#ifdef SL_LIB
+    /* Signals are the host's, for its own threads: Python's Ctrl-C, Go's
+       preemption. SIGPIPE blocked is EPIPE from the write, as ignored is.
+       Threads made from this one inherit the mask. */
+    sigset_t all, was;
+    sigfillset(&all);
+    const int faults[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP};
+    for (size_t i = 0; i < sizeof faults / sizeof faults[0]; i++)
+        sigdelset(&all, faults[i]);
+    pthread_sigmask(SIG_BLOCK, &all, &was);
+#endif
     int rc = pthread_create(th, &attr, fn, arg);
+#ifdef SL_LIB
+    pthread_sigmask(SIG_SETMASK, &was, NULL);
+#endif
     pthread_attr_destroy(&attr);
     return rc;
 }
@@ -1353,7 +1380,11 @@ static void sl_cpu_detect(void) {
  *
  * Only tasks that actually call into OpenSSL pay it, and only once. */
 #define SL_TASK_DYLD_STACK_SIZE 65536
-#if defined(SL_DEV_BUILD) || (defined(__linux__) && !defined(__GLIBC__))
+#if defined(SL_LIB)
+/* no handler to grow the stack when a native call hits the guard page: the
+   checks alone must leave enough for one */
+#define SL_TASK_GUARD_MARGIN 65536
+#elif defined(SL_DEV_BUILD) || (defined(__linux__) && !defined(__GLIBC__))
 #define SL_TASK_GUARD_MARGIN 16384
 #else
 #define SL_TASK_GUARD_MARGIN 2048
@@ -1809,8 +1840,9 @@ SL_API_INLINE void sl_rt_stack_check(sl_task *t) {
  * sl_pool.c), so a slang function needs no check on entry -- except under
  * ASan and TSan, which install their own fault handlers in place of the
  * runtime's: there every function but a leaf checks on entry
- * (sl_rt_stack_check), which costs a task lookup a call. */
-#if defined(__SANITIZE_ADDRESS__) || defined(SL_TSAN)
+ * (sl_rt_stack_check), which costs a task lookup a call. A library installs
+ * no handlers either: the process belongs to the program that loaded it. */
+#if defined(__SANITIZE_ADDRESS__) || defined(SL_TSAN) || defined(SL_LIB)
 #define SL_STACK_ENTRY_CHECKS 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)

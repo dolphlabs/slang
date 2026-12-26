@@ -576,6 +576,7 @@ struct CG {
     int ncallbacks;
     CallbackUse *cb_uses; /* where one is given to a plain extern fn */
     int ncb_uses;
+    int nexports; /* extern fns with a body (export.c) */
     int want_shutdown; /* set once proc.shutdown_requested is type-checked:
         the program handles SIGINT/SIGTERM itself (see program.c's main) */
     int want_json; /* set once a json.decode/json.encode is type-checked */
@@ -833,6 +834,14 @@ void note_call(CG *cg, FuncSig *sig, int through_value, int line);
 void note_native(CG *cg, const char *pkg, const char *fn, int line);
 void check_callbacks(CG *cg);
 void emit_callbacks(CG *cg);
+const char *fn_may_wait(CG *cg, FuncSig *f);
+
+/* export.c: slang functions C calls by name, and libraries */
+Block *program_body(Package *p);
+void collect_exports(CG *cg, Package *pkgs, int npkgs);
+void check_exports(CG *cg);
+void emit_exports(CG *cg);
+void lib_header(CG *cg);
 
 char *fn_type_of_sig(CG *cg, FuncSig *sig);
 const char *fn_var_type(CG *cg, const char *name);

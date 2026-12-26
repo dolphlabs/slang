@@ -9153,6 +9153,81 @@ It works the same in an extern struct's field.
 `tests/ffi_sqlite` uses SQLite this way, with callbacks for rows, an SQL
 function and a sort order.
 
+#### Calling slang from C, Python and Go
+
+An `extern fn` with a body is a C function. `--lib` builds a library of
+them, and the header:
+
+```slang
+// pricing.sl
+extern fn price_quote(sku: str, qty: int) -> result[int, str] {
+    if qty < 1 { return err("qty must be positive"); }
+    return ok(qty * 1999);
+}
+```
+
+```sh
+slangc pricing.sl --lib shared -o libpricing   # libpricing.so (.dylib on macOS), pricing.h
+slangc pricing.sl --lib static -o libpricing   # libpricing.a, pricing.h
+```
+
+```c
+#include "pricing.h"
+
+int64_t cents;
+char *err;
+if (price_quote("tea", 3, &cents, &err) != 0) {
+    fprintf(stderr, "%s\n", err);
+    pricing_free(err);
+}
+```
+
+Anything that can load a C library can use it; in Python:
+
+```python
+import ctypes as c
+lib = c.CDLL("./libpricing.so")
+cents, err = c.c_int64(), c.c_char_p()
+if lib.price_quote(b"tea", c.c_int64(3), c.byref(cents), c.byref(err)):
+    message = err.value.decode()
+    lib.pricing_free(err)
+    raise ValueError(message)
+```
+
+| slang | C |
+|---|---|
+| numbers, `bool`, `rawptr`, `ptr[T]`, extern structs | the same |
+| `str` parameter | `const char *`, copied in |
+| `bytes` parameter | `const uint8_t *` and a `size_t` length, copied in |
+| `str` result | `char *`, for the caller to free with `<name>_free` |
+| `bytes` result | `uint8_t *` and a `size_t *` for the length, freed the same way |
+| `result[T, str]` | `int`: 0 and the value in `*out`, or 1 and the message in `*err` |
+
+- **A panic** in a function that returns a `result` is the error. In any other
+  it is printed and the process aborts: there is no honest value to return.
+- **Any thread may call**, many at once. The function runs as a task, so it can
+  spawn, wait on channels, sleep and use sockets; the calling thread waits for
+  it. That costs a few microseconds a call, so export work, not getters.
+- **The runtime starts on the first call**, and `<name>_stop()` ends it: it
+  waits for running calls, then ends slang's threads. Calls after that fail.
+- **Fork before the first call**, as a preforking server does. In a child
+  forked later the threads are gone, and a call fails saying so.
+- **Signals stay the host's.** The library installs no handlers, and its
+  threads block signals, so Ctrl-C still reaches Python. Without a handler to
+  grow a stack from, each function checks its own stack on entry: a function
+  that does nothing but call itself takes up to three times as long,
+  ordinary code about the same.
+- **Only the exported functions are visible**, so two slang libraries can
+  share a process, each with a runtime of its own. The name comes from `-o`:
+  `libpricing` gives `pricing_free`.
+- A library has no top-level statements, only `let` constants. A static
+  library needs what slangc prints as `link with:`, and on Linux building one
+  uses `objcopy`, from binutils.
+
+An `extern fn` with a body works in an ordinary program too, for a C file it
+links to call by name. An error or a string it returns there is freed with
+`free`.
+
 **C++ is out of scope for the compiler itself.** There's no
 name-mangling/ABI support planned. Wrap the C++ library in your own
 `extern "C"` shim (catching every exception at that boundary — an

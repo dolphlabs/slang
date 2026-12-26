@@ -114,6 +114,16 @@ static const char *why_waits(FuncSig *f, FuncSig ***seen, int *nseen) {
     return NULL;
 }
 
+/* The same, once the dry run has recorded every call. */
+const char *fn_may_wait(CG *cg, FuncSig *f) {
+    (void)cg;
+    FuncSig **seen = NULL;
+    int n = 0;
+    const char *why = why_waits(f, &seen, &n);
+    free(seen);
+    return why;
+}
+
 /* ---- Naming a function for C --------------------------------------------- */
 
 struct Callback {
@@ -253,13 +263,9 @@ void note_callback_arg(CG *cg, FuncSig *sig, Expr *arg) {
 
 /* After the dry run, which recorded every call. */
 void check_callbacks(CG *cg) {
-    for (int i = 0; i < cg->ncallbacks; i++) {
-        FuncSig **seen = NULL;
-        int n = 0;
+    for (int i = 0; i < cg->ncallbacks; i++)
         if (!cg->callbacks[i]->sig->is_extern)
-            cg->callbacks[i]->why = why_waits(cg->callbacks[i]->sig, &seen, &n);
-        free(seen);
-    }
+            cg->callbacks[i]->why = fn_may_wait(cg, cg->callbacks[i]->sig);
     for (int i = 0; i < cg->ncb_uses; i++) {
         CallbackUse *u = &cg->cb_uses[i];
         if (!u->cb->why)

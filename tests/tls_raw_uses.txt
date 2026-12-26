@@ -17,6 +17,8 @@ runtime/sl_pool.c sl_worker_run_loop sl_rt_runnext_idx
 runtime/sl_rc.c sl_rc_tls_cache_addr sl_rc_tls_cache
 runtime/sl_sched.c sl_preempt_get_disable_depth_ptr sl_rt_current_task
 runtime/sl_sched.c sl_preempt_get_orig_pc sl_rt_current_task
+runtime/sl_sched.c sl_task_cache_free sl_task_cache
+runtime/sl_sched.c sl_task_cache_free sl_task_cache_n
 runtime/sl_sched.c sl_task_grower_entry sl_grower_rsp
 runtime/sl_sched.c sl_task_release sl_task_cache
 runtime/sl_sched.c sl_task_release sl_task_cache_n

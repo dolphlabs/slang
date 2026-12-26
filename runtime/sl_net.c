@@ -1191,7 +1191,7 @@ static void *sl_reactor_thread(void *arg) {
 #else
     struct epoll_event events[64];
 #endif
-    for (;;) {
+    while (!SL_LIB_ENDING()) {
         long long soonest;
         long long now = sl_now_ns();
         if (sl_reactor_stat_enabled())
@@ -1243,7 +1243,7 @@ static void *sl_reactor_thread(void *arg) {
         sl_reactor_take_events(events, n, &ready);
         sl_reactor_resume_all(ready);
     }
-    return NULL; /* unreachable -- runs until process exit */
+    return NULL; /* only in a library that was stopped */
 }
 
 static void sl_net_shutdown_nudge(void) {
@@ -1861,6 +1861,7 @@ SL_API void sl_reactor_start(void) {
         fprintf(stderr, "slang: failed to start reactor thread\n");
         exit(1);
     }
+    SL_LIB_TRACK(th);
 }
 
 /* ---- per-fd opt-in to synchronous "would block" (net.nonblock) ---- */
