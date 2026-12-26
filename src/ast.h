@@ -386,6 +386,7 @@ struct FuncDecl {
     const char *file;   /* source file it was parsed from, for diagnostics */
     int is_pub;         /* exported from its package */
     int is_extern;       /* 'extern fn': no body, calls the bare C symbol */
+    int is_blocking;     /* 'blocking extern fn': called off the worker */
     int line;
     int sig_idx;        /* 1 + index of its FuncSig in cg->sigs, 0 before
                            registration: a method and a package function

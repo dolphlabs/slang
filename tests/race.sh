@@ -28,11 +28,21 @@ tests=${RACE_TESTS:-"
     sched_runnext sched_wakeup
     gc_stress json_deep_nesting bytes_global
     stack_grow_hoisted big_frame
+    ffi_blocking
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan.supp:halt_on_error=0:exitcode=0${TSAN_OPTIONS:+:$TSAN_OPTIONS}"
 export TSAN_OPTIONS
+
+# tests/ffi* link the C fixture library, as in run_tests.sh.
+if ! cc -std=c11 -O2 -c tests/ffi/lib.c -o "$work/lib.o" ||
+        ! ar rcs "$work/libslffi.a" "$work/lib.o"; then
+    echo "FAIL ffi (fixture library failed to build)"
+    exit 1
+fi
+LIBRARY_PATH="$work${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LIBRARY_PATH
 
 fail=0
 for name in $tests; do

@@ -86,7 +86,7 @@ profilers without extra daemons:
 
 - **Signal dump (`SIGQUIT` / `Ctrl-\`)**: sends a live snapshot of all
   running, runnable, and parked tasks with wait reasons (`chan send`,
-  `chan recv`, `mutex`, `select`, `join`, `sleep`, `net io`) and `.sl`
+  `chan recv`, `mutex`, `select`, `join`, `sleep`, `net io`, `blocking call`) and `.sl`
   source file/line locations to `stderr` without terminating the process
   (set `SLANG_SIGQUIT_EXIT=1` to exit immediately after dumping):
 

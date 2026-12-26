@@ -2,9 +2,13 @@
  * stand-in for "some real C library" that a slang program links
  * against via 'link "slffi";' and calls via 'extern fn'. */
 
+#define _POSIX_C_SOURCE 200809L /* nanosleep, under -std=c11 */
+
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 int32_t sl_ffi_add(int32_t a, int32_t b) {
     return a + b;
@@ -97,6 +101,42 @@ const char *sl_ffi_maybe_str(int32_t yes) {
 int32_t sl_ffi_str_len(const char *s) {
     int32_t n = 0;
     while (s[n])
+        n++;
+    return n;
+}
+
+/* A slow call (tests/ffi_blocking). Reports how many ran at once. */
+static pthread_mutex_t slow_mu = PTHREAD_MUTEX_INITIALIZER;
+static int32_t slow_now, slow_most;
+
+int32_t sl_ffi_slow(int32_t ms, int32_t *out) {
+    pthread_mutex_lock(&slow_mu);
+    if (++slow_now > slow_most)
+        slow_most = slow_now;
+    pthread_mutex_unlock(&slow_mu);
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+    if (out)
+        *out = ms;
+    pthread_mutex_lock(&slow_mu);
+    slow_now--;
+    pthread_mutex_unlock(&slow_mu);
+    return ms + 1;
+}
+
+int32_t sl_ffi_slow_most(void) {
+    pthread_mutex_lock(&slow_mu);
+    int32_t n = slow_most;
+    pthread_mutex_unlock(&slow_mu);
+    return n;
+}
+
+/* Reads s again after the wait: it must still be there. */
+int32_t sl_ffi_slow_len(const char *s, int32_t ms) {
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+    int32_t n = 0;
+    while (s[n] == 'k')
         n++;
     return n;
 }

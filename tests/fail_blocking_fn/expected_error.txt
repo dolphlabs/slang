@@ -1,0 +1,1 @@
+'blocking' is for C functions: write 'blocking extern fn'

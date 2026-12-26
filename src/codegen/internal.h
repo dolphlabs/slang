@@ -173,6 +173,8 @@ typedef struct {
     int nparams;
     int is_pub;
     int is_extern;            /* 'extern fn': calls the bare C symbol */
+    int is_blocking;          /* 'blocking extern fn': on a thread of its
+                                 own while the task parks */
     const char *method_of;   /* canonical struct name for methods, else NULL */
     char **lts;
     int nlts;
@@ -555,6 +557,7 @@ struct CG {
     int want_quic; /* set once a net.quic_* function is type-checked */
     int want_x509; /* set once a crypto.x509_* function is type-checked */
     int want_dns; /* set once a net DNS-record lookup is type-checked */
+    int want_blocking; /* set once a blocking extern fn is declared */
     int want_shutdown; /* set once proc.shutdown_requested is type-checked:
         the program handles SIGINT/SIGTERM itself (see program.c's main) */
     int want_json; /* set once a json.decode/json.encode is type-checked */
@@ -776,6 +779,7 @@ int type_is_raw_ptr(const char *t);
 int is_arr(const char *t);
 int is_map(const char *t);
 void check_extern_type(const char *t, int line, const char *what);
+char *extern_sym(const FuncSig *sig);
 void check_extern_ret_type(const char *t, int line);
 int extern_ret_is_opt_str(const char *ret);
 void map_kv(const char *t, char **k, char **v);

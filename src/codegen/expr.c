@@ -17,7 +17,7 @@ char *gen_ident_name(CG *cg, const char *name, int line) {
             if (!g) {
                 FuncSig *fs = sig_find_in(cg, pkg, right);
                 if (fs && fs->is_pub && !fs->method_of)
-                    return fs->is_extern ? xasprintf("sl_x_%s", fs->name)
+                    return fs->is_extern ? extern_sym(fs)
                                          : mangle_func(fs->pkg, fs->name);
                 if (!strcmp(pkg, "proc")) {
                     if (!strcmp(right, "SPAWN_GROUP"))
@@ -52,7 +52,7 @@ char *gen_ident_name(CG *cg, const char *name, int line) {
          * infer_ident_name: variables and globals first. */
         FuncSig *fs = sig_find_in(cg, cg->cur_pkg, name);
         if (fs && !fs->method_of)
-            return fs->is_extern ? xasprintf("sl_x_%s", fs->name)
+            return fs->is_extern ? extern_sym(fs)
                                  : mangle_func(fs->pkg, fs->name);
     }
     return sanitize_ident(name);
@@ -986,6 +986,13 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
     return 0;
 }
 
+/* What the callee may do to a value its caller still reads. A plain extern
+ * call keeps its worker, and C stores nothing into slang objects. During a
+ * blocking one the task parks, and any other task may. */
+static int call_eff(CG *cg, FuncSig *sig, Expr *e) {
+    return sig->is_extern && !sig->is_blocking ? 0 : hold_callee_eff(cg, e);
+}
+
 /* f(bytes_ptr(mk()), n) to an extern fn: the pointer is all the argument
  * keeps, so the bytes mk() made are held in a temporary until the call
  * returns, then released. They used to leak. NULL when `arg` is not that;
@@ -1467,7 +1474,7 @@ have_sig:;
     int has_rc_tmp = 0;
     int self_uw = -1;
     int *effs = hold_args(cg, e->as.call.args, nargs, sig, argi,
-                          sig->is_extern ? 0 : hold_callee_eff(cg, e));
+                          call_eff(cg, sig, e));
     if (selfexpr) {
         Expr recv;
         memset(&recv, 0, sizeof recv);
@@ -1540,7 +1547,7 @@ have_sig:;
     StrBuf sb;
     sb_init(&sb);
     char *mangled = callee ? callee
-                           : sig->is_extern ? xasprintf("sl_x_%s", sig->name)
+                           : sig->is_extern ? extern_sym(sig)
                                             : mangle_sig(sig);
     sb_append(&sb, mangled);
     sb_putc(&sb, '(');
@@ -1614,7 +1621,7 @@ char *gen_method(CG *cg, Expr *e) {
     StrBuf rc_epilogue;
     sb_init(&rc_epilogue);
     int *effs = hold_args(cg, e->as.method.args, nargs, sig, argi,
-                          sig->is_extern ? 0 : hold_callee_eff(cg, e));
+                          call_eff(cg, sig, e));
     Expr *rheld = NULL;
     if (fld < 0) {
         char *in;
@@ -1734,7 +1741,7 @@ char *gen_method(CG *cg, Expr *e) {
     StrBuf sb;
     sb_init(&sb);
     sb_append(&sb, callee ? callee
-                          : sig->is_extern ? xasprintf("sl_x_%s", sig->name)
+                          : sig->is_extern ? extern_sym(sig)
                                            : mangle_sig(sig));
     sb_putc(&sb, '(');
     if (selfexpr)
