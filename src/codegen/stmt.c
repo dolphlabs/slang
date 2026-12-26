@@ -784,12 +784,13 @@ static void defer_emit_call(CG *cg, DeferInfo *d) {
         emit_drop_ty(cg, dr_name, d->ret_ty, 0);
         cg->indent--;
         emit_line(cg, "}");
-    } else if (d->ret_ty &&
+    } else if (d->ret_ty && expr_is_rc_fresh(cg, &syn) &&
                (type_is_rc_managed(cg, d->ret_ty) ||
                 type_is_rc_value(cg, d->ret_ty))) {
         /* The call's result is a reference of its own (`defer
            f(&b)` with f returning a str): released, as a discarded
-           statement call's is (ST_EXPR). */
+           statement call's is (ST_EXPR). Not push(xs, v)'s, which is
+           xs itself: releasing it freed a list still in use. */
         emit_line(cg, "{ %s _sl_dv = %s; %s}", ctype_of(cg, d->ret_ty), code,
                   rc_store_release_old(cg, d->ret_ty, "_sl_dv"));
     } else {

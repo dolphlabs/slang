@@ -32,7 +32,7 @@ tests=${SANITIZE_TESTS:-"
     rc_value_share rc_share_matrix rc_natives rc_native_args rc_borrow_held
     rc_value_elems rc_value_elems_shared gc_struct_refs
     rc_sync_objects rc_join_dropped httpc_reverse_proxy http2_unified_tls
-    rc_orc_cycles rc_orc_shared_root rc_orc_long_list rc_leak_paths rc_gc_box rc_defer_deref
+    rc_orc_cycles rc_orc_shared_root rc_orc_long_list rc_leak_paths rc_gc_box rc_defer_deref rc_defer_push
     rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer rc_panic_unwind_slots
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
