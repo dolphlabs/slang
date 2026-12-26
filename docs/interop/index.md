@@ -84,7 +84,7 @@ println(sqlite3_libversion());
   list or anything else slang counts references to; a C `char *` is a `rawptr`,
   read with `c.str`. Otherwise it is an ordinary value struct: assigning it
   copies it, and it may have methods. The fields must match the C declaration
-  in order and type, which slangc does not check. Unions, bitfields and packed
+  in order and type; [`include`](#checking-against-the-header) checks that. Unions, bitfields and packed
   structs are not covered: reach those through a `link "./shim.c"`.
 - **`ptr[T]`** is a pointer into C's memory. Reading through one, `*p` or
   `p.field`, needs an `unsafe` block, since C may have freed it.
@@ -141,6 +141,46 @@ It works the same in an extern struct's field.
 
 `tests/ffi_sqlite` uses SQLite this way, with callbacks for rows, an SQL
 function and a sort order.
+
+#### Checking against the header
+
+An extern declaration is a promise about C, and a wrong one reads the wrong
+bytes. `include` has slangc check every extern declaration in its file against
+C headers:
+
+```slang
+include "sys/time.h";
+
+extern struct Timeval `c:"struct timeval"` {
+    sec: i64 `c:"tv_sec"`,
+    usec: i64 `c:"tv_usec"`,
+}
+extern fn gettimeofday(t: ptr[Timeval], tz: rawptr) -> i32;
+```
+
+On a Mac that is an error, since `tv_usec` is an `int` there:
+
+```text
+main.sl:3: error: extern struct 'Timeval': field 'usec' is i64, but in C it is '__darwin_suseconds_t': write i32
+```
+
+- Checked are the number and types of a function's parameters, its result, a
+  callback's own parameters, and a struct's fields: name, type, offset, and
+  the size of the whole.
+- **`` `c:"..."` ``** gives the name in C where it differs: after a struct's
+  name (`struct timeval`, or a typedef's name) and after a field's type.
+- `bytes` is an error, since C gets slang's own object rather than the data:
+  declare `rawptr` and pass `bytes_ptr(b)`.
+- `int` stands for any 64-bit C integer, `size_t` included; elsewhere the sign
+  must match too. A union field is declared as bytes of its size, `[u8; 16]`.
+- A function that takes `...` can be declared with the parameters before it,
+  and no more: slang cannot pass the rest the way C expects them.
+- `include "./shim.h";` is a header beside the file. Others are found where
+  the C compiler looks, and in `CPATH`.
+- It covers one `.sl` file. Declarations in a file without an `include` are
+  not checked, so a function no header has can go there.
+- The headers are only read for this: they never meet the generated C, and a
+  build takes about 0.1 s longer.
 
 #### Calling slang from C, Python and Go
 
