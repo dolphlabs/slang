@@ -30,7 +30,7 @@
   "search.empty": "Nada coincide con “{query}”.",
   "search.unavailable": "La búsqueda estará disponible cuando la documentación se despliegue con el sitio.",
   "search.pages": "Páginas",
-  "hero.pill_long": "v0.4.3: Memoria Scope-Owned (Tri-Tier) sin GC, 2x rendimiento y QUIC/HTTP3",
+  "hero.pill_long": "v0.4.4: Memoria Scope-Owned (Tri-Tier) sin GC, 2x rendimiento y QUIC/HTTP3",
   "hero.pill_short": "Novedades",
   "hero.title_1": "Dilo en slang.",
   "hero.title_2": "Despliégalo como C.",
