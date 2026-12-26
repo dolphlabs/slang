@@ -46,6 +46,7 @@ static void *thread(void *arg) {
 
 int main(int argc, char **argv) {
     struct sigaction before, after;
+    signal(SIGPIPE, SIG_DFL); /* a CI runner may start us with it ignored */
     sigaction(SIGSEGV, NULL, &before);
     int64_t out = 0;
     char *err = NULL;
