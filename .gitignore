@@ -70,3 +70,6 @@ __pycache__/
 
 # macOS debug symbols from building slangc
 slangc.dSYM/
+main.dSYM
+*.dSYM
+tweet.md
