@@ -9183,7 +9183,9 @@ main.sl:3: error: extern struct 'Timeval': field 'usec' is i64, but in C it is '
 - `bytes` is an error, since C gets slang's own object rather than the data:
   declare `rawptr` and pass `bytes_ptr(b)`.
 - `int` stands for any 64-bit C integer, `size_t` included; elsewhere the sign
-  must match too. A union field is declared as bytes of its size, `[u8; 16]`.
+  must match too. A union, or a struct whose fields do not
+  matter, is a field of its size: `[u8; 16]`, or `[u64; 2]` where C aligns it
+  to 8.
 - A function that takes `...` can be declared with the parameters before it,
   and no more: slang cannot pass the rest the way C expects them.
 - `include "./shim.h";` is a header beside the file. Others are found where
@@ -9192,6 +9194,38 @@ main.sl:3: error: extern struct 'Timeval': field 'usec' is i64, but in C it is '
   not checked, so a function no header has can go there.
 - The headers are only read for this: they never meet the generated C, and a
   build takes about 0.1 s longer.
+
+#### Writing the declarations from a header
+
+`slangc bind` writes them: a header's functions, structs and constants, with
+the `include` that keeps checking them.
+
+```sh
+mkdir sqlite
+slangc bind sqlite3.h --link sqlite3 -o sqlite/sqlite.sl
+```
+
+```slang
+import "sqlite";
+
+println(sqlite.sqlite3_libversion() ?? "?");
+println(sqlite.SQLITE_ROW);
+```
+
+The file is yours to edit: drop what you do not use, and make a function that
+waits a `blocking extern fn`. What a header cannot say is filled in the safe
+way:
+
+- A `const char *` parameter is a `str`, and a result `opt[str]`, since it may
+  be NULL. A `char *` is a `rawptr`: a buffer to fill, or a string to free
+  with `c.take_str` or the library's own function.
+- A pointer to a struct the header describes is a `ptr[T]`; to any other, a
+  `rawptr`. `size_t` is an `int`.
+- Constants are `int`: write `sqlite.SQLITE_OPEN_READONLY as i32` where a
+  function takes an `i32`.
+- A function with no slang form is a comment that says why: one that takes
+  `...`, for example. A struct with bitfields or packed fields is a `rawptr`.
+- `slangc bind ./shim.h` binds a header beside the file it writes.
 
 #### Calling slang from C, Python and Go
 
