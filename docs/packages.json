@@ -93,6 +93,13 @@
       ]
     },
     {
+      "name": "c",
+      "kind": "native",
+      "url": "packages/c",
+      "items": 0,
+      "symbols": []
+    },
+    {
       "name": "cache",
       "kind": "source",
       "url": "packages/cache",

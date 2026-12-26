@@ -27,7 +27,8 @@ println(sqlite3_libversion());
   buffer afterwards. Declare the return type `opt[str]` when the C function
   can return NULL, which becomes `none`; NULL for a plain `str` is a panic.
   slang never frees the C original, so when the caller is meant to free it,
-  declare the return as `rawptr` and pass it to the library's own free.
+  declare the return as `rawptr` and read it with `c.take_str`, or with
+  `c.str` and then the library's own free.
 
   ```slang
   extern fn getenv(name: str) -> opt[str];
@@ -60,12 +61,41 @@ println(sqlite3_libversion());
   that adds `-lname` to the `cc` invocation. Non-default search paths
   go through `LIBRARY_PATH`/`CPATH`, which `cc` already honors — no
   separate slangc flag for that.
+- **`link "./shim.c";`** compiles a C file of the package's own and links
+  it in, for a few lines of glue a binding needs. The path is relative to the
+  package and cannot leave it.
+- **`extern struct`** has C's layout, so it can be passed to and returned from
+  C by value, or by `ptr[T]` for C to fill in:
+
+  ```slang
+  import "c";
+
+  extern struct Timeval { sec: i64, usec: i64 }
+  extern fn gettimeofday(t: ptr[Timeval], tz: rawptr) -> i32;
+
+  let t: Timeval = c.zero();
+  gettimeofday(&mut t, nullptr);
+  println(t.sec > 0);
+  ```
+
+  A field is a number, `bool`, `rawptr`, `ptr[T]`, another extern struct, or a
+  fixed array such as `[u8; 16]`, whose elements are read and set by index
+  (`t.name[i]`, bounds-checked) and counted with `len`. It cannot be a `str`, a
+  list or anything else slang counts references to; a C `char *` is a `rawptr`,
+  read with `c.str`. Otherwise it is an ordinary value struct: assigning it
+  copies it, and it may have methods. The fields must match the C declaration
+  in order and type, which slangc does not check. Unions, bitfields and packed
+  structs are not covered: reach those through a `link "./shim.c"`.
+- **`ptr[T]`** is a pointer into C's memory. Reading through one, `*p` or
+  `p.field`, needs an `unsafe` block, since C may have freed it.
 - Only types with an unambiguous C representation may cross an
   `extern fn` boundary: numeric types, `bool`, `str`, `bytes`,
-  `rawptr`, and `ptr[T]` of those types. GC'd containers (`opt`,
-  `result`, `map`, structs, arrays) are rejected at compile time —
-  their internal layout isn't something arbitrary C code should ever
+  `rawptr`, extern structs, and `ptr[T]` of those types. GC'd containers
+  (`opt`, `result`, `map`, lists) and plain structs are rejected at compile
+  time — their internal layout isn't something arbitrary C code should ever
   see.
+
+The `c` package reads what C hands back: see [`c`](#c) under Standard packages.
 
 **C++ is out of scope for the compiler itself.** There's no
 name-mangling/ABI support planned. Wrap the C++ library in your own

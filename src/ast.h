@@ -346,6 +346,7 @@ struct Stmt {
             char **ftypes;
             char **ftags;
             int nfields;
+            int is_extern; /* 'extern struct' */
             char **lts;
             int nlts;
             char **tparams; /* type parameters: struct Box[T, U] */

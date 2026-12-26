@@ -21,6 +21,7 @@
 #include "codegen/pkg_unicode/pkg_unicode.h"
 #include "codegen/pkg_math/pkg_math.h"
 #include "codegen/pkg_vec/pkg_vec.h"
+#include "codegen/pkg_c/pkg_c.h"
 #include "rtpath.h"
 #include "project.h"
 
@@ -228,7 +229,8 @@ static const char *NATIVE_PKGS[] = {PKG_TIME_NAME, PKG_NET_NAME,
                                     PKG_STRINGS_NAME,
                                     PKG_ENCODING_NAME,
                                     PKG_COMPRESS_NAME, PKG_MATH_NAME,
-                                    PKG_UNICODE_NAME, PKG_VEC_NAME, NULL};
+                                    PKG_UNICODE_NAME, PKG_VEC_NAME, PKG_C_NAME,
+                                    NULL};
 
 /* Does the import path name a built-in native package? Only the exact
  * name does: "lib/json" is a directory that happens to end in "json",
@@ -684,6 +686,31 @@ int load_packages(const char *main_file, PkgList *out) {
     return main_index;
 }
 
+char **collect_link_sources(PkgList *pkgs, int *out_count) {
+    char **out = NULL;
+    int n = 0;
+    for (int i = 0; i < pkgs->count; i++) {
+        Program *prog = pkgs->items[i].prog;
+        for (int j = 0; j < prog->nlinks; j++) {
+            if (strncmp(prog->link_libs[j], "./", 2))
+                continue;
+            char *path =
+                xasprintf("%s/%s", pkgs->items[i].path, prog->link_libs[j] + 2);
+            int dup = 0;
+            for (int k = 0; k < n && !dup; k++)
+                dup = !strcmp(out[k], path);
+            if (dup) {
+                free(path);
+                continue;
+            }
+            out = (char **)xrealloc(out, (size_t)(n + 1) * sizeof(char *));
+            out[n++] = path;
+        }
+    }
+    *out_count = n;
+    return out;
+}
+
 char **collect_link_libs(PkgList *pkgs, int *out_count) {
     char **out = NULL;
     int n = 0, cap = 0;
@@ -691,6 +718,8 @@ char **collect_link_libs(PkgList *pkgs, int *out_count) {
         Program *prog = pkgs->items[i].prog;
         for (int j = 0; j < prog->nlinks; j++) {
             const char *name = prog->link_libs[j];
+            if (!strncmp(name, "./", 2))
+                continue; /* a C file: collect_link_sources */
             int dup = 0;
             for (int k = 0; k < n; k++) {
                 if (!strcmp(out[k], name)) {

@@ -1,6 +1,6 @@
 # C interop design
 
-Status: accepted. Phases 0 and 1 have shipped on `main`; the rest of the
+Status: accepted. Phases 0 to 2 have shipped on `main`; the rest of the
 syntax below does not compile yet.
 
 ## Goal
@@ -65,7 +65,7 @@ extern struct Timeval {
 
 extern fn gettimeofday(t: ptr[Timeval], tz: rawptr) -> i32;
 
-let t = c.zero[Timeval]();
+let t: Timeval = c.zero();
 gettimeofday(&mut t, nullptr);
 ```
 
@@ -77,6 +77,11 @@ gettimeofday(&mut t, nullptr);
 - Fixed arrays exist only as extern struct fields at first. They are
   bounds-checked.
 - Not covered: unions, bitfields and packed structs. Use `rawptr` or a C shim.
+
+`c.zero()` takes its type from the context, as `none` and `[]` do: slang has
+no type arguments at a call.
+
+Reading a field through a `ptr[T]` of one needs `unsafe`, as `*p` does.
 
 Why a separate keyword, when plain structs already happen to use C's layout:
 it makes the layout a promise, and rejects a field C cannot hold where the
@@ -211,8 +216,8 @@ void pricing_stop(void);      /* finish running calls, stop the threads */
 
 ## The `c` package
 
-`c.str(p) -> opt[str]`, `c.take_str(p)`, `c.bytes(p, n)`, `c.zero[T]()`,
-`c.size_of[T]()`, `c.alloc[T]()`, `c.free(p)`, `c.hold(x)`, `c.get(h)`,
+`c.str(p) -> opt[str]`, `c.take_str(p)`, `c.bytes(p, n)`, `c.zero() -> T`,
+`c.size_of(v)`, `c.alloc() -> ptr[T]`, `c.free(p)`, `c.hold(x)`, `c.get(h)`,
 `c.drop(h)`.
 
 ## Build order
@@ -223,7 +228,7 @@ Each phase ships by itself, with tests that fail before it.
   temporary arguments (#804).
 - [x] **1. `blocking extern fn`.** Useful to servers at once, and callbacks need it.
   A 5 ms sleep beside eight 300 ms calls: 300 ms before, 6 ms after.
-- [ ] **2. `extern struct`, fixed arrays, the `c` package, `link "./x.c"`.**
+- [x] **2. `extern struct`, fixed arrays, the `c` package, `link "./x.c"`.**
 - [ ] **3. Callbacks:** entry functions, the waiting check, panics, foreign threads.
 - [ ] **4. Library output:** first the runtime without signal handlers, then
   exports and the generated header.

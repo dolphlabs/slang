@@ -43,6 +43,7 @@ typedef struct {
     char *name;          /* simple name within its package */
     int is_pub;
     int is_gc;
+    int is_extern;       /* 'extern struct': C's layout, C field types */
     int type_id;         /* 1-based index into sl_tritier_type_table[] */
     int is_cyclic;       /* 1 if reachable from itself in the type graph */
     char **fields;
@@ -173,6 +174,8 @@ typedef struct {
     int nparams;
     int is_pub;
     int is_extern;            /* 'extern fn': calls the bare C symbol */
+    int xvariant;             /* extern fn: 0, or N for the Nth other
+                                 signature the same C function has */
     int is_blocking;          /* 'blocking extern fn': on a thread of its
                                  own while the task parks */
     const char *method_of;   /* canonical struct name for methods, else NULL */
@@ -557,6 +560,10 @@ struct CG {
     int want_quic; /* set once a net.quic_* function is type-checked */
     int want_x509; /* set once a crypto.x509_* function is type-checked */
     int want_dns; /* set once a net DNS-record lookup is type-checked */
+    int in_extern_struct; /* a fixed array may be written here */
+    char **fixed;  /* the fixed array types in use (is_fixed) */
+    int nfixed, fixed_cap;
+    unsigned char *fixed_done; /* its C struct is emitted */
     int want_blocking; /* set once a blocking extern fn is declared */
     int want_shutdown; /* set once proc.shutdown_requested is type-checked:
         the program handles SIGINT/SIGTERM itself (see program.c's main) */
@@ -722,6 +729,11 @@ extern const int VEC_SIGS_LEN;
 extern const NatSig UNICODE_SIGS[]; /* src/codegen/pkg_unicode/ */
 extern const int UNICODE_SIGS_LEN;
 
+/* The 'c' package (pkg_c/dispatch.c). */
+const char *c_call_infer(CG *cg, const char *fname, Expr *e);
+char *c_call_gen(CG *cg, const char *fname, Expr *e);
+const char *c_fn_doc(int i);
+
 /* A math constant (math.pi): its slang type and the C it compiles to. */
 typedef struct {
     const char *name, *slang, *c;
@@ -778,9 +790,16 @@ int type_is_trip(const char *t);
 int type_is_raw_ptr(const char *t);
 int is_arr(const char *t);
 int is_map(const char *t);
-void check_extern_type(const char *t, int line, const char *what);
+int is_fixed(const char *t);
+char *fixed_parts(const char *t, long long *n);
+int through_fixed(CG *cg, Expr *e);
+void check_ptr_access(CG *cg, const char *t, int in_unsafe, int line);
+char *gen_place(CG *cg, Expr *e, StrBuf *prelude);
+void check_extern_type(CG *cg, const char *t, int line, const char *what);
+void check_extern_field(CG *cg, StructDef *sd, int j);
+char *extern_part(const FuncSig *sig, const char *part);
 char *extern_sym(const FuncSig *sig);
-void check_extern_ret_type(const char *t, int line);
+void check_extern_ret_type(CG *cg, const char *t, int line);
 int extern_ret_is_opt_str(const char *ret);
 void map_kv(const char *t, char **k, char **v);
 int for_in_types(const char *it, int two, const char **t1, const char **t2);
@@ -877,6 +896,7 @@ const char *import_target(CG *cg, const char *alias, int line);
 int is_native_pkg(CG *cg, const char *name);
 int want_pkg(CG *cg, const char *name);
 const char *expect_push(CG *cg, const char *t);
+int c_made_type(CG *cg, const char *t);
 int split_dotted(const char *name, char **left, char **right);
 char *sanitize_pkg(const char *name);
 char *mangle_func(const char *pkg, const char *name);

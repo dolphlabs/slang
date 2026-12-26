@@ -57,6 +57,9 @@ char *pkg_name_of_path(const char *path);
  * number of names returned (0 if none). */
 char **collect_link_libs(PkgList *pkgs, int *out_count);
 
+/* The C files that 'link "./file.c"' names, as full paths, likewise. */
+char **collect_link_sources(PkgList *pkgs, int *out_count);
+
 /* slangc doc: where an import of ipath from from_dir resolves, without
  * loading it (see loader.c), and the compiler-provided package names,
  * NULL-terminated. */

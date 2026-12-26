@@ -5,9 +5,12 @@
 #define _POSIX_C_SOURCE 200809L /* nanosleep, under -std=c11 */
 
 #include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 int32_t sl_ffi_add(int32_t a, int32_t b) {
@@ -139,4 +142,101 @@ int32_t sl_ffi_slow_len(const char *s, int32_t ms) {
     while (s[n] == 'k')
         n++;
     return n;
+}
+
+/* Structs (tests/ffi_struct). The slang side declares each the same way;
+ * the sizes and offsets reported here are what its layout must match. */
+typedef struct {
+    int8_t tag;
+    double x;
+    int32_t n;
+    bool on;
+    int16_t s;
+} sl_ffi_mixed;
+
+typedef struct {
+    float x, y;
+} sl_ffi_pt;
+
+typedef struct {
+    sl_ffi_pt lo, hi;
+} sl_ffi_rect;
+
+typedef struct {
+    float v[3];
+} sl_ffi_vec3;
+
+typedef struct sl_ffi_rec {
+    uint8_t name[16];
+    int32_t grid[2][3];
+    sl_ffi_pt pts[2];
+    struct sl_ffi_rec *next;
+    void *label;
+} sl_ffi_rec;
+
+int64_t sl_ffi_mixed_size(void) { return (int64_t)sizeof(sl_ffi_mixed); }
+int64_t sl_ffi_rec_size(void) { return (int64_t)sizeof(sl_ffi_rec); }
+
+/* by value, both ways: two registers, or through memory */
+sl_ffi_mixed sl_ffi_mixed_next(sl_ffi_mixed m) {
+    m.tag = (int8_t)(m.tag + 1);
+    m.x *= 2;
+    m.n -= 1;
+    m.on = !m.on;
+    m.s = (int16_t)(m.s * 3);
+    return m;
+}
+
+sl_ffi_pt sl_ffi_pt_swap(sl_ffi_pt p) { return (sl_ffi_pt){p.y, p.x}; }
+
+float sl_ffi_rect_area(sl_ffi_rect r) {
+    return (r.hi.x - r.lo.x) * (r.hi.y - r.lo.y);
+}
+
+sl_ffi_vec3 sl_ffi_vec3_twice(sl_ffi_vec3 v, float k) {
+    for (int i = 0; i < 3; i++)
+        v.v[i] *= k;
+    return v;
+}
+
+/* fills one in, name with no NUL when it is full */
+void sl_ffi_rec_fill(sl_ffi_rec *r, int32_t n) {
+    memset(r, 0, sizeof *r);
+    memset(r->name, 'n', (size_t)n);
+    for (int i = 0; i < 6; i++)
+        r->grid[i / 3][i % 3] = i * 10;
+    r->pts[1] = (sl_ffi_pt){1.5f, 2.5f};
+    r->label = "a label";
+}
+
+int32_t sl_ffi_rec_sum(const sl_ffi_rec *r) {
+    int32_t t = 0;
+    for (; r; r = r->next)
+        for (int i = 0; i < 6; i++)
+            t += r->grid[i / 3][i % 3];
+    return t;
+}
+
+int32_t sl_ffi_sum_u8(const uint8_t *p, int32_t n) {
+    int32_t t = 0;
+    for (int32_t i = 0; i < n; i++)
+        t += p[i];
+    return t;
+}
+
+/* memory the caller frees */
+char *sl_ffi_new_str(int32_t n) {
+    char *s = malloc((size_t)n + 1);
+    if (s) {
+        memset(s, 'm', (size_t)n);
+        s[n] = '\0';
+    }
+    return s;
+}
+
+uint8_t *sl_ffi_new_bytes(int32_t n) {
+    uint8_t *p = malloc((size_t)n);
+    for (int32_t i = 0; p && i < n; i++)
+        p[i] = (uint8_t)i;
+    return p;
 }

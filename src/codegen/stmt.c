@@ -1592,6 +1592,30 @@ void gen_stmt(CG *cg, Stmt *s) {
     }
     case ST_ASSIGN: {
         Expr *tgt = s->as.assign.target;
+        if (through_fixed(cg, tgt)) {
+            /* s.buf[i] = v: no field or element in there is counted */
+            const char *tt = infer_type(cg, tgt);
+            const char *sref = expr_shared_ref_base(cg, tgt);
+            if (sref)
+                cg_error(s->line, "cannot assign through a shared borrow of "
+                                  "type %s", sref);
+            const char *sf = expect_push(cg, tt);
+            const char *vt = infer_type(cg, s->as.assign.value);
+            if (!value_assignable(tt, s->as.assign.value, vt))
+                cg_error(s->line,
+                         "cannot assign a value of type %s where %s "
+                         "expected%s", vt, tt, num_cast_hint(vt, tt));
+            StrBuf pre;
+            sb_init(&pre);
+            char *slot = gen_place(cg, tgt, &pre);
+            char *val = maybe_cast(cg, tt, vt,
+                                   gen_expr(cg, s->as.assign.value));
+            cg->expect = sf;
+            const char *fv = xasprintf("_sl_fv%d", cg->tmp_id++);
+            emit_line(cg, "{ %s%s %s = %s; %s = %s; }", pre.data,
+                      ctype_of(cg, tt), fv, val, slot, fv);
+            break;
+        }
         if (tgt->kind == EX_FIELD || tgt->kind == EX_INDEX) {
             int from = cg->vars.count;
             Expr *held = hold_store_base(cg, s);
@@ -1615,6 +1639,7 @@ void gen_stmt(CG *cg, Stmt *s) {
                 /* dotted field assignment: p.x = v (the parser folds
                  * 'p.x' into a single qualified identifier) */
                 const char *bt = infer_ident_name(cg, left, s->line);
+                check_ptr_access(cg, bt, tgt->in_unsafe, s->line);
                 StructDef *sd = struct_of_type(cg, bt);
                 if (!sd)
                     cg_error(s->line, "'%s' has no member '%s'", left,
@@ -1760,6 +1785,7 @@ void gen_stmt(CG *cg, Stmt *s) {
         if (tgt->kind == EX_FIELD) {
             /* struct field target: p.x = v */
             const char *bt = infer_type(cg, tgt->as.field.base);
+            check_ptr_access(cg, bt, tgt->in_unsafe, s->line);
             StructDef *sd = struct_of_type(cg, bt);
             if (!sd)
                 cg_error(s->line, "'.' used on a value of type %s", bt);

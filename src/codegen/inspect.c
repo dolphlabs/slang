@@ -120,6 +120,8 @@ const char *inspect_fn(CG *cg, const char *t, int line) {
         char *elem = arr_elem(t);
         inspect_fn(cg, elem, line);
         free(elem);
+    } else if (is_fixed(t)) {
+        inspect_fn(cg, fixed_parts(t, NULL), line);
     } else if (is_map(t)) {
         char *k, *v;
         map_kv(t, &k, &v);
@@ -231,6 +233,18 @@ static void emit_inspect_body(CG *cg, InspectInst *it) {
         emit_line(cg, "}");
         emit_line(cg, "sl_inspect_sb_append(out, \"]\");");
         free(elem);
+    } else if (is_fixed(t)) {
+        long long n;
+        char *elem = fixed_parts(t, &n);
+        emit_line(cg, "sl_inspect_sb_append(out, \"[\");");
+        emit_line(cg, "for (long long i = 0; i < %lldLL; i++) {", n);
+        cg->indent++;
+        emit_line(cg, "if (i) sl_inspect_sb_append(out, \", \");");
+        emit_line(cg, "%s",
+                  inspect_append_stmt(cg, elem, "v.a[i]", "out", "depth + 1"));
+        cg->indent--;
+        emit_line(cg, "}");
+        emit_line(cg, "sl_inspect_sb_append(out, \"]\");");
     } else if (is_map(t)) {
         char *k, *v;
         map_kv(t, &k, &v);

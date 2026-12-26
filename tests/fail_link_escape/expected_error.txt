@@ -1,0 +1,1 @@
+must stay inside the package's directory

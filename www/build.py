@@ -200,6 +200,7 @@ PACKAGE_SECTIONS = {
     "strings": ["`strings`"],
     "unicode": ["`unicode`"],
     "encoding": ["`encoding`"],
+    "c": ["`c`"],
     "compress": ["`compress`"],
     "math": ["`math`"],
     "math/stats": ["`math/stats`"],

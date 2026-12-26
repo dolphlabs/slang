@@ -989,6 +989,57 @@ static int run_capture(const char *cmd, char **out_text) {
     return st;
 }
 
+/* Compile the C file `src` names (link "./shim.c") and return its object,
+ * or NULL after reporting why not. In a cached build the object is kept in
+ * `obj_dir` under the hash of what it holds, so that one that did not change
+ * does not cause a new link; otherwise the caller removes it. */
+static char *compile_link_source(const char *src, int i, const char *cc_cmd,
+                                 const char *obj_dir) {
+    if (!exists(src)) {
+        fprintf(stderr, "slang: link: no such file: %s\n", src);
+        return NULL;
+    }
+    if (strchr(src, '\'')) {
+        fprintf(stderr, "slang: link: a path with a ' in it cannot be "
+                        "compiled: %s\n", src);
+        return NULL;
+    }
+    const char *tmp = getenv("TMPDIR");
+    char *obj = xasprintf("%s/slang-link-%ld-%d.o",
+                          obj_dir ? obj_dir : tmp && *tmp ? tmp : "/tmp",
+                          (long)getpid(), i);
+    char *cmd = xasprintf(
+        "%s %s -c '%s' -o '%s'", cc_cmd,
+        race_build   ? "-O1 -g -fno-omit-frame-pointer -fsanitize=thread"
+        : asan_build ? "-O1 -g -fno-omit-frame-pointer -fsanitize=address"
+        : dev_build  ? "-O0 -g"
+                     : "-O2",
+        src, obj);
+    char *said;
+    int st = run_capture(cmd, &said);
+    if (said[0])
+        fputs(said, stderr);
+    if (st != 0) {
+        fprintf(stderr, "slang: could not compile %s\n", src);
+        remove(obj);
+        return NULL;
+    }
+    FILE *f = obj_dir ? fopen(obj, "rb") : NULL;
+    if (!f)
+        return obj;
+    StrBuf held;
+    sb_init(&held);
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        sb_append_n(&held, buf, n);
+    fclose(f);
+    char *kept = xasprintf("%s/%s.o", obj_dir,
+                           project_sha256_hex(held.data, held.len));
+    free(held.data);
+    return rename(obj, kept) == 0 ? kept : obj;
+}
+
 typedef struct {
     char *name;
     int bytes;
@@ -2164,9 +2215,26 @@ static int build(const char *input, const char *outname, int emit_c,
 
     int nlinks = 0;
     char **link_libs = collect_link_libs(&pkgs, &nlinks);
+    int nsrcs = 0;
+    char **link_srcs = collect_link_sources(&pkgs, &nsrcs);
+    char **link_objs =
+        (char **)xmalloc((size_t)(nsrcs + 1) * sizeof(char *));
 
     StrBuf ltail;
     sb_init(&ltail);
+    /* before the libraries, which they may use */
+    for (int i = 0; i < nsrcs; i++) {
+        link_objs[i] = compile_link_source(link_srcs[i], i, cc_cmd,
+                                           use_rt_cache ? obj_dir : NULL);
+        if (!link_objs[i]) {
+            for (int k = 0; k < i && !use_rt_cache; k++)
+                remove(link_objs[k]);
+            return 1;
+        }
+        sb_append(&ltail, " '");
+        sb_append(&ltail, link_objs[i]);
+        sb_append(&ltail, "'");
+    }
     sb_append(&ltail, " -o ");
     sb_append(&ltail, outname);
     sb_append(&ltail, " -lpthread");
@@ -2390,6 +2458,9 @@ static int build(const char *input, const char *outname, int emit_c,
         }
     }
     free(unit_cflags);
+    for (int i = 0; i < nsrcs && !use_rt_cache; i++)
+        remove(link_objs[i]);
+    free(link_objs);
     free(ltail.data);
     free(link_dir);
     free(pch_dir);

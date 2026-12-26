@@ -771,24 +771,112 @@ int type_is_raw_ptr(const char *t) {
 int is_arr(const char *t) { return t[0] == '['; }
 int is_map(const char *t) { return !strncmp(t, "map[", 4); }
 
+/* `[u8; 16]`, an extern struct's fixed array, is spelled fixed[u8;16] inside
+ * the compiler, so that no test for a list ('[') matches it. In C it is a
+ * struct around the array: laid out and passed as the bare array inside a
+ * struct would be, and a value C can copy. */
+int is_fixed(const char *t) { return !strncmp(t, "fixed[", 6); }
+
+/* A fixed array's element type, and its length in *n. */
+char *fixed_parts(const char *t, long long *n) {
+    const char *semi = strrchr(t, ';');
+    if (n)
+        *n = strtoll(semi + 1, NULL, 10);
+    size_t len = (size_t)(semi - (t + 6));
+    char *el = (char *)xmalloc(len + 1);
+    memcpy(el, t + 6, len);
+    el[len] = '\0';
+    return el;
+}
+
+/* p.x or p.m() where p is a ptr[T] from C: it reads through p, which may be
+ * NULL or freed, exactly as *p does. */
+void check_ptr_access(CG *cg, const char *t, int in_unsafe, int line) {
+    char *inner;
+    if (in_unsafe || !type_is_raw_ptr(t))
+        return;
+    type_wrap(t, &inner);
+    StructDef *sd = struct_find_canon(cg, inner);
+    if (sd && sd->is_extern)
+        cg_error(line, "using a %s's fields requires an 'unsafe' block: C "
+                       "may have freed what it points to, or it may be "
+                       "nullptr", t);
+}
+
+/* Does the place `e` lie inside a fixed array: s.buf[i], s.rows[i].x? */
+int through_fixed(CG *cg, Expr *e) {
+    for (;;) {
+        if (e->kind == EX_FIELD)
+            e = e->as.field.base;
+        else if (e->kind == EX_INDEX) {
+            if (is_fixed(infer_type(cg, e->as.index.base)))
+                return 1;
+            e = e->as.index.base;
+        } else
+            return 0;
+    }
+}
+
 /* extern fn boundary: only types with an unambiguous, stable C
  * representation may cross into/out of foreign code. Reference-counted containers
  * (opt/result/map/struct/array) are deliberately excluded -- handing
  * their internal layout to arbitrary C would be unsafe and pointless. */
-void check_extern_type(const char *t, int line, const char *what) {
+void check_extern_type(CG *cg, const char *t, int line, const char *what) {
     char *inner;
     if (type_wrap(t, &inner) == TW_PTR) {
-        check_extern_type(inner, line, what);
+        check_extern_type(cg, inner, line, what);
         return;
     }
+    StructDef *sd = struct_find_canon(cg, t);
+    if (sd && sd->is_extern)
+        return;
+    if (sd && !sd->is_gc && !sd->inst)
+        cg_error(line,
+                 "extern fn %s type '%s' is not a C struct; declare it "
+                 "'extern struct %s'",
+                 what, t, sd->name);
     if (is_num(t) || is_str(t) || is_bytes(t) || !strcmp(t, "bool") ||
         is_rawptr(t))
         return;
     cg_error(line,
              "extern fn %s type '%s' is not FFI-safe; only numeric "
-             "types, bool, str, bytes, rawptr, and ptr[T] may cross an "
-             "extern boundary",
+             "types, bool, str, bytes, rawptr, extern structs, and ptr[T] "
+             "may cross an extern boundary",
              what, t);
+}
+
+/* What a field of an extern struct may be. Not str, bytes or anything else
+ * that is counted: C copies structs without counting. */
+static int extern_field_ok(CG *cg, const char *t) {
+    char *inner;
+    if (type_wrap(t, &inner) == TW_PTR)
+        return extern_field_ok(cg, inner);
+    if (is_fixed(t))
+        return extern_field_ok(cg, fixed_parts(t, NULL));
+    if (is_num(t) || !strcmp(t, "bool") || is_rawptr(t))
+        return 1;
+    StructDef *sd = struct_find_canon(cg, t);
+    return sd && sd->is_extern;
+}
+
+void check_extern_field(CG *cg, StructDef *sd, int j) {
+    const char *t = sd->ftypes[j];
+    if (extern_field_ok(cg, t))
+        return;
+    StructDef *in = struct_find_canon(cg, t);
+    if (in && !in->is_gc)
+        cg_error(sd->line,
+                 "field '%s' of extern struct '%s': '%s' is not a C struct; "
+                 "declare it 'extern struct %s'",
+                 sd->fields[j], sd->name, t, in->name);
+    cg_error(sd->line,
+             "field '%s' of extern struct '%s' cannot be %s: C can hold "
+             "numbers, bool, rawptr, ptr[T], extern structs and fixed arrays "
+             "([u8; 16])%s",
+             sd->fields[j], sd->name, t,
+             is_str(t) || is_bytes(t)
+                 ? "; for a char *, use rawptr and read it with c.str"
+                 : "");
 }
 
 /* An extern fn may also return opt[str]: a C string that can be NULL. */
@@ -796,9 +884,9 @@ int extern_ret_is_opt_str(const char *ret) {
     return ret && !strcmp(ret, "opt[str]");
 }
 
-void check_extern_ret_type(const char *t, int line) {
+void check_extern_ret_type(CG *cg, const char *t, int line) {
     if (!extern_ret_is_opt_str(t))
-        check_extern_type(t, line, "return");
+        check_extern_type(cg, t, line, "return");
 }
 
 /* The types a for-in over `it` binds: *t1 for its first name, *t2 for its
@@ -1054,6 +1142,11 @@ const char *expr_shared_ref_base(CG *cg, Expr *e) {
             if (pw == TW_GC || pw == TW_REFMUT)
                 return NULL;
             e = e->as.unary.operand;
+            continue;
+        }
+        if (e->kind == EX_INDEX &&
+            is_fixed(infer_type(cg, e->as.index.base))) {
+            e = e->as.index.base; /* part of the struct it is a field of */
             continue;
         }
         return NULL;
@@ -1437,6 +1530,10 @@ int can_assign(const char *dst, const char *src) {
         !strcmp(di, si))
         return 1;
     if (is_rawptr(dst) && sw != TW_NONE)
+        return 1;
+    /* &mut s.buf where C wants the first element, as in C */
+    if (dw == TW_PTR && sw == TW_REFMUT && is_fixed(si) &&
+        !strcmp(di, fixed_parts(si, NULL)))
         return 1;
     return 0;
 }
@@ -2180,6 +2277,16 @@ int want_pkg(CG *cg, const char *name) {
  * type is known from context (annotated lets, returns, assignments,
  * call arguments). Returns the previous expectation so the caller can
  * restore it. */
+/* What c.zero() and c.alloc() make, and nothing else reads from the
+ * context: a generic function's return-only parameter is not bound to one
+ * (generic_call_sig), for the reason expect_push gives. */
+int c_made_type(CG *cg, const char *t) {
+    if (!strncmp(t, "ptr[", 4))
+        return 1;
+    StructDef *sd = strchr(t, '.') ? struct_find_canon(cg, t) : NULL;
+    return sd && sd->is_extern;
+}
+
 const char *expect_push(CG *cg, const char *t) {
     const char *saved = cg->expect;
     /* Narrow on purpose: a builtin like len()/push() infers its OWN
@@ -2207,7 +2314,7 @@ const char *expect_push(CG *cg, const char *t) {
      * site's own assignability check -- an error, never a wrong binding
      * that compiles. */
     if (t && (is_opt(t) || is_result(t) || is_chan(t) || is_join(t) ||
-              is_arr(t) || is_map(t) || is_fn(t)))
+              is_arr(t) || is_map(t) || is_fn(t) || c_made_type(cg, t)))
         cg->expect = t;
     return saved;
 }
@@ -2257,11 +2364,20 @@ static unsigned long long fnv64(const char *s) {
     return h;
 }
 
-/* The trampoline a call to an extern fn goes through (gen_prototypes). One
- * C function may be declared blocking in one package and not in another, so
- * the two have a trampoline each. */
+/* One of the C names made for an extern fn: its trampoline (part ""), or
+ * what the trampoline is built from. */
+char *extern_part(const FuncSig *sig, const char *part) {
+    const char *k = sig->is_blocking ? "k" : "";
+    if (sig->xvariant)
+        return xasprintf("sl_x%s%d%s_%s", k, sig->xvariant, part, sig->name);
+    return xasprintf("sl_x%s%s_%s", k, part, sig->name);
+}
+
+/* The trampoline a call to an extern fn goes through (gen_prototypes). Two
+ * packages may declare one C function differently, one of them blocking or
+ * each with its own extern struct, so each signature has a trampoline. */
 char *extern_sym(const FuncSig *sig) {
-    return xasprintf(sig->is_blocking ? "sl_xk_%s" : "sl_x_%s", sig->name);
+    return extern_part(sig, "");
 }
 
 char *mangle_sig(FuncSig *sig) {
@@ -2388,6 +2504,8 @@ static const char *ctype_of_uncached(CG *cg, const char *t) {
         return m;
     if (is_enum(cg, t))
         return is_tagged_enum(cg, t) ? mangle_enum(t) : "int32_t";
+    if (is_fixed(t))
+        return xasprintf("sl_%s", sanitize_pkg(t));
     if (is_map(t))
         return "sl_map *";
     if (is_chan(t))
@@ -2471,6 +2589,25 @@ const char *canon_type(CG *cg, const char *t, int line) {
         inner[n - 2] = '\0';
         const char *ci = canon_type(cg, inner, line);
         return xasprintf("[%s]", ci);
+    }
+    if (is_fixed(t)) {
+        long long n;
+        const char *el = canon_type(cg, fixed_parts(t, &n), line);
+        const char *ct = xasprintf("fixed[%s;%lld]", el, n);
+        if (!cg->in_extern_struct)
+            cg_error(line,
+                     "a fixed array ('%s') can only be a field of an extern "
+                     "struct; use a list, '[%s]', here",
+                     ct, el);
+        for (int i = 0; i < cg->nfixed; i++)
+            if (!strcmp(cg->fixed[i], ct))
+                return cg->fixed[i];
+        if (cg->nfixed == cg->fixed_cap) {
+            cg->fixed_cap = cg->fixed_cap ? cg->fixed_cap * 2 : 8;
+            cg->fixed = (char **)xrealloc(
+                cg->fixed, (size_t)cg->fixed_cap * sizeof(char *));
+        }
+        return cg->fixed[cg->nfixed++] = (char *)ct;
     }
     if (is_map(t)) {
         char *k, *v;

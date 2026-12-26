@@ -45,6 +45,24 @@ static void json_str(FILE *out, const char *s) {
     fputc('"', out);
 }
 
+/* A fixed array's type is fixed[u8;16] inside the compiler (is_fixed,
+ * codegen/core.c); show it as written, [u8;16]. */
+static void spell_fixed(char *msg) {
+    for (char *p = msg; (p = strstr(p, "fixed[")) != NULL; p++) {
+        int depth = 0, semi = 0;
+        for (char *q = p + 5; *q; q++) {
+            if (*q == '[')
+                depth++;
+            else if (*q == ']' && --depth == 0)
+                break;
+            else if (*q == ';' && depth == 1)
+                semi = 1;
+        }
+        if (semi)
+            memmove(p, p + 5, strlen(p + 5) + 1);
+    }
+}
+
 void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
                   const char *suffix) {
     char msg[4096];
@@ -55,6 +73,7 @@ void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
         size_t len = strlen(msg);
         snprintf(msg + len, sizeof(msg) - len, "%s", suffix);
     }
+    spell_fixed(msg);
     const char *shown = display_path(file);
     diag_n++;
     if (diag_json) {

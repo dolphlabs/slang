@@ -431,7 +431,11 @@ char *gen_builtin_call(CG *cg, Expr *e, int *handled) {
         const char *t = infer_type(cg, e->as.call.args[0]);
         char *a = gen_expr(cg, e->as.call.args[0]);
         char *inner;
-        if (is_str(t))
+        long long fixed_n;
+        if (is_fixed(t)) {
+            fixed_parts(t, &fixed_n);
+            inner = xasprintf("((void)(%s), %lldLL)", a, fixed_n);
+        } else if (is_str(t))
             inner = xasprintf("((long long)strlen(%s))", a);
         else if (is_map(t))
             inner = xasprintf("((%s)->count)", a);
@@ -1174,6 +1178,8 @@ char *gen_call(CG *cg, Expr *e) {
         if (pkg) {
             if (!strcmp(pkg, "json") && is_native_pkg(cg, pkg))
                 return json_call_gen(cg, right, e);
+            if (!strcmp(pkg, "c") && is_native_pkg(cg, pkg))
+                return c_call_gen(cg, right, e);
             sig = sig_find_in(cg, pkg, right);
             if (!sig && is_native_pkg(cg, pkg))
                 return native_gen(cg, pkg, right, e);
@@ -1933,8 +1939,78 @@ char *map_miss_call(CG *cg, const char *k, const char *kname,
     return xasprintf("sl_rt_map_miss(%s)", at);
 }
 
+/* C for the place `e` names, something C can assign to or take the address
+ * of, when it lies inside a fixed array. Index values go to *prelude, each
+ * checked against its array's length; the rest is read where the result is
+ * used. An element of a list or a value a call returned is a copy, with no
+ * place to store into. */
+char *gen_place(CG *cg, Expr *e, StrBuf *prelude) {
+    if (e->c_tmp || e->kind == EX_IDENT)
+        return gen_expr(cg, e);
+    if (e->kind == EX_UNARY && !strcmp(e->as.unary.op, "*") &&
+        e->as.unary.operand->kind == EX_IDENT)
+        return gen_expr(cg, e);
+    if (e->kind == EX_FIELD) {
+        infer_type(cg, e); /* the field exists */
+        Expr *b = e->as.field.base;
+        return xasprintf("%s%s%s", gen_place(cg, b, prelude),
+                         struct_access(cg, infer_type(cg, b)),
+                         sanitize_ident(e->as.field.name));
+    }
+    if (e->kind == EX_INDEX && is_fixed(infer_type(cg, e->as.index.base))) {
+        long long n;
+        fixed_parts(infer_type(cg, e->as.index.base), &n);
+        infer_type(cg, e); /* the index is an integer */
+        char *base = gen_place(cg, e->as.index.base, prelude);
+        int id = cg->tmp_id++;
+        sb_append(prelude,
+                  xasprintf("long long _sl_fi%d = (long long)(%s); "
+                            "if (_sl_fi%d < 0 || _sl_fi%d >= %lldLL) "
+                            "sl_rt_error_at(\"array index out of bounds\", "
+                            "_sl_fi%d, %lldLL, %s); ",
+                            id, gen_expr(cg, e->as.index.index), id, id, n, id,
+                            n, panic_at(cg, e->line)));
+        return xasprintf("%s.a[_sl_fi%d]", base, id);
+    }
+    cg_error(e->line, "cannot store into a fixed array here: this reaches it "
+                      "through a copy; put the struct in a variable, change "
+                      "that, and store it back");
+    return NULL;
+}
+
+/* A read of a fixed array's element. The array is copied out first only
+ * when it is not a place. */
+static char *gen_fixed_index(CG *cg, Expr *e) {
+    StrBuf pre;
+    sb_init(&pre);
+    Expr *root = e->as.index.base;
+    while (root->kind == EX_FIELD ||
+           (root->kind == EX_INDEX &&
+            is_fixed(infer_type(cg, root->as.index.base))))
+        root = root->kind == EX_FIELD ? root->as.field.base
+                                      : root->as.index.base;
+    int place = root->c_tmp || root->kind == EX_IDENT ||
+                (root->kind == EX_UNARY && !strcmp(root->as.unary.op, "*") &&
+                 root->as.unary.operand->kind == EX_IDENT);
+    char *held = NULL;
+    Expr *b = e->as.index.base;
+    if (!place) {
+        held = xasprintf("_sl_fb%d", cg->tmp_id++);
+        sb_append(&pre, xasprintf("%s %s = %s; ",
+                                  ctype_of(cg, infer_type(cg, b)), held,
+                                  gen_expr(cg, b)));
+        b->c_tmp = held;
+    }
+    char *el = gen_place(cg, e, &pre);
+    if (held)
+        b->c_tmp = NULL;
+    return xasprintf("({ %s%s; })", pre.data, el);
+}
+
 char *gen_index(CG *cg, Expr *e) {
     const char *bt = infer_type(cg, e->as.index.base);
+    if (is_fixed(bt))
+        return gen_fixed_index(cg, e);
     /* base and index would otherwise be embedded directly as sibling
      * call arguments, whose relative evaluation order C leaves
      * unspecified -- sequence them, base first (see sequence_one).
@@ -2232,6 +2308,13 @@ char *gen_expr(CG *cg, Expr *e) {
             return xstrdup("((void *)0)");
         return gen_ident_name(cg, e->as.ident.name, e->line);
     case EX_UNARY: {
+        if ((!strcmp(e->as.unary.op, "&") || !strcmp(e->as.unary.op, "&mut")) &&
+            through_fixed(cg, e->as.unary.operand)) {
+            StrBuf pre;
+            sb_init(&pre);
+            char *pl = gen_place(cg, e->as.unary.operand, &pre);
+            return xasprintf("({ %s&%s; })", pre.data, pl);
+        }
         if ((!strcmp(e->as.unary.op, "&") || !strcmp(e->as.unary.op, "&mut")) &&
             e->as.unary.operand->kind == EX_INDEX)
             index_borrow_refused(cg, e->as.unary.operand,

@@ -338,6 +338,34 @@ void parse_struct_field_tags(const char *sname, int line, char **fields,
 
 /* Collect imports, structs, free functions, and methods from every
  * package, then canonicalize all stored type names. */
+/* Tells apart the signatures packages give one C function: calls through
+ * each need their own trampoline (extern_part). */
+static void number_extern_variants(CG *cg) {
+    for (int i = 0; i < cg->sigs.count; i++) {
+        FuncSig *a = cg->sigs.items[i];
+        if (!a->is_extern)
+            continue;
+        a->xvariant = 0;
+        for (int j = 0; j < i; j++) {
+            FuncSig *b = cg->sigs.items[j];
+            if (!b->is_extern || b->is_blocking != a->is_blocking ||
+                strcmp(a->name, b->name))
+                continue;
+            int same = a->nparams == b->nparams &&
+                       !strcmp(a->ret_slang ? a->ret_slang : "",
+                               b->ret_slang ? b->ret_slang : "");
+            for (int k = 0; same && k < a->nparams; k++)
+                same = !strcmp(a->param_slang[k], b->param_slang[k]);
+            if (same) {
+                a->xvariant = b->xvariant;
+                break;
+            }
+            if (a->xvariant <= b->xvariant)
+                a->xvariant = b->xvariant + 1;
+        }
+    }
+}
+
 void collect_decls(CG *cg, Package *pkgs, int npkgs) {
     int i, j;
 
@@ -397,6 +425,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             sd->name = s->as.struct_decl.name;
             sd->is_pub = s->as.struct_decl.is_pub;
             sd->is_gc = s->as.struct_decl.is_gc;
+            sd->is_extern = s->as.struct_decl.is_extern;
             sd->fields = s->as.struct_decl.fields;
             sd->ftypes = (const char **)s->as.struct_decl.ftypes;
             sd->ftags = s->as.struct_decl.ftags;
@@ -432,7 +461,11 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
                              "duplicate field '%s' in struct '%s'",
                              sd->fields[j], sd->canonical);
             }
+            cg->in_extern_struct = sd->is_extern;
             sd->ftypes[j] = canon_type(cg, sd->ftypes[j], sd->line);
+            cg->in_extern_struct = 0;
+            if (sd->is_extern)
+                check_extern_field(cg, sd, j);
             check_declared_lts(sd->lts, sd->nlts, sd->ftypes[j], sd->line);
         }
     }
@@ -507,7 +540,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             check_declared_lts(sig->lts, sig->nlts, sig->param_slang[j],
                               sig->line);
             if (sig->is_extern)
-                check_extern_type(sig->param_slang[j], sig->line,
+                check_extern_type(cg, sig->param_slang[j], sig->line,
                                   "parameter");
         }
         if (sig->ret_slang) {
@@ -515,8 +548,9 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             check_declared_lts(sig->lts, sig->nlts, sig->ret_slang, sig->line);
         }
         if (sig->is_extern && sig->ret_slang)
-            check_extern_ret_type(sig->ret_slang, sig->line);
+            check_extern_ret_type(cg, sig->ret_slang, sig->line);
     }
+    number_extern_variants(cg);
     /* After the imports are known, before any body is checked: a guard
      * whose else ends in die(..) must already know die never returns. */
     compute_noreturn(cg, pkgs, npkgs);
@@ -728,6 +762,34 @@ static OptInst *opt_find(CG *cg, const char *t) {
 static void emit_opt_value_body(CG *cg, OptInst *o, unsigned char *sstate,
                                 int line);
 
+/* The struct a fixed array is in C (is_fixed), once, after its element. */
+static void emit_fixed_body(CG *cg, const char *t, unsigned char *sstate) {
+    int i = 0;
+    while (i < cg->nfixed && strcmp(cg->fixed[i], t))
+        i++;
+    if (i == cg->nfixed || cg->fixed_done[i])
+        return;
+    long long n;
+    char *el = fixed_parts(t, &n);
+    if (is_fixed(el))
+        emit_fixed_body(cg, el, sstate);
+    StructDef *dep = struct_find_canon(cg, el);
+    if (dep) {
+        int di = 0;
+        while (cg->structs.items[di] != dep)
+            di++;
+        if (sstate[di] == 1)
+            cg_error(dep->line,
+                     "extern struct '%s' contains itself by value through a "
+                     "fixed array; hold a ptr[%s]",
+                     dep->name, dep->name);
+        emit_struct_body(cg, dep, sstate);
+    }
+    cg->fixed_done[i] = 1;
+    emit_line(cg, "typedef struct { %s a[%lld]; } %s;", ctype_of(cg, el), n,
+              ctype_of(cg, t));
+}
+
 static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state) {
     int self = -1;
     for (int i = 0; i < cg->structs.count; i++) {
@@ -760,8 +822,11 @@ static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state) {
             if (state[di] == 1)
                 cg_error(sd->line,
                          "struct '%s' contains itself by value through field "
-                         "'%s'; hold it in an opt[...], or make it a gc struct",
-                         sd->canonical, sd->fields[j]);
+                         "'%s'; hold %s",
+                         sd->canonical, sd->fields[j],
+                         sd->is_extern ? "a ptr[...] to it, as C does"
+                                       : "it in an opt[...], or make it a gc "
+                                         "struct");
             emit_struct_body(cg, dep, state);
             continue;
         }
@@ -769,7 +834,9 @@ static void emit_struct_body(CG *cg, StructDef *sd, unsigned char *state) {
          * ctype_of), so its body must precede this struct's -- the
          * mirror image of a result holding a plain struct. Anything
          * else is not a type that can appear here by value. */
-        if (!dep) {
+        if (is_fixed(sd->ftypes[j]))
+            emit_fixed_body(cg, sd->ftypes[j], state);
+        else if (!dep) {
             EnumDef *ed = enum_find_canon(cg, sd->ftypes[j]);
             if (ed && ed->has_payload) {
                 emit_enum_body(cg, ed, state, sd->line);
@@ -827,6 +894,9 @@ void emit_struct_and_value_res_types(CG *cg) {
             (cg->split_emit_mode >= 2 && cg->opts.items[i].is_native) ? 2 : 0;
     for (int i = 0; i < cg->enums.count; i++)
         cg->enums.items[i].body_state = 0;
+    free(cg->fixed_done);
+    cg->fixed_done = (unsigned char *)xmalloc((size_t)cg->nfixed + 1);
+    memset(cg->fixed_done, 0, (size_t)cg->nfixed + 1);
     unsigned char *sstate = NULL;
     if (cg->structs.count) {
         sstate = (unsigned char *)xmalloc((size_t)cg->structs.count);
@@ -1863,10 +1933,12 @@ void emit_native_runtime(CG *cg) {
     int want_math = want_pkg(cg, "math");
     int want_unicode = want_pkg(cg, "unicode");
     int want_vec = want_pkg(cg, "math/vec");
+    int want_c = want_pkg(cg, "c");
     if (!want_time && !want_net && !want_proc && !want_fs && !want_log &&
         !want_crypto && !want_sql && !want_regex && !want_os &&
         !want_io && !want_strings && !want_encoding && !want_compress &&
-        !want_math && !want_unicode && !want_vec && !cg->want_blocking)
+        !want_math && !want_unicode && !want_vec && !want_c &&
+        !cg->want_blocking)
         return;
     if (cg->want_blocking)
         emit_runtime_file(cg, "sl_blocking.c");
@@ -1923,6 +1995,8 @@ void emit_native_runtime(CG *cg) {
     }
     if (want_math)
         emit_runtime_file(cg, "sl_math.c");
+    if (want_c)
+        emit_runtime_file(cg, "sl_c.c");
     if (want_vec)
         emit_runtime_file(cg, "sl_vec.c");
     /* The tables before the code that reads them: one translation unit,
@@ -2129,11 +2203,10 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
         if (f->is_extern) {
             int seen = 0;
             for (int k = 0; k < nseen_ext; k++) {
-                if (!strcmp(seen_ext[k]->name, f->name) &&
-                    seen_ext[k]->is_blocking == sig->is_blocking) {
-                    seen = 1;
-                    /* they share the trampoline below, and only one of
-                       the two could be what it returns */
+                if (!strcmp(seen_ext[k]->name, f->name)) {
+                    seen |= !strcmp(extern_sym(seen_ext[k]), extern_sym(sig));
+                    /* NULL is an answer in one of them and a panic in the
+                       other: one of the two is wrong about the function */
                     if (extern_ret_is_opt_str(seen_ext[k]->ret_slang) !=
                         extern_ret_is_opt_str(sig->ret_slang)) {
                         diag_file = sig->file;
@@ -2148,7 +2221,8 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
                                      : "nothing",
                                  seen_ext[k]->pkg);
                     }
-                    break;
+                    if (seen)
+                        break;
                 }
             }
             if (seen)
@@ -2165,11 +2239,10 @@ void gen_prototypes(CG *cg, Package *pkgs, int npkgs) {
              * worker stack via sl_rt_extern_call. Direct calls, function
              * values, and `spawn` wrappers all target `sl_x_<name>`. A
              * blocking one is `sl_xk_<name>`, through sl_rt_blocking_call. */
-            const char *k = sig->is_blocking ? "k" : "";
             const char *xsym = extern_sym(sig);
-            const char *xraw = xasprintf("sl_x%sraw_%s", k, f->name);
-            const char *xbody = xasprintf("sl_x%sb_%s", k, f->name);
-            const char *xargs = xasprintf("sl_x%sa_%s", k, f->name);
+            const char *xraw = extern_part(sig, "raw");
+            const char *xbody = extern_part(sig, "b");
+            const char *xargs = extern_part(sig, "a");
             const char *via = sig->is_blocking ? "sl_rt_blocking_call"
                                                : "sl_rt_extern_call";
             StrBuf formal, forward;
