@@ -33,6 +33,23 @@ println(sqlite3_libversion());
   extern fn getenv(name: str) -> opt[str];
   println(getenv("NO_SUCH_VARIABLE") ?? "unset");
   ```
+- **`blocking extern fn`** is for C that may take long: a database client,
+  a file on a slow disk, a big computation. A plain extern call keeps its
+  worker thread until C returns, so a few slow ones at once stop every other
+  task. A blocking one runs on a separate thread while the task parks, as it
+  would in `net` or `time.sleep`:
+
+  ```slang
+  blocking extern fn usleep(microseconds: u32) -> i32;
+  usleep(1000);
+  ```
+
+  It costs about 13 us a call instead of 14 ns (Apple Silicon), so keep
+  plain `extern fn` for quick functions. Threads start as they are needed, up to
+  512 (`SLANG_BLOCKING_THREADS`); past that, calls wait their turn. Two calls
+  from one task may run on different threads, so a C library that must stay on
+  one thread, or that leaves its error in a thread-local, needs a plain
+  `extern fn`.
 - **`rawptr`** is an opaque foreign pointer (`void *`) for handles a C
   library owns, like `sqlite3*` or `FILE*`. It can be passed around
   and compared against **`nullptr`**, nothing else — no arithmetic,

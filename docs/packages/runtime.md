@@ -27,7 +27,8 @@ endpoints and `SIGQUIT` task dumps):
 
 - `runtime.task_dump()` snapshots all running, runnable, and parked tasks
   with task IDs, wait reasons (`chan recv`, `chan send`, `mutex`,
-  `select`, `join`, `sleep`, `net io`, `wait_idle`), and spawn `file.sl:line`.
+  `select`, `join`, `sleep`, `net io`, `wait_idle`,
+  `blocking call`), and spawn `file.sl:line`.
 - `runtime.cpu_profile(duration_ms)` samples active workers at 100 Hz and
   aggregates hotspots resolved to Slang function names and source lines.
 - `runtime.heap_profile()` formats GC/RSS totals and allocation hotspots
