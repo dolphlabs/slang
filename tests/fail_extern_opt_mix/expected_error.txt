@@ -1,0 +1,1 @@
+extern fn 'sl_ffi_maybe_str' is declared with two return types
