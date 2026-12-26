@@ -1,0 +1,1 @@
+for a char *, use rawptr and read it with c.str

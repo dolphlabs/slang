@@ -398,6 +398,8 @@ static const char *place_ty(BK *bk, MirPlace *p) {
             return NULL;
         if (is_arr(bt))
             return arr_elem(bt);
+        if (is_fixed(bt))
+            return fixed_parts(bt, NULL);
         if (is_map(bt)) {
             char *mk = NULL, *mv = NULL;
             map_kv(bt, &mk, &mv);

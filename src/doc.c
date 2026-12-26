@@ -490,6 +490,9 @@ static void print_summary(const char *pkg, const char *where, DocList *l) {
                "fn decode(text: str) -> result[T, str]   "
                "(T from the annotation: let r: result[User, str] = "
                "json.decode(s);)\n");
+    else if (!l->count && !strcmp(pkg, "c"))
+        for (int i = 0; c_fn_doc(i); i++)
+            printf("fn %s\n", c_fn_doc(i));
     else if (!l->count)
         printf("(no exported items)\n");
 }

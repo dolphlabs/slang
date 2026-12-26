@@ -772,7 +772,7 @@ FuncSig *generic_call_sig(CG *cg, const char *pkg, const char *name, Expr *e) {
         cg->expect = saved;
         unify(&u, decl->param_types[i], at);
     }
-    if (decl->ret_type && cg->expect)
+    if (decl->ret_type && cg->expect && !c_made_type(cg, cg->expect))
         unify(&u, decl->ret_type, cg->expect);
     for (int d = 0; d < nd; d++) {
         int i = deferred[d];

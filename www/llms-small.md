@@ -472,5 +472,7 @@ println("ok");
   `if let v = x { .. } else { .. }` when both paths continue.
 - `let v = chan_recv(c);` is `opt[T]`: unwrap with `guard let` or `??`.
 - Mixing `i32` and `int`: widening is implicit; narrowing needs `as`.
+- A C function that takes a struct: declare the struct `extern struct`, start it
+  from `let t: T = c.zero();` (`import "c";`), pass `&mut t` where C wants a pointer.
 - A plain `struct` holding itself through `opt` or `result` is rejected
   (both are held by value): make it a `gc struct Node { next: opt[Node] }`.

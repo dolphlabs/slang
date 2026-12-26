@@ -233,7 +233,8 @@ const char *infer_call(CG *cg, Expr *e) {
         if (n != 1)
             cg_error(e->line, "len() takes exactly one argument");
         const char *t = infer_type(cg, e->as.call.args[0]);
-        if (is_str(t) || is_bytes(t) || is_arr(t) || is_map(t) || is_wire(t))
+        if (is_str(t) || is_bytes(t) || is_arr(t) || is_map(t) ||
+            is_wire(t) || is_fixed(t))
             return "int";
         cg_error(e->line,
                  "len() expects a str, bytes, [T], map, or wire (got %s)",
@@ -679,6 +680,8 @@ const char *infer_call(CG *cg, Expr *e) {
         if (pkg) {
             if (!strcmp(pkg, "json") && is_native_pkg(cg, pkg))
                 return json_call_infer(cg, right, e);
+            if (!strcmp(pkg, "c") && is_native_pkg(cg, pkg))
+                return c_call_infer(cg, right, e);
             sig = sig_find_in(cg, pkg, right);
             if (!sig && is_native_pkg(cg, pkg))
                 return native_check(cg, pkg, right, e);
@@ -695,6 +698,7 @@ const char *infer_call(CG *cg, Expr *e) {
         } else {
             /* method call on a struct-typed receiver */
             recv_t = infer_ident_name(cg, left, e->line);
+            check_ptr_access(cg, recv_t, e->in_unsafe, e->line);
             if (type_is_trip(recv_t)) {
                 if (!strcmp(right, "pull")) {
                     if (n != 0)
@@ -951,6 +955,7 @@ FuncSig *method_target(CG *cg, const char *recv_t, const char *name,
 const char *infer_method(CG *cg, Expr *e) {
     const char *name = e->as.method.name;
     const char *recv_t = infer_type(cg, e->as.method.recv);
+    check_ptr_access(cg, recv_t, e->in_unsafe, e->line);
     StructDef *sd;
     int fld;
     FuncSig *sig = method_target(cg, recv_t, name, e->line, &sd, &fld);
@@ -1170,6 +1175,10 @@ static const char *infer_type_uncached(CG *cg, Expr *e) {
         FuncSig *gs = generic_fn_value(cg, e);
         if (gs)
             return fn_type_of_sig(cg, gs);
+        char *left, *right;
+        if (!e->in_unsafe && split_dotted(e->as.ident.name, &left, &right) &&
+            !import_try(cg, left) && var_find(cg, left))
+            check_ptr_access(cg, var_find(cg, left)->slang, 0, e->line);
         return infer_ident_name(cg, e->as.ident.name, e->line);
     }
     case EX_UNARY: {
@@ -1306,6 +1315,8 @@ static const char *infer_type_uncached(CG *cg, Expr *e) {
             return "int";
         if (is_arr(bt))
             return arr_elem(bt);
+        if (is_fixed(bt))
+            return fixed_parts(bt, NULL);
         cg_error(e->line, "cannot index a value of type %s", bt);
     }
     case EX_SLICE: {
@@ -1414,6 +1425,7 @@ static const char *infer_type_uncached(CG *cg, Expr *e) {
         StructDef *sd = struct_of_type(cg, bt);
         if (!sd)
             cg_error(e->line, "'.' used on a value of type %s", bt);
+        check_ptr_access(cg, bt, e->in_unsafe, e->line);
         for (int i = 0; i < sd->nfields; i++) {
             if (!strcmp(sd->fields[i], e->as.field.name))
                 return sd->ftypes[i];
@@ -1431,16 +1443,22 @@ static const char *infer_type_uncached(CG *cg, Expr *e) {
                     found = j;
             }
             if (found < 0)
-                cg_error(e->line, "missing field '%s' in %s literal",
-                         sd->fields[i], sd->canonical);
+                cg_error(e->line, "missing field '%s' in %s literal%s",
+                         sd->fields[i], sd->canonical,
+                         sd->is_extern ? "; to set only some fields, start "
+                                         "from c.zero()"
+                                       : "");
             Expr *v = e->as.structlit.vals[found];
             const char *saved = expect_push(cg, sd->ftypes[i]);
             const char *vt = infer_type(cg, v);
             cg->expect = saved;
             if (!value_assignable(sd->ftypes[i], v, vt))
                 cg_error(e->line,
-                         "field '%s': cannot use %s where %s expected",
-                         sd->fields[i], vt, sd->ftypes[i]);
+                         "field '%s': cannot use %s where %s expected%s",
+                         sd->fields[i], vt, sd->ftypes[i],
+                         is_fixed(sd->ftypes[i])
+                             ? "; start from c.zero() and set its elements"
+                             : "");
         }
         for (int j = 0; j < e->as.structlit.nfields; j++) {
             int known = 0;

@@ -992,6 +992,15 @@ static Type *parse_type_atom(Parser *p) {
     case T_LBRACKET: {
         advance(p);
         Type *inner = parse_type(p);
+        if (match(p, T_SEMI)) { /* [u8; 16], in an extern struct */
+            Token *n = expect(p, T_INT, "the array's length, a number");
+            if (n->int_val < 1 || n->int_val > 65536)
+                parse_error(n, "a fixed array's length must be from 1 to "
+                               "65536");
+            expect(p, T_RBRACKET, "']' to close array type");
+            return ty_named(xasprintf("fixed[%s;%lld]", type_string(inner),
+                                      (long long)n->int_val));
+        }
         match(p, T_COMMA);
         expect(p, T_RBRACKET, "']' to close array type");
         return ty_wrap(TY_ARRAY, inner);
@@ -1704,6 +1713,7 @@ static Stmt *parse_struct_decl(Parser *p, int is_pub, int is_gc) {
     s->as.struct_decl.name = name->text;
     s->as.struct_decl.is_pub = is_pub;
     s->as.struct_decl.is_gc = is_gc;
+    s->as.struct_decl.is_extern = 0;
     s->as.struct_decl.fields = fields;
     s->as.struct_decl.ftypes = ftypes;
     s->as.struct_decl.ftags = ftags;
@@ -2336,6 +2346,26 @@ static int is_libname_char(char c) {
            c == '+';
 }
 
+/* link "./shim.c"; -- a C file of the package's own, compiled with it. A
+ * path below the package's directory: a package cannot reach into the tree
+ * of whoever imports it. */
+static void check_link_source(Token *kw, const char *path) {
+    size_t n = strlen(path);
+    if (n < 5 || strcmp(path + n - 2, ".c"))
+        parse_error(kw, "link: '%s' must name a C file, './name.c', or a "
+                        "library, 'name'", path);
+    for (const char *c = path + 2; *c; c++) {
+        if (!is_libname_char(*c) && *c != '/')
+            parse_error(kw,
+                        "link: invalid character '%c' in '%s' (only letters, "
+                        "digits, '_', '-', '.', '+' and '/' are allowed)",
+                        *c, path);
+        if (c[0] == '.' && c[1] == '.')
+            parse_error(kw, "link: '%s' must stay inside the package's "
+                            "directory", path);
+    }
+}
+
 /* link "name" ; -- appends '-lname' to the final linker invocation.
  * The name is restricted to a conservative charset since it flows
  * straight into a shell command line in main.c. */
@@ -2344,7 +2374,10 @@ static void parse_link(Parser *p, Program *prog) {
     Token *name = expect(p, T_STRING, "a library name string");
     if (!name->text[0])
         parse_error(kw, "link: library name must not be empty");
-    for (const char *c = name->text; *c; c++) {
+    int source = !strncmp(name->text, "./", 2);
+    if (source)
+        check_link_source(kw, name->text);
+    for (const char *c = name->text; *c && !source; c++) {
         if (!is_libname_char(*c))
             parse_error(kw,
                         "link: invalid character '%c' in library name "
@@ -2425,8 +2458,26 @@ Program *parse_program(Token *tokens, int ntokens) {
 
         if (check(&p, T_KW_EXTERN)) {
             advance(&p); /* 'extern' */
+            if (check(&p, T_KW_STRUCT) && !is_blocking) {
+                Token *kw = peek(&p);
+                Stmt *s = parse_struct_decl(&p, is_pub, 0);
+                if (s->as.struct_decl.ntparams || s->as.struct_decl.nlts)
+                    parse_error(kw, "an extern struct cannot have type or "
+                                    "lifetime parameters: C has neither");
+                if (!s->as.struct_decl.nfields)
+                    parse_error(kw, "extern struct '%s' has no fields; for a "
+                                    "C struct whose fields you do not need, "
+                                    "use rawptr",
+                                s->as.struct_decl.name);
+                s->as.struct_decl.is_extern = 1;
+                block_push(prog->main_body, s);
+                continue;
+            }
             if (!check(&p, T_KW_FN))
-                parse_error(peek(&p), "expected 'fn' after 'extern'");
+                parse_error(peek(&p),
+                            is_blocking
+                                ? "expected 'fn' after 'blocking extern'"
+                                : "expected 'fn' or 'struct' after 'extern'");
             FuncDecl *f = parse_fn_decl(&p, 1);
             f->is_pub = is_pub;
             f->is_blocking = is_blocking;
