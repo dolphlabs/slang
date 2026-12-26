@@ -244,7 +244,8 @@ Each phase ships by itself, with tests that fail before it.
   The entry checks cost a function that only recurses 3x (`fib(38)` 120 to
   355 ms), JSON and struct work nothing measurable.
 - [x] **5. `include` checks.** About 0.1 s a build for a file that has one.
-- [ ] **6. `slangc bind foo.h`,** which writes the declarations from a header.
+- [x] **6. `slangc bind foo.h`,** which writes the declarations from a header.
+  `sqlite3.h`: 280 functions, 23 structs and 509 constants in about a second.
 
 slang-analyser needs the new syntax in phases 1 to 5.
 
