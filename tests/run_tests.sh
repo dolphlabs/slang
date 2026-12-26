@@ -938,8 +938,9 @@ fi
 # sleeper, so workers slept and were woken again almost per request.
 # Measured 1115-1279 idle wakes for ~40300 waits on 4 and 8 CPUs, ~210 on
 # 2; before, 3017-3304 and ~2180. Budget: at most one idle wake per 25
-# waits on Linux, and one per 10 on Darwin (where kqueue turns round
-# trips around faster in ~2000-4400 worker polls vs Linux's ~960).
+# waits on Linux. An 8-core arm64 Mac varies far more: 2501-5921 over 16
+# runs, some beside other tests, and 7636-8704 without the spinning. Its
+# budget is between the two, one per 6.
 # Both epoll and kqueue spin with network checks.
 if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
     iw_line=$(SLANG_WORKERS=4 SLANG_SCHED_STAT=1 SLANG_REACTOR_STAT=1 \
@@ -948,7 +949,7 @@ if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
     iw_wakes=$(echo "$iw_line" | sed -n 's/.* idle_wakes=\([0-9]*\).*/\1/p')
     iw_parks=$(echo "$iw_line" | sed -n 's/.*slang-reactor-stat parks=\([0-9]*\).*/\1/p')
     iw_div=25
-    [ "$(uname -s)" = Darwin ] && iw_div=10
+    [ "$(uname -s)" = Darwin ] && iw_div=6
     if [ -z "$iw_wakes" ] || [ -z "$iw_parks" ]; then
         echo "FAIL idle wakes (no slang-sched-stat or slang-reactor-stat line: $iw_line)"
         fail=1
