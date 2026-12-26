@@ -9053,7 +9053,9 @@ consume the shim exactly like any other C library above.
   remaining reference lives in C memory is freed when its last slang
   reference goes, while C still holds it. Keep a live slang-side
   reference for as long as C may use any pointer it retains beyond the
-  call.
+  call. In particular, a temporary argument (`f("id-" + to_str(n))`, or
+  `f(bytes_ptr(make()), n)`) is freed as soon as the call returns: if C
+  keeps the pointer, put the value in a variable that outlives its use.
 - Callback function pointers — C calling back into slang — aren't
   supported yet.
 - **Safe OS-stack switching for `extern fn`.** A task's stack is moved
