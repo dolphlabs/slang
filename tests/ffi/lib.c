@@ -92,3 +92,11 @@ const char *sl_ffi_after(const char *s, int32_t n) {
 const char *sl_ffi_maybe_str(int32_t yes) {
     return yes ? "found" : NULL;
 }
+
+/* Reads its argument and keeps nothing (tests/ffi_args). */
+int32_t sl_ffi_str_len(const char *s) {
+    int32_t n = 0;
+    while (s[n])
+        n++;
+    return n;
+}

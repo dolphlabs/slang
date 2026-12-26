@@ -43,7 +43,7 @@ tests=${SANITIZE_TESTS:-"
     json_deep_nesting
     bytes_global
     stack_grow stack_grow_hoisted stack_grow_recursion big_frame
-    ffi ffi_stack ffi_str ffi_str_null
+    ffi ffi_stack ffi_args ffi_str ffi_str_null
 "}
 
 ASAN_OPTIONS="detect_stack_use_after_return=0:detect_leaks=0:abort_on_error=0:halt_on_error=1${ASAN_OPTIONS:+:$ASAN_OPTIONS}"

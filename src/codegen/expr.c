@@ -986,6 +986,27 @@ static int builtin_borrows_arg(const char *name, int i, const char *at) {
     return 0;
 }
 
+/* f(bytes_ptr(mk()), n) to an extern fn: the pointer is all the argument
+ * keeps, so the bytes mk() made are held in a temporary until the call
+ * returns, then released. They used to leak. NULL when `arg` is not that;
+ * otherwise the caller clears the returned node's c_tmp once `arg` is
+ * generated. */
+static Expr *hold_bytes_ptr(CG *cg, FuncSig *sig, Expr *arg, StrBuf *pre,
+                            StrBuf *post, int *uw_first) {
+    if (!sig->is_extern || arg->kind != EX_CALL || !arg->as.call.name ||
+        strcmp(arg->as.call.name, "bytes_ptr") || arg->as.call.nargs != 1)
+        return NULL;
+    Expr *b = arg->as.call.args[0];
+    if (!rc_is_tmp(cg, b, "bytes"))
+        return NULL;
+    char *tn = sequence_one(cg->tmp_id++, 0, ctype_of(cg, "bytes"),
+                            gen_expr(cg, b), pre);
+    sb_append(post, rc_tmp_release(cg, b, "bytes", tn));
+    uw_tmp_track(cg, pre, uw_first, b, "bytes", tn);
+    b->c_tmp = tn;
+    return b;
+}
+
 /* What runs after each argument of a call is read, the callee (`tail`)
  * included: effs[i] for argument i, effs[nargs] for the receiver. The
  * arguments passed by value are marked for it. */
@@ -1467,7 +1488,7 @@ have_sig:;
             TypeWrap tw = type_wrap(pt, &tw_in);
             free(tw_in);
             if (arg->kind != EX_STRING && expr_is_rc_fresh(cg, arg) &&
-                (!sig->is_extern || arg->hold) && tw != TW_OWN &&
+                tw != TW_OWN &&
                 (type_is_rc_managed(cg, pt) || type_is_rc_value(cg, pt))) {
                 has_rc_tmp = 1;
                 break;
@@ -1482,16 +1503,19 @@ have_sig:;
                                  &rc_epilogue, &uw_first);
         const char *saved = expect_push(cg, pt);
         const char *at = infer_type(cg, e->as.call.args[i]);
+        Expr *buf = hold_bytes_ptr(cg, sig, e->as.call.args[i], &prelude,
+                                   &rc_epilogue, &uw_first);
         char *a = gen_expr(cg, e->as.call.args[i]);
         if (held)
             held->c_tmp = NULL;
+        if (buf)
+            buf->c_tmp = NULL;
         cg->expect = saved;
         char *casted = maybe_cast(cg, pt, at, a);
         const char *ctype = ctype_of(cg, pt);
         names[i] = sequence_one(seq_id, i, ctype,
                                 casted, &prelude);
-        if ((!sig->is_extern || e->as.call.args[i]->hold) &&
-            e->as.call.args[i]->kind != EX_STRING &&
+        if (e->as.call.args[i]->kind != EX_STRING &&
             expr_is_rc_fresh(cg, e->as.call.args[i])) {
             char *tw_in = NULL;
             TypeWrap tw = type_wrap(pt, &tw_in);
@@ -1683,16 +1707,20 @@ char *gen_method(CG *cg, Expr *e) {
                                  &prelude, &rc_epilogue, &uw_first);
         const char *saved = expect_push(cg, pt);
         const char *at = infer_type(cg, e->as.method.args[i]);
+        Expr *buf = hold_bytes_ptr(cg, sig, e->as.method.args[i], &prelude,
+                                   &rc_epilogue, &uw_first);
         char *a = gen_expr(cg, e->as.method.args[i]);
         if (held)
             held->c_tmp = NULL;
+        if (buf)
+            buf->c_tmp = NULL;
         cg->expect = saved;
         names[i] = sequence_one(seq_id, i + 1, ctype_of(cg, pt),
                                 maybe_cast(cg, pt, at, a), &prelude);
         char *tw_in = NULL;
         TypeWrap tw = type_wrap(pt, &tw_in);
         free(tw_in);
-        if ((!sig->is_extern || e->as.method.args[i]->hold) && tw != TW_OWN)
+        if (tw != TW_OWN)
         {
             sb_append(&rc_epilogue,
                       rc_tmp_release(cg, e->as.method.args[i], pt, names[i]));
