@@ -1206,7 +1206,7 @@ void compute_mir(CG *cg, Package *pkgs, int npkgs, int main_index) {
     cg->cur_ret = NULL;
     cg->cur_pkg = pkgs[main_index].name;
     mir_push(cg, lower_fn(cg, pkgs[main_index].name, "main",
-                          pkgs[main_index].prog->main_body, NULL, NULL, 0));
+                          program_body(&pkgs[main_index]), NULL, NULL, 0));
     cg->in_function = 0;
 }
 

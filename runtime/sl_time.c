@@ -229,6 +229,8 @@ static void *sl_time_thread(void *arg) {
         }
         long long wait_ns = sl_time_sleepers
             ? sl_time_sleepers->sleep_deadline_ns - now_ns : -1;
+        if (SL_LIB_ENDING())
+            break;
         if (wait_ns < 0) {
             pthread_cond_wait(&sl_time_cond, &sl_time_mu); /* nothing
                 pending -- wait indefinitely for the next insert */
@@ -247,8 +249,17 @@ static void *sl_time_thread(void *arg) {
            clock and the list's own current head, never trusting the
            wake reason itself */
     }
-    return NULL; /* unreachable -- runs until process exit */
+    pthread_mutex_unlock(&sl_time_mu);
+    return NULL; /* only in a library that was stopped */
 }
+
+#ifdef SL_LIB
+static void sl_time_wake(void) {
+    pthread_mutex_lock(&sl_time_mu);
+    pthread_cond_signal(&sl_time_cond);
+    pthread_mutex_unlock(&sl_time_mu);
+}
+#endif
 
 /* Called once from main() (program.c), gated on 'time' being
  * imported at all. SIGTERM/SIGINT are blocked exactly
@@ -262,6 +273,10 @@ SL_API void sl_time_start(void) {
         fprintf(stderr, "slang: failed to start timer thread\n");
         exit(1);
     }
+    SL_LIB_TRACK(th);
+#ifdef SL_LIB
+    sl_lib_wake_timer = sl_time_wake;
+#endif
 }
 
 SL_API void sl_time_sleep(long long ns) {

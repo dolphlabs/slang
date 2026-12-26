@@ -233,7 +233,13 @@ const char *native_check(CG *cg, const char *pkg, const char *fname,
          !strcmp(fname, "lookup_txt_until")))
         cg->want_dns = 1;
     if (!strcmp(pkg, "proc") && !strcmp(fname, "shutdown_requested"))
+    {
+        if (codegen_lib())
+            cg_error(e->line, "a library leaves SIGINT and SIGTERM to the "
+                              "program that loaded it: proc.shutdown_requested "
+                              "is not available here");
         cg->want_shutdown = 1;
+    }
     if (!strcmp(pkg, "os") && (!strcmp(fname, "watch") || !strcmp(fname, "watch_next") || !strcmp(fname, "watch_close")))
         cg->want_fswatch = 1;
     if (!strcmp(pkg, "compress")) {

@@ -28,7 +28,7 @@ tests=${RACE_TESTS:-"
     sched_runnext sched_wakeup
     gc_stress json_deep_nesting bytes_global
     stack_grow_hoisted big_frame
-    ffi_blocking ffi_struct ffi_callback
+    ffi_blocking ffi_struct ffi_callback ffi_export
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -69,5 +69,6 @@ for name in $tests; do
     done
     if [ "$bad" -eq 0 ]; then echo "PASS $name ($runs runs)"; else fail=1; fi
 done
+tests/lib/run.sh --race || fail=1
 if [ "$fail" -ne 0 ]; then echo "race tests failed"; exit 1; fi
 echo "all race tests passed"

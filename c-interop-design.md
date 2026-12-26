@@ -203,7 +203,7 @@ void pricing_stop(void);      /* finish running calls, stop the threads */
 | `str` parameter | `const char *`, copied in |
 | `bytes` parameter | `const uint8_t *`, `size_t`, copied in |
 | `str` result | `char *`, freed with `pricing_free` |
-| `result[T, str]` | returns 0 or 1, with `out` and `err` parameters |
+| `result[T, str]` | returns 0 (ok) or 1 (error), with `out` and `err` parameters |
 
 - **Panics.** From a function returning `result`, a panic becomes the error.
   From any other, it prints and aborts: there is no honest value to return.
@@ -233,8 +233,10 @@ Each phase ships by itself, with tests that fail before it.
 - [x] **2. `extern struct`, fixed arrays, the `c` package, `link "./x.c"`.**
 - [x] **3. Callbacks:** entry functions, the waiting check, panics, foreign threads.
   7 ns a callback on a worker; a plain extern call is unchanged at 13.9 ns.
-- [ ] **4. Library output:** first the runtime without signal handlers, then
-  exports and the generated header.
+- [x] **4. Library output:** the runtime without signal handlers, exports and
+  the generated header. About 3 us a call from the host, which runs as a task.
+  The entry checks cost a function that only recurses 3x (`fib(38)` 120 to
+  355 ms), JSON and struct work nothing measurable.
 - [ ] **5. `include` checks.**
 - [ ] **6. `slangc bind foo.h`,** which writes the declarations from a header.
 

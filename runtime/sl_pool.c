@@ -1042,6 +1042,9 @@ static void *sl_worker_loop(void *arg) {
     sl_rt_unregister_thread(); /* this loop can only be left via
         shutdown, at which point this OS thread is about to exit for
         good: hand back its cycle buffer and allocation cache first. */
+#ifdef SL_LIB
+    sl_task_cache_free();
+#endif
     return NULL;
 }
 
@@ -2215,6 +2218,10 @@ static long sl_cgroup_cpu_limit(void) {
 }
 #endif
 
+#ifdef SL_LIB
+static void (*sl_lib_wake_timer)(void); /* sl_time.c, when used */
+#endif
+
 SL_API void sl_pool_start(void) {
     /* Writing to a socket whose peer has hung up raises SIGPIPE, and the
      * default disposition is to KILL THE PROCESS. For a server that is
@@ -2238,12 +2245,14 @@ SL_API void sl_pool_start(void) {
      * of the flag can never race the write. */
     sl_cpu_detect();
 
+#ifndef SL_LIB
     signal(SIGPIPE, SIG_IGN);
     sl_preempt_text_range_init();
     sl_rt_install_fatal_handlers();
     sl_sigquit_install();
     /* the main thread runs tasks too (sl_worker_run_loop(-1)) */
     sl_rt_install_altstack();
+#endif
 
     /* One worker per core the process may actually run on. Online cores
      * are the fallback, but under taskset or a container cpuset they
@@ -2286,7 +2295,9 @@ SL_API void sl_pool_start(void) {
     sl_pool_nworkers = n;
     /* This is main's own thread, which runs main's task and later joins
      * the pool (sl_worker_run_loop(-1)); its runnext slot is the last. */
+#ifndef SL_LIB /* there this is the host's, and never runs a task */
     sl_rt_runnext_idx = SL_RUNNEXT_SLOTS - 1;
+#endif
 
     for (long i = 0; i < n; i++) {
         if (sl_rt_thread_spawn(&sl_pool_workers[i], sl_worker_loop,
@@ -2295,6 +2306,30 @@ SL_API void sl_pool_start(void) {
             exit(1);
         }
     }
+#ifndef SL_LIB /* it preempts by signal; checkpoints yield without it */
     sl_preempt_ticker_start();
+#endif
 }
+
+#ifdef SL_LIB
+/* Ends every thread that runs tasks or wakes them. */
+static void sl_pool_stop(void) {
+    atomic_store_explicit(&sl_lib_ending, 1, memory_order_release);
+    sl_runq_shutdown(&sl_global_runq);
+    sl_rt_netbreak_fn brk = SL_NETBREAK_HOOK();
+    if (brk)
+        brk();
+    if (sl_lib_wake_timer)
+        sl_lib_wake_timer();
+    if (sl_rt_shutdown_hook)
+        sl_rt_shutdown_hook();
+    for (long i = 0; i < sl_pool_nworkers; i++) {
+        if (brk)
+            brk();
+        pthread_join(sl_pool_workers[i], NULL);
+    }
+    for (int i = 0; i < sl_lib_nthreads; i++)
+        pthread_join(sl_lib_threads[i], NULL);
+}
+#endif
 

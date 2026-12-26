@@ -551,6 +551,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             check_extern_ret_type(cg, sig->ret_slang, sig->line);
     }
     number_extern_variants(cg);
+    collect_exports(cg, pkgs, npkgs);
     /* After the imports are known, before any body is checked: a guard
      * whose else ends in die(..) must already know die never returns. */
     compute_noreturn(cg, pkgs, npkgs);
@@ -609,7 +610,7 @@ char *gen_const_init(Expr *e) {
 void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
     int any = 0;
     for (int i = 0; i < npkgs; i++) {
-        if (i == main_index)
+        if (i == main_index && !codegen_lib())
             continue; /* main pkg top-level lets are locals of main() */
         Package *p = &pkgs[i];
         Block *body = p->prog->main_body;
@@ -617,6 +618,10 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
             Stmt *s = body->stmts[j];
             if (s->kind == ST_STRUCT || s->kind == ST_ENUM || s->kind == ST_IMPL)
                 continue; /* handled by collect_decls */
+            if (s->kind != ST_LET && i == main_index)
+                cg_error(s->line, "a library has no top-level statements, only "
+                                  "'let' constants: nothing runs until C calls "
+                                  "one of its functions");
             if (s->kind != ST_LET)
                 cg_error(s->line,
                          "only 'let' declarations are allowed at top "
@@ -1938,11 +1943,11 @@ void emit_native_runtime(CG *cg) {
         !want_crypto && !want_sql && !want_regex && !want_os &&
         !want_io && !want_strings && !want_encoding && !want_compress &&
         !want_math && !want_unicode && !want_vec && !want_c &&
-        !cg->want_blocking && !cg->ncallbacks)
+        !cg->want_blocking && !cg->ncallbacks && !cg->nexports)
         return;
     if (cg->want_blocking)
         emit_runtime_file(cg, "sl_blocking.c");
-    if (cg->ncallbacks)
+    if (cg->ncallbacks || cg->nexports)
         emit_runtime_file(cg, "sl_callback.c");
     if (want_time)
         emit_runtime_file(cg, "sl_time.c");
@@ -2796,6 +2801,35 @@ static size_t dev_units_total_bytes(const DevUnits *du) {
     return total;
 }
 
+/* The program's types and functions, told to the runtime before it starts. */
+static void emit_register_program(CG *cg) {
+    emit_line(cg, "    sl_rt_register_thread();");
+    emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
+    emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
+              cg->structs.count + 7);
+    emit_elem_ops_register(cg);
+    if (!cg->collect_errors) {
+        emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");
+        emit_line(cg,
+                  "    sl_prof_nsyms = sizeof(sl_rt_fn_syms) / "
+                  "sizeof(sl_rt_fn_syms[0]);");
+    }
+}
+
+/* A library's main(): the first call into it runs this, and no task of its
+ * own follows (sl_lib_enter, runtime/sl_callback.c). */
+static void emit_lib_boot(CG *cg) {
+    emit_line(cg, "static void sl_lib_boot(void) {");
+    emit_layout_check(cg);
+    emit_register_program(cg);
+    emit_line(cg, "    sl_pool_start();");
+    if (want_pkg(cg, "time"))
+        emit_line(cg, "    sl_time_start();");
+    if (needs_reactor(cg))
+        emit_line(cg, "    sl_reactor_start();");
+    emit_line(cg, "}");
+}
+
 static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
                                        int main_index) {
     cg->prog_c_start = (cg->split_emit_mode == 3 && cg->dev_units)
@@ -2807,6 +2841,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
 
     gen_prototypes(cg, pkgs, npkgs);
     emit_callbacks(cg);
+    emit_exports(cg);
 
     emit_spawn_trampolines(cg);
 
@@ -2858,7 +2893,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
     emit_line(cg, "    (void)_sl_unused_arg;");
     emit_line(cg, "    sl_task *_sl_self = NULL; (void)_sl_self;");
     cg->cur_fn_arena_mark = -1;
-    gen_main_body_checked(cg, pkgs[main_index].prog->main_body);
+    gen_main_body_checked(cg, program_body(&pkgs[main_index]));
     emit_scope_drops(cg, 0);
     if (g_mem_verify) {
         emit_line(cg, "    sl_rt_verify_wait(2000000000LL);");
@@ -2965,6 +3000,11 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "");
     }
     emit_elem_ops_decl(cg);
+    if (codegen_lib()) {
+        emit_lib_boot(cg);
+        emit_elem_ops_table(cg);
+        return;
+    }
     emit_line(cg, "int main(int argc, char **argv) {");
     emit_layout_check(cg);
     if (want_pkg(cg, "proc")) {
@@ -3008,17 +3048,7 @@ static void emit_program_body_and_main(CG *cg, Package *pkgs, int npkgs,
         emit_line(cg, "    sigaddset(&sl_rt_sigmask, SIGINT);");
         emit_line(cg, "    pthread_sigmask(SIG_BLOCK, &sl_rt_sigmask, NULL);");
     }
-    emit_line(cg, "    sl_rt_register_thread();");
-    emit_line(cg, "    sl_rc_set_empty_bytes(&sl_bytes_empty);");
-    emit_line(cg, "    sl_rc_register_types(sl_tritier_type_table, %d);",
-              cg->structs.count + 7);
-    emit_elem_ops_register(cg);
-    if (!cg->collect_errors) {
-        emit_line(cg, "    sl_prof_syms = sl_rt_fn_syms;");
-        emit_line(cg,
-                  "    sl_prof_nsyms = sizeof(sl_rt_fn_syms) / "
-                  "sizeof(sl_rt_fn_syms[0]);");
-    }
+    emit_register_program(cg);
     /* Pool must exist before anything can be submitted to it, and
      * nothing is submitted before user code (which might 'spawn')
      * starts running below. */
@@ -3369,7 +3399,8 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
     memset(cg, 0, sizeof(CG));
     cg->cur_pkg = pkgs[main_index].name;
     cg->main_pkg = pkgs[main_index].name;
-    cg->main_body = pkgs[main_index].prog ? pkgs[main_index].prog->main_body
+    cg->main_body = pkgs[main_index].prog && !codegen_lib()
+                        ? pkgs[main_index].prog->main_body
                                           : NULL;
 
     /* record which packages are compiler-provided natives */
@@ -3413,6 +3444,7 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
     if (diag_count())
         exit(1); /* every error found was reported by cg_error */
     check_callbacks(cg);
+    check_exports(cg);
     cg->dry_done = 1;
 
     /* The analysis passes run here, after the dry run and before the
@@ -3527,6 +3559,8 @@ void codegen_program(Package *pkgs, int npkgs, int main_index,
     out->data[0] = '\0';
     cg.out = out;
     gen_whole_program(&cg, pkgs, npkgs, main_index);
+    if (codegen_lib())
+        lib_header(&cg);
     codegen_finish(&cg, out, out_want_tls, out_want_dns, out_want_crypto,
                    out_want_sql, out_want_compress, out_want_fswatch);
 }

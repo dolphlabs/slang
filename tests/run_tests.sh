@@ -2257,6 +2257,9 @@ if [ "$warned" -eq 0 ]; then
     echo "PASS generated C is warning-free"
 fi
 
+echo "--- libraries for C, Python and Go (--lib) ---"
+tests/lib/run.sh || fail=1
+
 if [ "$fail" -ne 0 ]; then
     echo "some tests failed"
     exit 1
