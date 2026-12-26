@@ -1,0 +1,1 @@
+extern fn 'strcmp' has 1 parameter, but C's has 2

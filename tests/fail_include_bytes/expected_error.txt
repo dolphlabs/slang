@@ -1,0 +1,1 @@
+parameter 'data' is bytes, which C gets as slang's own object, but in C it is 'const void *': write rawptr, and pass bytes_ptr(b)

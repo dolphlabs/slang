@@ -1,0 +1,1 @@
+extern fn 'strlen': the result is i32, but in C it is 'size_t': write int or u64

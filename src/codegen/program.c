@@ -167,6 +167,26 @@ void sig_register_raw(CG *cg, Package *p, FuncDecl *f,
     f->sig_idx = cg->sigs.count;
 }
 
+/* The value of `c:"..."` in a tag, or NULL. */
+char *struct_tag_c(const char *tag) {
+    for (const char *p = tag; p && *p; p++) {
+        if (*p == '"') { /* the value of another key */
+            p = strchr(p + 1, '"');
+            if (!p)
+                return NULL;
+            continue;
+        }
+        if ((p == tag || isspace((unsigned char)p[-1])) &&
+            !strncmp(p, "c:\"", 3)) {
+            const char *end = strchr(p + 3, '"');
+            return end && end > p + 3
+                       ? xasprintf("%.*s", (int)(end - p - 3), p + 3)
+                       : NULL;
+        }
+    }
+    return NULL;
+}
+
 /* Parse Go-style struct field tags (`json:"wire,omitempty"`, `json:"-"`,
  * `json:"-,"`, plus ignored non-json key:"val" pairs) and reject
  * malformed syntax, unknown options, or colliding wire names. */
@@ -426,6 +446,15 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
             sd->is_pub = s->as.struct_decl.is_pub;
             sd->is_gc = s->as.struct_decl.is_gc;
             sd->is_extern = s->as.struct_decl.is_extern;
+            if (sd->is_extern) {
+                sd->cname = struct_tag_c(s->as.struct_decl.ctag);
+                if (s->as.struct_decl.ctag && !sd->cname)
+                    cg_error(s->line, "extern struct '%s': its tag gives its "
+                                      "name in C, as in `c:\"struct tm\"`",
+                             sd->name);
+                if (!sd->cname)
+                    sd->cname = sd->name;
+            }
             sd->fields = s->as.struct_decl.fields;
             sd->ftypes = (const char **)s->as.struct_decl.ftypes;
             sd->ftags = s->as.struct_decl.ftags;
@@ -552,6 +581,7 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
     }
     number_extern_variants(cg);
     collect_exports(cg, pkgs, npkgs);
+    check_includes(cg, pkgs, npkgs);
     /* After the imports are known, before any body is checked: a guard
      * whose else ends in die(..) must already know die never returns. */
     compute_noreturn(cg, pkgs, npkgs);

@@ -44,6 +44,7 @@ typedef struct {
     int is_pub;
     int is_gc;
     int is_extern;       /* 'extern struct': C's layout, C field types */
+    char *cname;         /* and its name in C, "struct tm" */
     int type_id;         /* 1-based index into sl_tritier_type_table[] */
     int is_cyclic;       /* 1 if reachable from itself in the type graph */
     char **fields;
@@ -842,6 +843,8 @@ void collect_exports(CG *cg, Package *pkgs, int npkgs);
 void check_exports(CG *cg);
 void emit_exports(CG *cg);
 void lib_header(CG *cg);
+char *struct_tag_c(const char *tag);
+void check_includes(CG *cg, Package *pkgs, int npkgs);
 
 char *fn_type_of_sig(CG *cg, FuncSig *sig);
 const char *fn_var_type(CG *cg, const char *name);

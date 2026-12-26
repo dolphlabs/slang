@@ -1,0 +1,1 @@
+extern fn 'strlenn' is not declared in string.h

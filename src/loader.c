@@ -202,6 +202,12 @@ static void merge_program(Package *pkg, Program *src, const char *fname) {
         dst->link_libs[dst->nlinks++] = src->link_libs[i];
     }
 
+    for (int i = 0; i < src->nincludes; i++) {
+        dst->includes = (Include *)xrealloc(
+            dst->includes, (size_t)(dst->nincludes + 1) * sizeof(Include));
+        dst->includes[dst->nincludes++] = src->includes[i];
+    }
+
     /* top-level statements concatenate in deterministic file order */
     Block *d = dst->main_body;
     Block *s = src->main_body;

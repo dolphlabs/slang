@@ -348,6 +348,7 @@ struct Stmt {
             char **ftags;
             int nfields;
             int is_extern; /* 'extern struct' */
+            char *ctag;    /* its tag: `c:"struct tm"` */
             char **lts;
             int nlts;
             char **tparams; /* type parameters: struct Box[T, U] */
@@ -408,6 +409,13 @@ struct FuncDecl {
     int ntparams;
 };
 
+/* include "x.h": what its file declares extern is checked against it */
+typedef struct {
+    char *name;
+    const char *file;
+    int line;
+} Include;
+
 typedef struct {
     FuncDecl **funcs;
     int nfuncs;
@@ -420,6 +428,8 @@ typedef struct {
     char **link_libs;   /* 'link "name"' statements, in order */
     int nlinks;
     int lcap;
+    Include *includes;  /* 'include "x.h"' statements */
+    int nincludes;
 } Program;
 
 #endif /* SLANG_AST_H */
