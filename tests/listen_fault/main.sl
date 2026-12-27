@@ -15,21 +15,15 @@ fn die(msg: str) {
 }
 
 fn run() {
-    // Ephemeral would defeat the point: two listens must contend for
-    // the SAME port, so it has to be a fixed one. Picked high and
-    // odd-looking to avoid colliding with anything real on the box.
-    let port = 47813;
-
-    let a = link_listen(port);
-    guard let _ln = a else let e = err_of(a) {
-        // Someone else already holds it: the test cannot run, but the
-        // message it printed is itself the thing under test, so show it
-        // rather than pretending to pass.
-        die("could not take the port at all: " + to_str(e));
+    // The system picks the first port, as a fixed one may be some other
+    // program's. The second listen asks for the same one.
+    let a = link_listen(0);
+    guard let ln = a else let e = err_of(a) {
+        die("could not take a port at all: " + to_str(e));
         return;
     }
 
-    let b = link_listen(port);
+    let b = link_listen(ln.port());
     guard let _ln2 = b else let e2 = err_of(b) {
         let msg = to_str(e2);
         // The operation must be named, and the reason must be the OS's

@@ -78,13 +78,14 @@ fn server(lfd: int, done: chan[str]) {
     net.close(c);
 }
 
-let PORT = 54911;
-let lr = net.listen(PORT);
+// A free port: a fixed one may be some other program's.
+let lr = net.listen(0);
 guard let lfd = lr else let e = err_of(lr) { panic(e); }
+let port = net.port(lfd) ?? -1;
 let done: chan[str] = make_chan(1);
 spawn server(lfd as int, done);
 
-let o = nats.options("nats://127.0.0.1:" + to_str(PORT));
+let o = nats.options("nats://127.0.0.1:" + to_str(port));
 o.reconnect_wait = 40000000;
 let cr = nats.connect_with(o, soon());
 guard let nc = cr else let e = err_of(cr) { panic(e); }
