@@ -965,67 +965,114 @@ static int struct_index_of(CG *cg, const char *canon) {
     return -1;
 }
 
-static int type_reaches_struct(CG *cg, const char *t, int target, uint8_t *vis);
+/* What a walk over the types a type holds references to is looking for:
+ * the struct at index `idx` (-1 for none), or a list or map with slots of
+ * type `elem` (NULL for none). Each struct and enum is entered once: an
+ * enum can hold itself through a list (enum J { List([J]) }), and a walk
+ * that did not remember it never ended. */
+typedef struct {
+    int idx;
+    const char *elem;
+    uint8_t *structs_seen, *enums_seen;
+} TypeReach;
 
-static int struct_fields_reach(CG *cg, StructDef *sd, int target, uint8_t *vis) {
+static int type_reaches(CG *cg, const char *t, TypeReach *r);
+
+static int struct_fields_reach(CG *cg, StructDef *sd, TypeReach *r) {
     for (int i = 0; i < sd->nfields; i++) {
-        if (type_reaches_struct(cg, sd->ftypes[i], target, vis))
+        if (type_reaches(cg, sd->ftypes[i], r))
             return 1;
     }
     return 0;
 }
 
-static int type_reaches_struct(CG *cg, const char *t, int target, uint8_t *vis) {
+static int type_reaches(CG *cg, const char *t, TypeReach *r) {
     if (!t || !t[0]) return 0;
     if (is_opt(t))
-        return type_reaches_struct(cg, opt_inner(t), target, vis);
+        return type_reaches(cg, opt_inner(t), r);
     if (is_result(t)) {
         char *tv, *te;
         result_te(t, &tv, &te);
-        return type_reaches_struct(cg, tv, target, vis) ||
-               type_reaches_struct(cg, te, target, vis);
+        return type_reaches(cg, tv, r) || type_reaches(cg, te, r);
     }
-    if (is_arr(t))
-        return type_reaches_struct(cg, arr_elem(t), target, vis);
+    if (is_arr(t)) {
+        const char *e = arr_elem(t);
+        return (r->elem && !strcmp(e, r->elem)) || type_reaches(cg, e, r);
+    }
     if (is_map(t)) {
         char *tk, *tv;
         map_kv(t, &tk, &tv);
-        return type_reaches_struct(cg, tk, target, vis) ||
-               type_reaches_struct(cg, tv, target, vis);
+        if (r->elem && (!strcmp(tk, r->elem) || !strcmp(tv, r->elem)))
+            return 1;
+        return type_reaches(cg, tk, r) || type_reaches(cg, tv, r);
     }
     if (is_tagged_enum(cg, t)) {
         EnumDef *ed = enum_find_canon(cg, t);
-        if (ed) {
-            for (int v = 0; v < ed->nvariants; v++) {
-                for (int f = 0; f < ed->v_ntypes[v]; f++) {
-                    if (type_reaches_struct(cg, ed->v_types[v][f], target, vis))
-                        return 1;
-                }
+        if (!ed) return 0;
+        int ei = (int)(ed - cg->enums.items);
+        if (r->enums_seen[ei]) return 0;
+        r->enums_seen[ei] = 1;
+        for (int v = 0; v < ed->nvariants; v++) {
+            for (int f = 0; f < ed->v_ntypes[v]; f++) {
+                if (type_reaches(cg, ed->v_types[v][f], r))
+                    return 1;
             }
         }
         return 0;
     }
     int idx = struct_index_of(cg, t);
     if (idx < 0) return 0;
-    if (idx == target) return 1;
-    if (vis[idx]) return 0;
-    vis[idx] = 1;
-    return struct_fields_reach(cg, cg->structs.items[idx], target, vis);
+    if (idx == r->idx) return 1;
+    if (r->structs_seen[idx]) return 0;
+    r->structs_seen[idx] = 1;
+    return struct_fields_reach(cg, cg->structs.items[idx], r);
+}
+
+static void type_reach_reset(CG *cg, TypeReach *r) {
+    memset(r->structs_seen, 0, (size_t)cg->structs.count + 1);
+    memset(r->enums_seen, 0, (size_t)cg->enums.count + 1);
+}
+
+static void type_reach_init(CG *cg, TypeReach *r) {
+    r->idx = -1;
+    r->elem = NULL;
+    r->structs_seen = (uint8_t *)xmalloc((size_t)cg->structs.count + 1);
+    r->enums_seen = (uint8_t *)xmalloc((size_t)cg->enums.count + 1);
+    type_reach_reset(cg, r);
+}
+
+static void type_reach_free(TypeReach *r) {
+    free(r->structs_seen);
+    free(r->enums_seen);
+}
+
+/* Can a list or map with slots of type `t` be part of a reference cycle:
+ * does a value of type t lead back to a list or map of t? Such a container
+ * is made with SL_HDR_CYCLIC, as a struct of a cyclic type is. */
+int elem_reaches_own_container(CG *cg, const char *t) {
+    TypeReach r;
+    type_reach_init(cg, &r);
+    r.elem = t;
+    int yes = type_reaches(cg, t, &r);
+    type_reach_free(&r);
+    return yes;
 }
 
 static void compute_struct_cycles(CG *cg) {
     int n = cg->structs.count;
-    uint8_t *vis = n > 0 ? (uint8_t *)xmalloc((size_t)n) : NULL;
+    TypeReach r;
+    type_reach_init(cg, &r);
     for (int i = 0; i < n; i++) {
         StructDef *sd = cg->structs.items[i];
         sd->type_id = 7 + i; /* SL_TID_USER_BASE + i */
         sd->is_cyclic = 0;
         if (!sd->is_gc) continue;
-        memset(vis, 0, (size_t)n);
-        if (struct_fields_reach(cg, sd, i, vis))
+        type_reach_reset(cg, &r);
+        r.idx = i;
+        if (struct_fields_reach(cg, sd, &r))
             sd->is_cyclic = 1;
     }
-    free(vis);
+    type_reach_free(&r);
 }
 
 static int type_has_rc_fields(CG *cg, const char *t);
@@ -1369,8 +1416,9 @@ void emit_elem_ops_table(CG *cg) {
         for (int i = 0; i < cg->n_elem_val; i++) {
             char *name = c_string_literal(cg->elem_val_types[i]);
             emit_line(cg, "{ sl_eop%d_drop, sl_eop%d_share, sl_eop%d_retain, "
-                          "sl_eop%d_visit, (uint32_t)sizeof(%s), %s },",
-                      i, i, i, i, ctype_of(cg, cg->elem_val_types[i]), name);
+                          "sl_eop%d_visit, (uint32_t)sizeof(%s), %d, %s },",
+                      i, i, i, i, ctype_of(cg, cg->elem_val_types[i]),
+                      elem_in_cycle(cg, cg->elem_val_types[i]), name);
         }
         cg->indent--;
         emit_line(cg, "};");

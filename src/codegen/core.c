@@ -38,7 +38,7 @@ void cg_lookup_reset(CG *cg) {
      * append will be followed by asks whose answers depend on it. */
     CGCache *caches[] = {&cg->struct_map,     &cg->sig_map,  &cg->method_map,
                          &cg->drop_map,       &cg->copy_map, &cg->gc_ptr_map,
-                         &cg->gc_roots_map,   &cg->import_map,
+                         &cg->gc_roots_map,   &cg->elem_cycle_map, &cg->import_map,
                          &cg->struct_pkg_map, &cg->glob_map};
     for (int i = 0; i < (int)(sizeof(caches) / sizeof(caches[0])); i++)
         cg_cache_clear_one(caches[i]);
@@ -1402,8 +1402,20 @@ char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
                      sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
 }
 
+/* elem_reaches_own_container, remembered per type: asked for every list and
+ * map the program makes. */
+int elem_in_cycle(CG *cg, const char *t) {
+    void *hit = sv_get(&cg->elem_cycle_map, t);
+    if (hit)
+        return hit == SV_YES;
+    int yes = elem_reaches_own_container(cg, t);
+    sv_put(&cg->elem_cycle_map, t, yes ? SV_YES : SV_NO);
+    return yes;
+}
+
 /* The element kind a list, map, chan or join is built with for its slots
  * (runtime/sl_containers.c, sl_slot_op): SL_ELEM_RC (3) for an RC pointer,
+ * or SL_ELEM_RC_CYCLIC (4) when a list or map of them can be in a cycle,
  * SL_ELEM_VAL + i for an RC value, which the program's element table
  * drops and shares. Every other slot holds nothing to retain or drop: 1
  * (a type type_has_gc_roots names), SL_ELEM_NOPTR (2) when provably
@@ -1411,7 +1423,7 @@ char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
  * apart from when the tracing collector scanned them differently. */
 int elem_trace_flag(CG *cg, const char *t) {
     if (type_is_rc_managed(cg, t))
-        return 3; /* SL_ELEM_RC */
+        return elem_in_cycle(cg, t) ? 4 : 3; /* SL_ELEM_RC_CYCLIC, SL_ELEM_RC */
     if (type_is_rc_value(cg, t))
         return elem_val_kind(cg, t);
     if (type_has_gc_roots(cg, t))

@@ -470,6 +470,7 @@ struct CG {
     CGCache drop_map;       /* type spelling -> type_needs_drop result            */
     CGCache copy_map;       /* type spelling -> type_is_copy result               */
     CGCache gc_ptr_map;     /* type spelling -> type_is_gc_ptr result             */
+    CGCache elem_cycle_map; /* type spelling -> elem_in_cycle result              */
     CGCache gc_roots_map;   /* type spelling -> type_has_gc_roots result          */
     CGCache import_map;     /* cur_pkg/alias -> target pkg   (import_try)         */
     CGCache struct_pkg_map; /* pkg/name      -> StructDef *  (struct_find_in_pkg) */
@@ -875,6 +876,8 @@ int type_is_gc_ptr(CG *cg, const char *t);
 int type_has_gc_roots(CG *cg, const char *t);
 int type_is_pointer_free(CG *cg, const char *t);
 int elem_trace_flag(CG *cg, const char *t);
+int elem_in_cycle(CG *cg, const char *t);
+int elem_reaches_own_container(CG *cg, const char *t);
 char *gc_struct_alloc_expr(CG *cg, StructDef *sd);
 void emit_elem_ops_decl(CG *cg);
 void emit_elem_ops_table(CG *cg);
