@@ -5,7 +5,11 @@
 //   slangc bench/gc/shared_pause/main.sl -o /tmp/sp
 //   SLANG_SHARED_CYCLES=0 /tmp/sp
 //   SLANG_SHARED_CYCLES=1 SLANG_SHARED_CYCLES_AT=1 /tmp/sp
+//
+// The collector keeps one core busy, and any busy thread makes a timer late
+// now and then. BUSY=1 has a plain task keep one busy, to compare with.
 
+import "proc";
 import "sort";
 import "time";
 
@@ -53,6 +57,18 @@ fn relink(w: World, stop: chan[bool]) -> int {
     return n;
 }
 
+fn burn(stop: chan[bool]) -> int {
+    let x = 1;
+    while true {
+        for i in 0..1000000 { x = (x * 1103515245 + 12345) % 2147483648; }
+        select {
+            case let y = chan_recv(stop) { return x; }
+            default { x += 1; }
+        }
+    }
+    return x;
+}
+
 fn late(ticks: int) -> [int] {
     let out: [int] = [];
     for i in 0..ticks {
@@ -64,13 +80,13 @@ fn late(ticks: int) -> [int] {
 }
 
 let w = World { mu: make_mutex(), root: build(100000) };
-let stop: chan[bool] = make_chan(2);
+let stop: chan[bool] = make_chan(3);
 let a = spawn relink(w, stop);
 let b = spawn relink(w, stop);
+if (proc.getenv("BUSY") ?? "") == "1" { spawn burn(stop); }
 let t = spawn late(1000);
 let us = join_wait(t) ?? [0];
-chan_send(stop, true);
-chan_send(stop, true);
+for i in 0..3 { chan_send(stop, true); }
 let n = (join_wait(a) ?? 0) + (join_wait(b) ?? 0);
 let over = 0;
 for v in us { if v > 1000 { over += 1; } }
