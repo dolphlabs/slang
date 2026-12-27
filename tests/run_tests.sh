@@ -829,13 +829,13 @@ done
 [ "$tt_bad" -eq 0 ] && echo "PASS Tri-Tier Scope-Owned memory verification"
 
 # ---- shared cycles -----------------------------------------------------------
-# The collector of cycles among objects tasks share (runtime/sl_scc.c). With
-# it on, nothing may be left at exit, however often it runs, in one unit or
+# The collector of cycles among objects tasks share (runtime/sl_scc.c).
+# Nothing may be left at exit, however often it runs, in one unit or
 # split (--dev); and a program that makes cycles without end stays small.
-echo "--- shared cycles (SLANG_SHARED_CYCLES=1) ---"
+echo "--- shared cycles ---"
 sc_bad=0
 sc_run() { # what, test, environment: clean, and the right output
-    if ! env SLANG_SHARED_CYCLES=1 $3 timeout 120 /tmp/sl_sc >/tmp/sl_sc.out 2>/tmp/sl_sc.err </dev/null ||
+    if ! env $3 timeout 120 /tmp/sl_sc >/tmp/sl_sc.out 2>/tmp/sl_sc.err </dev/null ||
        ! diff -q "tests/$2/expected.txt" /tmp/sl_sc.out >/dev/null; then
         echo "FAIL shared cycles $2 ($1)"
         head -5 /tmp/sl_sc.out /tmp/sl_sc.err
@@ -1555,9 +1555,8 @@ done
 # --dev --mem-verify: the end of main calls runtime functions nothing else
 # does, and one was missing from the declarations a dev build's units get
 # (extract_dev_decls), so no program compiled. Clean programs must pass and a
-# leak must still fail. The leak is a cycle between shared objects, which
-# nothing collects yet (mem-roadmap.md, item 5); once it is, leak some other
-# way here.
+# leak must still fail. The leak is a cycle between shared objects, with the
+# collector of those turned off.
 for name in rc_leak_paths rc_orc_cycles rc_panic_unwind pkg_runtime_names; do
     if ! ./slangc "tests/$name/main.sl" --dev --mem-verify --run \
             >/dev/null 2>/tmp/sl_dev_mv.err </dev/null; then
@@ -1583,7 +1582,7 @@ let ch: chan[Node] = make_chan(1);
 send(ch);
 let _r = chan_recv(ch);
 SLEOF
-if ./slangc "$mv_dir/main.sl" --dev --mem-verify --run >/dev/null 2>"$mv_dir/err" ||
+if SLANG_SHARED_CYCLES=0 ./slangc "$mv_dir/main.sl" --dev --mem-verify --run >/dev/null 2>"$mv_dir/err" ||
    ! grep -q 'slang-mem-verify FAIL: live=2 ' "$mv_dir/err"; then
     echo "FAIL dev build with --mem-verify does not report a leak"
     tail -3 "$mv_dir/err"

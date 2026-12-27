@@ -488,3 +488,5 @@ println("ok");
   No top-level statements in a library; C frees strings with `x_free`.
 - A plain `struct` holding itself through `opt` or `result` is rejected
   (both are held by value): make it a `gc struct Node { next: opt[Node] }`.
+- Reference cycles are freed, including among objects tasks share and through
+  a channel's queue. There are no weak references, and none are needed.

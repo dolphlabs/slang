@@ -128,6 +128,11 @@ Every allocation is statically routed by `slangc`'s escape analysis
   analysis tags only potentially cyclic types with `SL_HDR_CYCLIC`;
   acyclic types pay zero cycle-collector overhead, while cyclic graphs are
   reclaimed per-task via Bacon-Rajan trial deletion.
+- **Shared cycles (`runtime/sl_scc.c`):** Cycles among objects that tasks
+  share, including those through a channel's queue or a `join`'s result, are
+  freed by a collector on a thread of its own, while the program runs. A
+  program with no type that can be in a cycle has neither the thread nor the
+  checks. `shared-cycles-design.md` has the algorithm and why it is safe.
 - **Source Compatibility:** `gc struct` remains accepted as an alias for
   heap-owned reference structs so all existing Slang code compiles unchanged.
 - **Panics:** a panic frees what the functions it leaves were holding.

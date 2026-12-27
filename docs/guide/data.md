@@ -147,9 +147,9 @@ older than slang's current memory model: it dates from when the heap was
 managed by a tracing garbage collector. The name stays because what it
 marks has not changed: a value that lives on the heap and is shared by
 reference, where a plain `struct` is copied. What manages that heap is now
-reference counting, with a cycle collector for the reference loops
-counting alone cannot free; nothing is traced and there are no collection
-pauses.
+reference counting, with cycle collectors for the reference loops counting
+alone cannot free, whether one task holds them or several share them. The
+program is never stopped for a collection.
 
 A reference into a `gc struct` borrows the variable that names it, since
 that variable is what keeps the object: while the reference is in use, the

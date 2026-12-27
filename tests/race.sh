@@ -39,9 +39,8 @@ export TSAN_OPTIONS
 
 # The collector of shared cycles, running nearly all the time
 # (runtime/sl_scc.c): it reads objects while other tasks change them.
-SLANG_SHARED_CYCLES=1
 SLANG_SHARED_CYCLES_AT=4
-export SLANG_SHARED_CYCLES SLANG_SHARED_CYCLES_AT
+export SLANG_SHARED_CYCLES_AT
 
 # tests/ffi* link the C fixture library, as in run_tests.sh.
 if ! cc -std=c11 -O2 -c tests/ffi/lib.c -o "$work/lib.o" ||

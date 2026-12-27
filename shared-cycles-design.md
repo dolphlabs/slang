@@ -334,7 +334,7 @@ Each is a pull request of its own.
 - [x] **4. Stress it:** tasks changing one shared graph under a mutex, and
   passing its nodes through channels, while collections run all the time, for
   10 minutes each under `--asan` and `--race`, on x86_64 and arm64.
-- [ ] **5. On by default,** with the README, `llms-small.md` and the comments
+- [x] **5. On by default,** with the README, `llms-small.md` and the comments
   in `sl_orc.c` updated.
 
 **Done when:**

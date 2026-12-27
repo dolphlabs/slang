@@ -17,7 +17,7 @@
  *          so is all it reaches; the rest is garbage
  *   free   the garbage, and let go of the others
  *
- * Off unless SLANG_SHARED_CYCLES=1. SLANG_SHARED_CYCLES_AT=n collects every
+ * SLANG_SHARED_CYCLES=0 turns it off. SLANG_SHARED_CYCLES_AT=n collects every
  * n suspects however little that frees, for the tests that want collections
  * running all the time. */
 
@@ -551,7 +551,7 @@ SL_API void sl_scc_drain(void) {
 /* Before any task runs (sl_pool_start). */
 static void sl_scc_start(void) {
     const char *e = getenv("SLANG_SHARED_CYCLES");
-    if (!SL_ANY_TRACED || !e || strcmp(e, "1") != 0)
+    if (!SL_ANY_TRACED || (e && strcmp(e, "0") == 0))
         return;
     const char *at = getenv("SLANG_SHARED_CYCLES_AT");
     if (at && atol(at) > 0) {
