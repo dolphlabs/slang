@@ -5,6 +5,14 @@
 # To see what is left and where it was allocated, run the test's
 # --mem-verify build with SLANG_MEM_TRACE=1. Format: name <spaces> reason
 #
-# Empty: a panic in a spawned task or a protected call drops what the
+# A panic in a spawned task or a protected call drops what the
 # frames it leaves own (sl_uw_unwind), so the tests that panic on purpose
 # end clean too. A panic in the main task ends the process.
+#
+# These hold reference cycles among objects tasks share, which nothing
+# collects yet. The shared collector (shared-cycles-design.md) must end
+# each of them clean: remove its line then.
+rc_shared_cycle_objects  shared cycles are not collected yet
+rc_shared_cycle_context  shared cycles are not collected yet
+rc_shared_cycle_chan     shared cycles are not collected yet
+rc_shared_cycle_join     shared cycles are not collected yet
