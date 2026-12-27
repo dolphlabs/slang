@@ -9,10 +9,14 @@
 # frames it leaves own (sl_uw_unwind), so the tests that panic on purpose
 # end clean too. A panic in the main task ends the process.
 #
-# These hold reference cycles among objects tasks share, which nothing
-# collects yet. The shared collector (shared-cycles-design.md) must end
-# each of them clean: remove its line then.
-rc_shared_cycle_objects  shared cycles are not collected yet
-rc_shared_cycle_context  shared cycles are not collected yet
-rc_shared_cycle_chan     shared cycles are not collected yet
-rc_shared_cycle_join     shared cycles are not collected yet
+# These hold reference cycles among objects tasks share. The collector for
+# them (runtime/sl_scc.c) is off unless SLANG_SHARED_CYCLES=1 is set; with it
+# on, each ends clean (tests/run_tests.sh, "shared cycles"). Once it is on by
+# default, remove these lines.
+rc_shared_cycle_objects  shared cycles are not collected by default
+rc_shared_cycle_context  shared cycles are not collected by default
+rc_shared_cycle_chan     shared cycles are not collected by default
+rc_shared_cycle_join     shared cycles are not collected by default
+rc_shared_cycle_stress   shared cycles are not collected by default
+rc_shared_cycle_steady   shared cycles are not collected by default
+rc_orc_empty_bytes       shared cycles are not collected by default

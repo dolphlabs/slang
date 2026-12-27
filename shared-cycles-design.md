@@ -58,7 +58,9 @@ lowers the count.
 
 ## The algorithm
 
-One collection runs at a time, as an ordinary task that can be preempted.
+One collection runs at a time, on a thread of its own (`runtime/sl_scc.c`). A
+program whose tasks never pause still gets collected, and a long walk takes no
+worker away from them.
 
 1. **Suspects.** When a release leaves a shared object of a cyclic type above
    zero, the object goes on the suspect list, once. This is the only event
@@ -211,9 +213,12 @@ channel would cost the per-task collector work for cycles it can never find.
   each collection freed, as the per-task collector's does.
 - Once more at exit under `--mem-verify`, before live blocks are counted, and
   in `<name>_stop` for a library.
-- A walk that reaches 100,000 objects gives up and lets go of everything. The
-  limit doubles for the next try, so a large live graph is not walked over and
-  over.
+- A walk has no size limit. A walk that finds mostly live objects raises the
+  trigger by half, so a large live graph is not walked over and over.
+
+While a collection runs it holds a reference to each object it walks. If the
+program drops the last other one meanwhile, that object is destroyed when the
+collection ends, on the collector's thread, and not at the release.
 
 ## What it costs
 
@@ -291,8 +296,9 @@ Each is a pull request of its own.
 - [x] **2. The count word and the guard,** with no collector. Measure `bench/`
   before and after, and channel send and receive. Stop here if an HTTP or JSON
   benchmark loses more than 2%.
-- [ ] **3. The collector,** with channels and joins, behind
-  `SLANG_SHARED_CYCLES=1`.
+- [x] **3. The collector,** with channels and joins, behind
+  `SLANG_SHARED_CYCLES=1`. `SLANG_SHARED_CYCLES_AT=n` collects every `n`
+  suspects, for tests that want it running all the time.
 - [ ] **4. Stress it:** tasks changing one shared graph under a mutex, and
   passing its nodes through channels, while collections run all the time, for 10 minutes each under `--asan` and
   `--race`, on x86_64 and arm64.

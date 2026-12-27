@@ -5,6 +5,7 @@
 #include "sl_rc.c"
 #include "sl_arena.c"
 #include "sl_orc.c"
+SL_API void sl_scc_suspect(void *p) { (void)p; }
 
 #include <assert.h>
 

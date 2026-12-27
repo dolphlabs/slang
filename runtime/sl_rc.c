@@ -301,6 +301,9 @@ SL_NO_TSAN SL_API void sl_rc_flush_tcache(void) {
 
 /* ---- Verification counters (enabled under SL_MEM_VERIFY) ---- */
 static sl_mem_stats sl_rc_stats;
+#ifdef SL_MEM_VERIFY
+static uint64_t sl_rc_live, sl_rc_peak_live; /* the peak is approximate */
+#endif
 
 SL_API sl_mem_stats sl_mem_stats_get(void) {
     sl_mem_stats s;
@@ -474,11 +477,12 @@ static void sl_mem_stat_atexit(void) {
     if (!getenv("SLANG_MEM_STAT"))
         return;
     sl_mem_stats s = sl_mem_stats_get();
-    fprintf(stderr, "slang-mem-stat allocs=%llu frees=%llu bytes=%llu arena_allocs=%llu\n",
+    fprintf(stderr, "slang-mem-stat allocs=%llu frees=%llu bytes=%llu arena_allocs=%llu peak_live=%llu\n",
             (unsigned long long)s.tier3_allocs,
             (unsigned long long)s.tier3_frees,
             (unsigned long long)s.tier3_bytes_alloc,
-            (unsigned long long)s.arena_allocs);
+            (unsigned long long)s.arena_allocs,
+            (unsigned long long)__atomic_load_n(&sl_rc_peak_live, __ATOMIC_RELAXED));
 }
 #else
 #define sl_trace_alloc(p, size, tid) ((void)0)
@@ -548,6 +552,9 @@ SL_NO_TSAN SL_API_INLINE void *sl_rc_alloc_raw(size_t payload_size, uint16_t typ
 
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.tier3_allocs, 1, __ATOMIC_RELAXED);
+    uint64_t live = __atomic_add_fetch(&sl_rc_live, 1, __ATOMIC_RELAXED);
+    if (live > __atomic_load_n(&sl_rc_peak_live, __ATOMIC_RELAXED))
+        __atomic_store_n(&sl_rc_peak_live, live, __ATOMIC_RELAXED);
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_alloc, alloc_sz, __ATOMIC_RELAXED);
     sl_trace_alloc(payload, payload_size, type_id);
 #endif
@@ -568,6 +575,7 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
     pre->total_size = 0; /* clear magic immediately so freed blocks never match SL_RC_MAGIC */
 #ifdef SL_MEM_VERIFY
     __atomic_fetch_add(&sl_rc_stats.tier3_frees, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_sub(&sl_rc_live, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&sl_rc_stats.tier3_bytes_freed, alloc_sz, __ATOMIC_RELAXED);
     sl_trace_free(p);
 #endif
@@ -592,6 +600,18 @@ SL_API void sl_orc_register_root(void *p);
 SL_API void sl_orc_forget_root(void *p);
 static inline void sl_orc_possible_root(void *p) {
     sl_orc_register_root(p);
+}
+
+/* An object just destroyed: is its block to be left to the suspect list it
+ * is on (sl_scc.c)? The list may let go of it at this moment, and whichever
+ * of the two finds the other finished frees it. */
+static inline int sl_rc_kept_by_suspects(sl_hdr *h) {
+    if (!SL_ANY_TRACED || !(h->flags & SL_HDR_TRACED) ||
+        !(h->flags & SL_HDR_SHARED) ||
+        !(__atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) & SL_RC_BUFFERED))
+        return 0;
+    return (__atomic_fetch_or(&h->rc, SL_RC_DONE, __ATOMIC_ACQ_REL) &
+            SL_RC_BUFFERED) != 0;
 }
 
 /* Iterative destructor: prevents C stack overflow on deep object graphs. */
@@ -632,7 +652,7 @@ SL_NO_TSAN SL_API void sl_rc_destroy(void *p) {
              * its roots[] buffer and will call sl_rc_free_block(cur) when it
              * sees color == SL_ORC_BLACK && rc == 0. */
             h->color = SL_ORC_BLACK;
-        } else {
+        } else if (!sl_rc_kept_by_suspects(h)) {
             sl_rc_free_block(cur);
         }
         if (tc->drop_len == 0)
@@ -678,16 +698,31 @@ SL_API_INLINE void sl_retain(void *p) {
     }
 }
 
+/* The collector of shared cycles (sl_scc.c): whether it is on, set once
+ * before any task runs, and where a release reports a suspect to it. */
+static int sl_scc_on;
+SL_API void sl_scc_suspect(void *p);
+
 /* A release of a shared object that can be in a cycle: one less, and the
  * collector's mark cleared, in one step. As two, a task stopped between
  * them would hide its release from the collector. Returns the count
- * before. */
+ * before.
+ *
+ * One that leaves the object alive makes it a suspect: whatever still
+ * refers to it may be a cycle. SL_RC_BUFFERED, set in the same step, says it
+ * is on the list, so it is put there once, and keeps its block until the
+ * collector has taken it off again, however soon it dies. */
 static inline uint32_t sl_rc_release_traced(sl_hdr *h) {
     uint32_t *rc = sl_rc_shared_count(h);
-    uint32_t old = __atomic_load_n(rc, __ATOMIC_RELAXED);
-    while (!__atomic_compare_exchange_n(rc, &old, (old & ~SL_RC_MARK) - 1, 1,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-        ;
+    uint32_t old = __atomic_load_n(rc, __ATOMIC_RELAXED), now;
+    do {
+        now = (old & ~SL_RC_MARK) - 1;
+        if (sl_scc_on && (now & SL_RC_COUNT))
+            now |= SL_RC_BUFFERED;
+    } while (!__atomic_compare_exchange_n(rc, &old, now, 1, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_RELAXED));
+    if (now & ~old & SL_RC_BUFFERED)
+        sl_scc_suspect(h + 1);
     return old & SL_RC_COUNT;
 }
 
@@ -729,12 +764,13 @@ static inline int sl_rc_is_guarded(const void *p) {
                (SL_HDR_SHARED | SL_HDR_TRACED);
 }
 
-/* Lock the guard covering `addr`; the result is what sl_guard_leave
- * takes. */
-SL_API void *sl_guard_enter(const void *addr) {
-    uintptr_t pg = (uintptr_t)addr >> 12;
-    uint32_t *g = &sl_guards[(pg ^ (pg >> 7)) % SL_GUARD_LOCKS].held;
-    SL_RC_PREEMPT_DISABLE();
+static inline uint32_t sl_guard_index(uintptr_t addr) {
+    uintptr_t pg = addr >> 12;
+    return (uint32_t)((pg ^ (pg >> 7)) % SL_GUARD_LOCKS);
+}
+
+/* Take a spin lock, with preemption off already. */
+static void sl_guard_spin(uint32_t *g) {
     int spins = 0;
     while (__atomic_exchange_n(g, 1, __ATOMIC_ACQUIRE)) {
         /* Held for a few instructions, unless its thread lost its core. */
@@ -742,6 +778,14 @@ SL_API void *sl_guard_enter(const void *addr) {
             if (++spins > 200)
                 sched_yield();
     }
+}
+
+/* Lock the guard covering `addr`; the result is what sl_guard_leave
+ * takes. */
+SL_API void *sl_guard_enter(const void *addr) {
+    uint32_t *g = &sl_guards[sl_guard_index((uintptr_t)addr)].held;
+    SL_RC_PREEMPT_DISABLE();
+    sl_guard_spin(g);
     return g;
 }
 

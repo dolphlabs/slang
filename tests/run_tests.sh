@@ -828,6 +828,50 @@ for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_v
 done
 [ "$tt_bad" -eq 0 ] && echo "PASS Tri-Tier Scope-Owned memory verification"
 
+# ---- shared cycles -----------------------------------------------------------
+# The collector of cycles among objects tasks share (runtime/sl_scc.c). With
+# it on, nothing may be left at exit, however often it runs, in one unit or
+# split (--dev); and a program that makes cycles without end stays small.
+echo "--- shared cycles (SLANG_SHARED_CYCLES=1) ---"
+sc_bad=0
+sc_run() { # what, test, environment: clean, and the right output
+    if ! env SLANG_SHARED_CYCLES=1 $3 timeout 120 /tmp/sl_sc >/tmp/sl_sc.out 2>/tmp/sl_sc.err </dev/null ||
+       ! diff -q "tests/$2/expected.txt" /tmp/sl_sc.out >/dev/null; then
+        echo "FAIL shared cycles $2 ($1)"
+        head -5 /tmp/sl_sc.out /tmp/sl_sc.err
+        sc_bad=1; fail=1
+    fi
+}
+for name in rc_shared_cycle_objects rc_shared_cycle_context rc_shared_cycle_chan \
+            rc_shared_cycle_join rc_shared_cycle_stress rc_traced_stores \
+            rc_orc_cycles rc_orc_list_held; do
+    for flags in "" --dev; do
+        if ! ./slangc $flags --mem-verify "tests/$name/main.sl" -o /tmp/sl_sc >/tmp/sl_sc.err 2>&1; then
+            echo "FAIL shared cycles $name (build $flags)"
+            tail -3 /tmp/sl_sc.err
+            sc_bad=1; fail=1
+            continue
+        fi
+        sc_run "default $flags" "$name" ""
+        sc_run "every suspect $flags" "$name" SLANG_SHARED_CYCLES_AT=1
+    done
+done
+# About 1,200 blocks are live at once; uncollected, 180,000 are. The limit
+# leaves room for a machine too busy to give the collector its share.
+if ./slangc --mem-verify tests/rc_shared_cycle_steady/main.sl -o /tmp/sl_sc >/dev/null 2>&1; then
+    sc_run steady rc_shared_cycle_steady SLANG_MEM_STAT=1
+    sc_peak=$(sed -n 's/.*peak_live=//p' /tmp/sl_sc.err)
+    if [ "${sc_peak:-999999}" -gt 90000 ]; then
+        echo "FAIL shared cycles: ${sc_peak:-?} blocks live at once"
+        sc_bad=1; fail=1
+    fi
+else
+    echo "FAIL shared cycles rc_shared_cycle_steady (build)"
+    sc_bad=1; fail=1
+fi
+rm -rf /tmp/sl_sc /tmp/sl_sc.*
+[ "$sc_bad" -eq 0 ] && echo "PASS shared cycles are collected"
+
 
 
 # ---- reactor nudge budget ---------------------------------------------------

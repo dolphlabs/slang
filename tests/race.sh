@@ -20,6 +20,8 @@ tests=${RACE_TESTS:-"
     rc_value_share rc_share_matrix rc_natives rc_native_args rc_borrow_held
     rc_value_elems rc_value_elems_shared
     rc_sync_objects rc_join_dropped rc_orc_cycles rc_orc_list_held rc_traced_stores rc_orc_shared_root rc_leak_paths rc_panic_unwind rc_panic_unwind_slots
+    rc_shared_cycle_objects rc_shared_cycle_context rc_shared_cycle_chan
+    rc_shared_cycle_join rc_shared_cycle_stress
     httpc_reverse_proxy http2_unified_tls tls_ctx_free
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
@@ -34,6 +36,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/slang_race.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan.supp:halt_on_error=0:exitcode=0${TSAN_OPTIONS:+:$TSAN_OPTIONS}"
 export TSAN_OPTIONS
+
+# The collector of shared cycles, running nearly all the time
+# (runtime/sl_scc.c): it reads objects while other tasks change them.
+SLANG_SHARED_CYCLES=1
+SLANG_SHARED_CYCLES_AT=4
+export SLANG_SHARED_CYCLES SLANG_SHARED_CYCLES_AT
 
 # tests/ffi* link the C fixture library, as in run_tests.sh.
 if ! cc -std=c11 -O2 -c tests/ffi/lib.c -o "$work/lib.o" ||

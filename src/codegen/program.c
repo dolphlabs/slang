@@ -113,6 +113,7 @@ void emit_prelude(CG *cg) {
     emit_runtime_file(cg, "sl_ryu.c");
     emit_runtime_file(cg, "sl_containers.c");
     emit_runtime_file(cg, "sl_sched.c");
+    emit_runtime_file(cg, "sl_scc.c"); /* before sl_pool.c, which starts it */
     emit_runtime_file(cg, "sl_pool.c");
     /* The layouts the runtime was compiled with; main() compares its own
        (sl_layout_check below). */
