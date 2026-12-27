@@ -46,6 +46,17 @@ _Static_assert(sizeof(sl_hdr) == 8, "sl_hdr must be exactly 8 bytes");
 #define SL_HDR_ARENA      (1u << 2) /* Tier 2 arena-backed (not freed via RC) */
 #define SL_HDR_IMMUTABLE  (1u << 3) /* Read-only / frozen */
 #define SL_HDR_IN_ROOTS   (1u << 4) /* Buffered in per-task ORC root list */
+#define SL_HDR_TRACED     (1u << 5) /* Can be in a cycle once shared: a CYCLIC
+                                       type, or one that leads back to itself
+                                       through a channel or a join */
+
+/* The count of an object that is SHARED and TRACED keeps the top bits for
+ * the collector of shared cycles (shared-cycles-design.md). A release clears
+ * the mark in the same atomic step that lowers the count, so a mark still
+ * set means no reference was dropped since the collector set it. Every
+ * other object's count is a plain number. */
+#define SL_RC_MARK  (1u << 31)
+#define SL_RC_COUNT ((1u << 29) - 1u)
 
 /* ORC colors (Bacon-Rajan trial deletion, used only when SL_HDR_CYCLIC) */
 #define SL_ORC_BLACK  0u /* In use or free */
@@ -84,7 +95,8 @@ typedef struct sl_elem_ops {
     /* hand every RC pointer it holds to cb (the cycle collector) */
     void (*visit)(void *slot, void (*cb)(void *child, void *ctx), void *ctx);
     uint32_t   size;   /* sizeof the slot, checked against the container's */
-    uint32_t   cyclic; /* a list or map of these can be in a cycle */
+    uint32_t   hdr_flags; /* SL_HDR_CYCLIC, SL_HDR_TRACED: what a list or
+                             map of these is made with */
     const char *name;  /* the slang type, for diagnostics */
 } sl_elem_ops;
 

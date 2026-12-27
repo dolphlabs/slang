@@ -817,7 +817,7 @@ sh tests/alloc_budgets.sh || fail=1
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
 for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
-            rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles rc_orc_list_held \
+            rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles rc_orc_list_held rc_traced_stores \
             rc_leak_paths rc_gc_box rc_defer_deref rc_defer_push rc_orc_shared_root rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer rc_panic_unwind_slots; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then
@@ -1820,6 +1820,32 @@ if [ -n "$hs" ]; then
     fail=1
 else
     echo "PASS heap store barriers only from move.c"
+fi
+
+# A slot of a shared object that can be in a cycle is written under the
+# guard, which only rc_slot_store emits: a store site that shares a value and
+# writes the slot itself would write it unguarded. A program with no cyclic
+# type has no guards at all, and one with any has them.
+hs=$(grep -n 'rc_slot_share(\|sl_guard_enter' src/codegen/*.c src/codegen/*/*.c 2>/dev/null |
+     grep -v '^src/codegen/move.c:')
+gd_bad=0
+for case in "select 0" "rc_traced_stores 1"; do
+    set -- $case
+    ./slangc --emit-c "tests/$1/main.sl" -o /tmp/sl_gd.$$ >/dev/null 2>&1
+    # the first is the program's own; the runtime has a default further down
+    [ "$(grep '^#define SL_ANY_TRACED ' /tmp/sl_gd.$$.gen.c | head -1)" = \
+      "#define SL_ANY_TRACED $2" ] || gd_bad=1
+    gd_n=$(grep -c '_sl_g = __builtin_expect' /tmp/sl_gd.$$.gen.c)
+    if [ "$2" -eq 0 ]; then [ "$gd_n" -eq 0 ] || gd_bad=1
+    else [ "$gd_n" -gt 0 ] || gd_bad=1; fi
+done
+rm -f /tmp/sl_gd.$$.gen.c
+if [ -n "$hs" ] || [ "$gd_bad" -ne 0 ]; then
+    echo "FAIL store guards: only rc_slot_store may emit them, and only where a type can be in a cycle"
+    printf '%s\n' "$hs"
+    fail=1
+else
+    echo "PASS store guards"
 fi
 
 echo "--- every pure native is called ---"

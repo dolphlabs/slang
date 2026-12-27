@@ -170,10 +170,10 @@ A store takes the guard only if **both** hold:
 - the object is shared, or cannot be shown to be on the task's own stack.
   Stores already make this test, to decide whether to share the new value.
 
-In code generation this is one new helper in `src/codegen/move.c`, beside
-`rc_store_share`. It replaces the "release old, write new" lines in `stmt.c`
-and `expr.c`. In `sl_containers.c` it covers `push`, `pop`, `sl_map_put` and
-`sl_map_del`. A lint in `run_tests.sh` fails if a store of a cyclic type is
+In code generation this is one helper in `src/codegen/move.c`,
+`rc_slot_store`. It replaces the "release old, write new" lines in `stmt.c`.
+In `sl_containers.c` it covers `push`, `pop`, `sl_map_put` and `sl_map_del`. A
+lint in `run_tests.sh` fails if a store of a cyclic type is
 emitted anywhere else, as it does for the share barrier.
 
 ### Channels and joins
@@ -219,15 +219,20 @@ channel would cost the per-task collector work for cycles it can never find.
 
 | Event | Today | After |
 |---|---|---|
+| A program with no type that can be in a cycle | – | no change: the checks are compiled out |
 | Anything on an object that is not shared | – | no change |
 | Retain and release of a shared, acyclic object | 13.4 ns | no change |
 | The same, shared and cyclic, one task | 13.4 ns | 13.3 ns |
 | The same, 8 tasks on one object | 864 ns | 1,182 ns |
-| A store into a shared object of a cyclic type | – | about 14 ns more |
+| A store into a shared object of a cyclic type | 7.9 ns | 13.9 ns |
 
-These are from small C programs on an Apple silicon Mac, not from slang
-itself, so step 2 below measures them again in place. The 8-task row is the
-worst case: every task hits one count without pause.
+Measured on an Apple silicon Mac. The store row is a slang program, built with
+step 2 and without it. The retain and release rows are small C programs. The
+8-task row is the worst case: every task hits one count without pause.
+
+`bench/http/realserver`, a JSON round trip, channel sends and receives, and
+lists and maps came out level with step 2, within 1% or so. None of those
+programs has a cyclic type.
 
 ## Checked so far
 
@@ -283,7 +288,7 @@ Each is a pull request of its own.
   channel, a reply channel in a plain struct, and a job holding its own `join`.
   They are `tests/rc_shared_cycle_*`, listed in `tests/leaks_allow.txt` until
   the collector ends them clean. The steady count comes with step 3.
-- [ ] **2. The count word and the guard,** with no collector. Measure `bench/`
+- [x] **2. The count word and the guard,** with no collector. Measure `bench/`
   before and after, and channel send and receive. Stop here if an HTTP or JSON
   benchmark loses more than 2%.
 - [ ] **3. The collector,** with channels and joins, behind
