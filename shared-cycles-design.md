@@ -266,6 +266,33 @@ check can find a mistake, and that no rule can be dropped.
 It does **not** cover the guard, the suspect list, memory ordering between
 cores or slang's own code. Those are what the tests below are for.
 
+### The stress test
+
+`tests/soak.sh` on GitHub's 4-core Linux runners, 10 minutes each, collecting
+on every suspect, on every 20, and at the normal trigger in turn. No report
+and no wrong value:
+
+| | x86_64 | arm64 |
+|---|---|---|
+| Runs under ASan | 264 | 360 |
+| Runs under the race detector | 81 | 81 |
+
+### Pauses
+
+`bench/gc/shared_pause`: a 5 ms timer while 100,000 shared objects are
+collected without a break, 20 runs of 1,000 ticks each. "Busy" has the
+collector off and one ordinary task keeping a core busy.
+
+| Ticks over 1 ms late, of 20,000 (worst) | Collector off | Busy | Collector on |
+|---|---|---|---|
+| x86_64 | 60 (3.1 ms) | 30 (3.1 ms) | 3 (2.2 ms) |
+| arm64 | 2 (1.3 ms) | 14 (3.3 ms) | 21 (2.9 ms) |
+
+The runners are shared machines, and x86_64 was noisy in this run. In two
+earlier ones it had 2 to 6 late ticks with the collector off and 11 to 12 with
+it on. So a collection that never ends makes a few ticks in 10,000 late, about
+as a busy task does. The collector takes a core; it does not stop the others.
+
 ## Alternatives
 
 - **Pause all tasks and scan.** Much simpler, with no guard and no mark. But
@@ -304,9 +331,9 @@ Each is a pull request of its own.
 - [x] **3. The collector,** with channels and joins, behind
   `SLANG_SHARED_CYCLES=1`. `SLANG_SHARED_CYCLES_AT=n` collects every `n`
   suspects, for tests that want it running all the time.
-- [ ] **4. Stress it:** tasks changing one shared graph under a mutex, and
-  passing its nodes through channels, while collections run all the time, for 10 minutes each under `--asan` and
-  `--race`, on x86_64 and arm64.
+- [x] **4. Stress it:** tasks changing one shared graph under a mutex, and
+  passing its nodes through channels, while collections run all the time, for
+  10 minutes each under `--asan` and `--race`, on x86_64 and arm64.
 - [ ] **5. On by default,** with the README, `llms-small.md` and the comments
   in `sl_orc.c` updated.
 
@@ -315,7 +342,8 @@ Each is a pull request of its own.
 - the step 1 tests end with zero live blocks;
 - the stress test is clean on both architectures;
 - no pause longer than 1 ms is seen in a 5 ms timer while a graph of 100,000
-  shared objects is collected;
+  shared objects is collected (**not met as written**: see "Pauses" above. The
+  same timer has such ticks with the collector off too);
 - no benchmark in `bench/` loses more than 2%.
 
 ## Decided
