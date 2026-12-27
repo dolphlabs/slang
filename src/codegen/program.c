@@ -603,7 +603,8 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
 const char *literal_type(CG *cg, Expr *e, int line) {
     (void)cg;
     switch (e->kind) {
-    case EX_INT:    return "int";
+    /* past the largest int, a literal is a u64 (infer_type) */
+    case EX_INT:    return e->as.int_lit.big_u64 ? "u64" : "int";
     case EX_FLOAT:  return "float";
     case EX_STRING: return "str";
     case EX_BYTES:  return "bytes";
@@ -611,7 +612,8 @@ const char *literal_type(CG *cg, Expr *e, int line) {
     case EX_UNARY:
         if (!strcmp(e->as.unary.op, "-")) {
             Expr *o = e->as.unary.operand;
-            if (o->kind == EX_INT) return "int";
+            if (o->kind == EX_INT)
+                return o->as.int_lit.big_u64 ? "u64" : "int";
             if (o->kind == EX_FLOAT) return "float";
         }
         break;
@@ -628,6 +630,9 @@ const char *literal_type(CG *cg, Expr *e, int line) {
 char *gen_const_init(Expr *e) {
     switch (e->kind) {
     case EX_INT:
+        if (e->as.int_lit.big_u64)
+            return xasprintf("%lluULL",
+                             (unsigned long long)e->as.int_lit.value);
         return xasprintf("%lld", e->as.int_lit.value);
     case EX_FLOAT:
         return gen_float_literal(e->as.float_lit.value);
@@ -3937,13 +3942,14 @@ static const char *leaf_glob_type(LeafEnv *env, const char *name) {
             continue;
         const char *ann = s->as.let.type_ann;
         if (ann)
-            return !strcmp(ann, "int") || !strcmp(ann, "float") ||
-                           !strcmp(ann, "bool")
-                       ? ann
-                       : NULL;
-        switch (leaf_num_literal(s->as.let.init)) {
+            return is_int(ann) || is_flt(ann) || !strcmp(ann, "bool") ? ann
+                                                                     : NULL;
+        Expr *init = s->as.let.init;
+        if (init->kind == EX_UNARY)
+            init = init->as.unary.operand;
+        switch (leaf_num_literal(init)) {
         case 1:
-            return "int";
+            return init->as.int_lit.big_u64 ? "u64" : "int";
         case 2:
             return "float";
         default:

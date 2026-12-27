@@ -18,6 +18,9 @@ println(limits.RATE / 4);
 println(half(limits.HALF));
 println(limits.NAME + " " + to_str(len(limits.RAW)));
 println(limits.ON);
+// past the largest int, a literal is a u64 whether or not it says so
+println(limits.SEED);
+println(limits.BIG);
 println(limits.PLAIN);
 // a smaller int still widens to an int by itself
 println(wide(limits.PORT));

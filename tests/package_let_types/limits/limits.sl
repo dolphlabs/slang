@@ -6,6 +6,8 @@ pub let HALF: f32 = 0.5;
 pub let NAME: str = "limits";
 pub let RAW: bytes = b"ab";
 pub let ON: bool = true;
+pub let SEED: u64 = 0x9e3779b97f4a7c15;
+pub let BIG = 18446744073709551615;
 pub let PLAIN = 7;
 let hidden: i32 = 3;
 
