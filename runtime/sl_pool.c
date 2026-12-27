@@ -303,8 +303,11 @@ static void sl_runq_push(sl_runq *q, sl_task *t) {
     and 4 workers served fewer requests than 1. Go's scheduler spins the
     same way, on at most half its workers, and polls the network
     (netpoll(0)) as it does. 20 us measured as well as 50 us and better
-    than 5 us or 100 us; letting every worker spin cost CPU for nothing. */
+    than 5 us or 100 us; letting every worker spin cost CPU for nothing.
+    tests/run_tests.sh builds with 0, no spinning, to compare. */
+#ifndef SL_RUNQ_SPIN_NS
 #define SL_RUNQ_SPIN_NS 20000LL
+#endif
 #define SL_RUNQ_SPIN_POLL_NS 2000LL
 
 /* A task off the stripes, or NULL once SL_RUNQ_SPIN_NS has passed or
@@ -313,6 +316,8 @@ static void sl_runq_push(sl_runq *q, sl_task *t) {
     sl_global_runq_count alone: that count includes busy workers' runnext
     slots, which their owners take. */
 static sl_task *sl_runq_spin(void) {
+    if (SL_RUNQ_SPIN_NS == 0)
+        return NULL;
     int cap = (int)(sl_pool_nworkers / 2);
     if (cap < 1)
         cap = 1;

@@ -981,29 +981,49 @@ fi
 # (sl_runq_spin), and a push wakes no one while a worker spins. Before, it
 # went straight to the network poll or to sleep, and every push woke every
 # sleeper, so workers slept and were woken again almost per request.
-# Measured 1115-1279 idle wakes for ~40300 waits on 4 and 8 CPUs, ~210 on
-# 2; before, 3017-3304 and ~2180. Budget: at most one idle wake per 25
-# waits on Linux. An 8-core arm64 Mac varies far more: 2501-5921 over 16
-# runs, some beside other tests, and 7636-8704 without the spinning. Its
-# budget is between the two, one per 6.
-# Both epoll and kqueue spin with network checks.
+# The count depends on the machine: with the spinning, ~1000 idle wakes for
+# ~40100 waits on GitHub's slower arm64 runners and ~1600 on its faster
+# ones; without it, 1604-2497 in a container on an M1 Pro, where it gives
+# 605-979. So no fixed budget separates the two (one per 25 waits failed on
+# the faster runners at random), and this compares with a build that does
+# not spin, on the same machine: at most three quarters of its wakes, over
+# three runs of each, taken in turn.
 if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
-    iw_line=$(SLANG_WORKERS=4 SLANG_SCHED_STAT=1 SLANG_REACTOR_STAT=1 \
-              ./slangc tests/reactor_work_budget/main.sl --run 2>&1 >/dev/null |
-              tr '\n' ' ')
-    iw_wakes=$(echo "$iw_line" | sed -n 's/.* idle_wakes=\([0-9]*\).*/\1/p')
-    iw_parks=$(echo "$iw_line" | sed -n 's/.*slang-reactor-stat parks=\([0-9]*\).*/\1/p')
-    iw_div=25
-    [ "$(uname -s)" = Darwin ] && iw_div=6
-    if [ -z "$iw_wakes" ] || [ -z "$iw_parks" ]; then
-        echo "FAIL idle wakes (no slang-sched-stat or slang-reactor-stat line: $iw_line)"
+    iw_dir=$(mktemp -d "${TMPDIR:-/tmp}/sl_idle_wakes.XXXXXX")
+    iw_spin=0
+    iw_none=0
+    iw_line=""
+    iw_count() { # <program>: its idle wakes, or nothing
+        SLANG_WORKERS=4 SLANG_SCHED_STAT=1 "$1" 2>&1 >/dev/null |
+            sed -n 's/.* idle_wakes=\([0-9]*\).*/\1/p'
+    }
+    if ./slangc tests/reactor_work_budget/main.sl -o "$iw_dir/spin" \
+            >/dev/null 2>&1 &&
+        SLANG_CC="${SLANG_CC:-cc} -DSL_RUNQ_SPIN_NS=0" ./slangc \
+            tests/reactor_work_budget/main.sl -o "$iw_dir/none" \
+            >/dev/null 2>&1; then
+        for iw_i in 1 2 3; do
+            iw_a=$(iw_count "$iw_dir/spin")
+            iw_b=$(iw_count "$iw_dir/none")
+            iw_line="$iw_line $iw_a/$iw_b"
+            if [ -z "$iw_a" ] || [ -z "$iw_b" ]; then
+                iw_none=0
+                break
+            fi
+            iw_spin=$((iw_spin + iw_a))
+            iw_none=$((iw_none + iw_b))
+        done
+    fi
+    if [ "$iw_none" -eq 0 ]; then
+        echo "FAIL idle wakes (no build, or no slang-sched-stat line:$iw_line)"
         fail=1
-    elif [ $((iw_wakes * iw_div)) -gt "$iw_parks" ]; then
-        echo "FAIL idle wakes: $iw_wakes sleeping workers woken for $iw_parks waits"
+    elif [ $((iw_spin * 4)) -gt $((iw_none * 3)) ]; then
+        echo "FAIL idle wakes: with spinning/without, in three runs:$iw_line"
         fail=1
     else
-        echo "PASS idle wakes ($iw_wakes sleeping workers woken for $iw_parks waits)"
+        echo "PASS idle wakes (with spinning/without:$iw_line)"
     fi
+    rm -rf "$iw_dir"
 fi
 # And for the parked-task registry's lock: every park and every resume
 # takes its task's shard (sl_parked), and only a collection takes them all.
