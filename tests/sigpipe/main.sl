@@ -60,17 +60,13 @@ fn run() {
     if !dialed { println("FAIL client could not dial"); exit(1); }
     time.sleep(ms(200));      // let the peer's FIN/RST land
 
-    // Enough writes to get past the socket buffer and reach a real
-    // write on a dead connection. One send often just buffers.
+    // Write until one fails. The first often just buffers, and how long the
+    // peer's reset takes to come back depends on how busy the machine is.
     let failed = false;
-    let i = 0;
-    while i < 200 {
+    let stop = time.mono() + ms(5000);
+    while !failed && time.mono() < stop {
         let sr = net.send(cfd, b"hello there, are you still listening?");
-        if let _n = sr { } else {
-            failed = true;
-            i = 200;
-        }
-        i = i + 1;
+        if let _n = sr { time.sleep(ms(1)); } else { failed = true; }
     }
     if !failed {
         println("FAIL every write to a dead peer reported success");

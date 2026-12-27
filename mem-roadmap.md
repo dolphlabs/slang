@@ -418,8 +418,13 @@ luck.
         `sl_bytes`) against its own and aborts with a message on a mismatch.
         Checked: with the `--dev` mem-mode defines removed again, the
         program stops at start instead of corrupting memory.
-  - [ ] Run the whole `tests/*/main.sl` set in `--dev` mode in CI, not
-        just the 12 in the list.
+  - [x] Run the whole `tests/*/main.sl` set in `--dev` mode in CI, not
+        just the 12 in the list: `tests/dev.sh`, part of `make test`. All
+        368 programs passed the first time on macOS. On Linux one did not,
+        `math`, for a bug of its own: glibc's `cbrt` is inexact, and the
+        optimized build computed the test's constant itself.
+        Repeating the run found `quic_transport` timing out now and then,
+        in either build: a lost wakeup in `sl_quic.c`.
   - **Done when:** every test passes in `--dev`, and the scraper is gone.
 
 - [ ] **10. Remove the GC leftovers.** *(finding 10)*

@@ -1545,29 +1545,13 @@ rm -rf "$fc_dir"
 # A development build (slangc --dev, or SLANG_DEV=1) compiles the C at -O0,
 # about ten times faster: what zokor watch uses. -O0 frames are several
 # times bigger, so a dev build also starts tasks on bigger stacks with a
-# bigger safepoint margin (SL_DEV_BUILD) and guards frames from 8 KB. These
-# are the programs that push stacks and native code hardest: a 5.7 KB
-# frame, 512 levels of recursive JSON, OpenSSL through dlopen, SQLite's
-# recursive parser, and the scheduler and collector under load. They must
-# print the same thing built either way. (The whole suite also passes with
-# SLANG_DEV=1 set: macOS 483 PASS lines, Linux 496, 2026-10-28.)
+# bigger safepoint margin (SL_DEV_BUILD) and guards frames from 8 KB.
+# Every program must print the same thing built either way.
 echo "--- development builds (--dev) ---"
 dv_bad=0
-for name in big_frame json_wide json_deep_nesting crypto sql spawn_isolation \
-            gc_stress select select_timeout ffi_stack bytes_global \
-            rc_value_share rc_share_matrix rc_borrow_held rc_value_elems rc_value_elems_shared \
-            rc_native_args rc_sync_objects; do
-    [ -f "tests/$name/main.sl" ] || continue
-    out="/tmp/sl_dev_${name}.out"
-    if ! ./slangc "tests/$name/main.sl" --dev --run >"$out" 2>/dev/null \
-            </dev/null; then
-        echo "FAIL dev build $name (exit $?)"
-        dv_bad=1; fail=1
-    elif ! diff -q "tests/$name/expected.txt" "$out" >/dev/null; then
-        echo "FAIL dev build $name (output mismatch)"
-        dv_bad=1; fail=1
-    fi
-done
+if ! tests/dev.sh 4; then
+    dv_bad=1; fail=1
+fi
 # -O0 reports frames at compile time, and clang's "N warnings generated."
 # counted them: every dev build of a guarded program printed "1 warning
 # generated." The frame reports are slangc's own business, so a build whose

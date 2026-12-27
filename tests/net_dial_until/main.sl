@@ -124,6 +124,8 @@ fn dial_scale(port: int) -> int {
 // resolver thread, which must free it without touching the caller's stack.
 // Every result is either a connection or "timeout", and both must occur --
 // which is why the range is measured rather than fixed.
+// 1200 dials, not more: each holds a local port for 30 s afterwards, macOS has
+// 16000, and the suite runs this more than once.
 fn dial_racing() {
     let lfd = listener();
     let port = port_of(lfd);
@@ -138,7 +140,7 @@ fn dial_racing() {
     let timeouts = 0;
     let conns = 0;
     let i = 0;
-    while i < 3000 {
+    while i < 1200 {
         let r = net.dial_until("localhost", port,
                                until_of(time.mono() + (i % 400) * step));
         guard let fd = r else let e = err_of(r) {
@@ -153,7 +155,7 @@ fn dial_racing() {
         conns = conns + 1;
         i = i + 1;
     }
-    if timeouts + conns != 3000 || timeouts == 0 || conns == 0 {
+    if timeouts + conns != 1200 || timeouts == 0 || conns == 0 {
         die("racing dial counts: " + to_str(timeouts) + " timeouts, "
             + to_str(conns) + " connections");
     }
