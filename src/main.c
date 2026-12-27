@@ -1004,7 +1004,10 @@ static int run_capture(const char *cmd, char **out_text) {
 /* Compile the C file `src` names (link "./shim.c") and return its object,
  * or NULL after reporting why not. In a cached build the object is kept in
  * `obj_dir` under the hash of what it holds, so that one that did not change
- * does not cause a new link; otherwise the caller removes it. */
+ * does not cause a new link; otherwise the caller removes it. Never for
+ * link-time optimisation, though cc_cmd may ask for it: its functions are
+ * called from assembly (sl_rt_call_on_native), which Apple's linker does not
+ * see, so it dropped them. */
 static char *compile_link_source(const char *src, int i, const char *cc_cmd,
                                  const char *obj_dir) {
     if (!exists(src)) {
@@ -1021,7 +1024,7 @@ static char *compile_link_source(const char *src, int i, const char *cc_cmd,
                           obj_dir ? obj_dir : tmp && *tmp ? tmp : "/tmp",
                           (long)getpid(), i);
     char *cmd = xasprintf(
-        "%s %s %s-c '%s' -o '%s'", cc_cmd,
+        "%s %s %s-fno-lto -c '%s' -o '%s'", cc_cmd,
         race_build   ? "-O1 -g -fno-omit-frame-pointer -fsanitize=thread"
         : asan_build ? "-O1 -g -fno-omit-frame-pointer -fsanitize=address"
         : dev_build  ? "-O0 -g"

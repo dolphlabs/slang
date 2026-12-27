@@ -92,6 +92,19 @@ for t in tests/*/main.sl; do
     fi
 done
 
+# The C types an `include`d header gives come from an object file, which has
+# none in it when the user's C compiler command makes ones for link-time
+# optimisation: every declaration was called wrong.
+if SLANG_CC="${SLANG_CC:-cc} -flto" ./slangc tests/ffi_include/main.sl --run \
+        2>/tmp/sl_include_lto.err </dev/null |
+        diff - tests/ffi_include/expected.txt >/dev/null; then
+    echo "PASS include with -flto"
+else
+    echo "FAIL include with -flto"
+    head -5 /tmp/sl_include_lto.err
+    fail=1
+fi
+
 # negative tests: compilation or execution must fail
 for t in tests/fail_*/main.sl; do
     dir=$(dirname "$t")

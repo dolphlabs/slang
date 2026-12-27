@@ -740,7 +740,8 @@ unsigned long long cfact(CFacts *f, const char *expr) {
 
 /* Each answer is an array of characters, found in the object file by the
  * mark it starts with: "@slang:" its number in 6 digits, ":" and its value
- * in 16 hex digits. */
+ * in 16 hex digits. Not one made for link-time optimisation, if the user's
+ * compiler command asks for that: it holds no such data. */
 #define FACT_MARK "@slang:"
 
 /* 1 when every question left has its answer, 0 when some were rejected, -1
@@ -775,7 +776,7 @@ static int ask_once(CFacts *f, const char *includes, char **said) {
     }
     f->asked = 1;
     size_t n = 0;
-    char *obj = run_cc(b.data, xasprintf("-c -O0 %s", per_line), &n, said);
+    char *obj = run_cc(b.data, xasprintf("-c -O0 -fno-lto %s", per_line), &n, said);
     if (!obj) {
         int found = 0;
         for (const char *s = *said; (s = strstr(s, "slang-fact:")); s++) {
