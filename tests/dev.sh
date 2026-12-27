@@ -6,16 +6,20 @@
 # as in run_tests.sh.
 #
 #   tests/dev.sh [jobs]        DEV_TESTS="a b" to run only those
+#                              DEV_FLAGS="" for the normal build, or any
+#                              other slangc flags in place of --dev
 #
 # Tests that need fixtures this script does not build (the package-manager
 # tests) are skipped.
 set -u
+flags=${DEV_FLAGS---dev}
 
 if [ "${1:-}" = "--one" ]; then
     # worker: one test. Args: --one NAME WORKDIR
     name=$2; work=$3
     bin="$work/$name"
-    if ! ./slangc --dev "tests/$name/main.sl" -o "$bin" >"$bin.build" 2>&1; then
+    # shellcheck disable=SC2086
+    if ! ./slangc $flags "tests/$name/main.sl" -o "$bin" >"$bin.build" 2>&1; then
         echo "$name build"; exit 0
     fi
     inp=/dev/null
@@ -60,6 +64,8 @@ fi
 printf '%s\n' $names |
     xargs -P "$jobs" -I{} sh "$0" --one {} "$work" >"$work/results"
 
+what="${flags:+$flags }builds"
+[ "$flags" = --dev ] && what="dev builds"
 fail=0
 total=0
 for n in $names; do
@@ -67,12 +73,12 @@ for n in $names; do
     r=$(sed -n "s/^$n //p" "$work/results")
     [ "$r" = ok ] && continue
     fail=1
-    echo "FAIL dev build $n (${r:-no result})"
+    echo "FAIL $what: $n (${r:-no result})"
     case "$r" in
         build) head -20 "$work/$n.build" | sed 's/^/  /' ;;
         output) head -20 "$work/$n.diff" | sed 's/^/  /' ;;
         *) tail -10 "$work/$n.err" "$work/$n.out" 2>/dev/null | sed 's/^/  /' ;;
     esac
 done
-[ "$fail" -eq 0 ] && echo "PASS dev builds ($total programs)"
+[ "$fail" -eq 0 ] && echo "PASS $what ($total programs)"
 exit "$fail"
