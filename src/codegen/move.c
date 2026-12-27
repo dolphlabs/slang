@@ -992,6 +992,40 @@ char *rc_slot_share(CG *cg, const char *t, RcSlotKind kind, const char *parent,
     return xstrdup("");
 }
 
+/* Store `val` (its reference already taken) into the slot at address
+ * `slotp`, sharing it first if the slot is where other tasks can see
+ * (rc_slot_share), and release what the slot held. Both are C expressions
+ * without side effects.
+ *
+ * A slot of a shared object that can be in a cycle is written under the
+ * guard (runtime/sl_rc.c), since the collector of shared cycles may be
+ * copying the object, and the old value is released after it. That matters
+ * for a type that collector looks at, one an ORC visit hands something of
+ * to its callback. */
+char *rc_slot_store(CG *cg, const char *t, RcSlotKind kind, const char *parent,
+                    const char *slotp, const char *val) {
+    char *share = rc_slot_share(cg, t, kind, parent, slotp, val);
+    if (kind == RC_SLOT_LOCAL || !cg->any_traced ||
+        !strstr(rc_val_op_str(cg, "x", t, 2), "cb("))
+        return xasprintf("%s%s*(%s) = %s; ", share,
+                         rc_store_release_old(cg, t, xasprintf("(*(%s))", slotp)),
+                         slotp, val);
+    const char *ct = ctype_of(cg, t);
+    char *test = kind == RC_SLOT_IN
+        ? xasprintf("((((const sl_hdr *)(const void *)(%s)) - 1)->flags & "
+                    "(SL_HDR_SHARED | SL_HDR_TRACED)) == "
+                    "(SL_HDR_SHARED | SL_HDR_TRACED)", parent)
+        : xasprintf("!sl_rc_slot_is_local(_sl_gs)");
+    return xasprintf(
+        "%s{ %s *_sl_gs = (%s *)(%s); "
+        "void *_sl_g = __builtin_expect(%s, 0) ? sl_guard_enter(_sl_gs) : (void *)0; "
+        "%s _sl_go = *_sl_gs; *_sl_gs = %s; "
+        "if (__builtin_expect(_sl_g != (void *)0, 0)) sl_guard_leave(_sl_g); "
+        "%s} ",
+        share, ct, ct, slotp, test, ct, val,
+        rc_store_release_old(cg, t, "_sl_go"));
+}
+
 /* Promote the value unconditionally: it is being handed to another task
    (spawn arguments, chan_send, a select send arm). */
 char *rc_publish(CG *cg, const char *t, const char *val) {

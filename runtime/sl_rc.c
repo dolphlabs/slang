@@ -18,6 +18,7 @@
 #endif
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,12 @@
 
 #ifndef SL_API
 #define SL_API static
+#endif
+
+/* 0 in a program none of whose types can be in a reference cycle: nothing
+   is ever SL_HDR_TRACED, and the tests for it are compiled out. */
+#ifndef SL_ANY_TRACED
+#define SL_ANY_TRACED 1
 #endif
 #ifndef SL_API_INLINE
 #define SL_API_INLINE static inline
@@ -671,6 +678,78 @@ SL_API_INLINE void sl_retain(void *p) {
     }
 }
 
+/* A release of a shared object that can be in a cycle: one less, and the
+ * collector's mark cleared, in one step. As two, a task stopped between
+ * them would hide its release from the collector. Returns the count
+ * before. */
+static inline uint32_t sl_rc_release_traced(sl_hdr *h) {
+    uint32_t *rc = sl_rc_shared_count(h);
+    uint32_t old = __atomic_load_n(rc, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(rc, &old, (old & ~SL_RC_MARK) - 1, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        ;
+    return old & SL_RC_COUNT;
+}
+
+/* Clear the collector's mark on p, if it is an object that can have one: a
+ * reference to it is moving out of its slot with no release, or it is a
+ * container whose elements are moving between slots. */
+static inline void sl_rc_unmark(void *p) {
+    sl_hdr *h = sl_hdr_of(p);
+    if (!SL_ANY_TRACED ||
+        (h->flags & (SL_HDR_SHARED | SL_HDR_TRACED | SL_HDR_ARENA)) !=
+        (SL_HDR_SHARED | SL_HDR_TRACED))
+        return;
+    uint32_t *rc = sl_rc_shared_count(h);
+    if (__atomic_load_n(rc, __ATOMIC_RELAXED) & SL_RC_MARK)
+        __atomic_fetch_and(rc, ~SL_RC_MARK, __ATOMIC_ACQ_REL);
+}
+
+/* ---- The guard ----------------------------------------------------------
+ * The collector of shared cycles copies the references an object holds
+ * while the program runs. A store into such an object replaces one under a
+ * short lock, and the collector copies under the same lock: otherwise it
+ * could read an enum's new tag with its old payload, a list's storage as a
+ * push frees it, or a reference released before it is counted.
+ *
+ * The locks are a fixed table, chosen by the address of the slot written (a
+ * list's or map's header, for an operation on the whole of it): a store
+ * through a `&mut` does not know which object its slot is in. A store takes
+ * one lock and holds it for a few instructions, with preemption off, and
+ * nothing is released or waited for inside. */
+#define SL_GUARD_LOCKS 128
+typedef struct {
+    _Alignas(64) uint32_t held;
+} sl_guard_lock_t;
+static sl_guard_lock_t sl_guards[SL_GUARD_LOCKS];
+
+static inline int sl_rc_is_guarded(const void *p) {
+    return SL_ANY_TRACED &&
+           (sl_hdr_of((void *)p)->flags & (SL_HDR_SHARED | SL_HDR_TRACED)) ==
+               (SL_HDR_SHARED | SL_HDR_TRACED);
+}
+
+/* Lock the guard covering `addr`; the result is what sl_guard_leave
+ * takes. */
+SL_API void *sl_guard_enter(const void *addr) {
+    uintptr_t pg = (uintptr_t)addr >> 12;
+    uint32_t *g = &sl_guards[(pg ^ (pg >> 7)) % SL_GUARD_LOCKS].held;
+    SL_RC_PREEMPT_DISABLE();
+    int spins = 0;
+    while (__atomic_exchange_n(g, 1, __ATOMIC_ACQUIRE)) {
+        /* Held for a few instructions, unless its thread lost its core. */
+        while (__atomic_load_n(g, __ATOMIC_RELAXED))
+            if (++spins > 200)
+                sched_yield();
+    }
+    return g;
+}
+
+SL_API void sl_guard_leave(void *guard) {
+    __atomic_store_n((uint32_t *)guard, 0, __ATOMIC_RELEASE);
+    SL_RC_PREEMPT_ENABLE();
+}
+
 SL_API_INLINE void sl_release(void *p) {
     if (!p || p == sl_rc_static_empty_bytes) return;
     sl_hdr *h = sl_hdr_of(p);
@@ -686,7 +765,10 @@ SL_API_INLINE void sl_release(void *p) {
             sl_orc_possible_root(p);
         }
     } else {
-        uint32_t prev = __atomic_fetch_sub(sl_rc_shared_count(h), 1, __ATOMIC_ACQ_REL);
+        uint32_t prev = SL_ANY_TRACED && __builtin_expect((h->flags & SL_HDR_TRACED) != 0, 0)
+                            ? sl_rc_release_traced(h)
+                            : __atomic_fetch_sub(sl_rc_shared_count(h), 1,
+                                                 __ATOMIC_ACQ_REL);
         if (prev == 1) {
             sl_rc_destroy(p);
         }
@@ -699,7 +781,7 @@ SL_API_INLINE int sl_is_unique(void *p) {
     if (h->flags & SL_HDR_ARENA) return 0;
     if (!(h->flags & SL_HDR_SHARED))
         return h->rc == 1;
-    return __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) == 1;
+    return (__atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) & SL_RC_COUNT) == 1;
 }
 
 /* Promotes `p` and all reachable children to SL_HDR_SHARED before crossing

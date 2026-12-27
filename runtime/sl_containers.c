@@ -65,10 +65,12 @@ typedef struct {
  * bool, enums and value structs of those) or 0 (unknown) for slots that
  * hold none, and all three mean the same at run time: nothing to retain
  * or drop. SL_ELEM_RC_CYCLIC is SL_ELEM_RC in a list or map that can be
- * part of a reference cycle (sl_container_flags). */
+ * part of a reference cycle, and SL_ELEM_RC_TRACED in one that can only be
+ * through a channel or a join (sl_container_flags). */
 #define SL_ELEM_NOPTR 2
 #define SL_ELEM_RC    3
 #define SL_ELEM_RC_CYCLIC 4
+#define SL_ELEM_RC_TRACED 5
 /* SL_DEV_DECL_END */
 
 /* What a container does to one slot's contents under reference counting.
@@ -82,7 +84,7 @@ typedef struct {
 enum { SL_SLOT_DROP, SL_SLOT_SHARE, SL_SLOT_RETAIN };
 
 static inline int sl_kind_is_rc(int kind) {
-    return kind == SL_ELEM_RC || kind == SL_ELEM_RC_CYCLIC;
+    return kind >= SL_ELEM_RC && kind <= SL_ELEM_RC_TRACED;
 }
 
 static inline int sl_slot_has_rc(int kind, size_t sz) {
@@ -94,12 +96,15 @@ static inline int sl_slot_has_rc(int kind, size_t sz) {
  * so that releasing it registers it with the cycle collector. Only structs
  * were, and a cycle whose last outside reference was to a list in it (the
  * kids of a tree with parent links) leaked: letting go of the list told
- * nobody. */
+ * nobody. SL_HDR_TRACED is for the collector of shared cycles, which also
+ * follows channels and joins. */
 static inline uint8_t sl_container_flags(int kind, size_t sz) {
     if (kind == SL_ELEM_RC_CYCLIC)
-        return SL_HDR_CYCLIC;
+        return SL_HDR_CYCLIC | SL_HDR_TRACED;
+    if (kind == SL_ELEM_RC_TRACED)
+        return SL_HDR_TRACED;
     const sl_elem_ops *o = sl_rc_elem_ops_of(kind, sz);
-    return o && o->cyclic ? SL_HDR_CYCLIC : 0;
+    return o ? (uint8_t)o->hdr_flags : 0;
 }
 
 static void sl_slot_op(int kind, size_t sz, void *slot, int op) {
@@ -148,6 +153,19 @@ static void sl_slot_visit(int kind, size_t sz, void *slot,
         o->visit(slot, cb, ctx);
 }
 
+/* The value in a slot of the traced container `owner` is about to move out
+ * of it with no release (sl_rc_unmark). The slot still holds it. */
+static void sl_unmark_child(void *child, void *ctx) {
+    (void)ctx;
+    sl_rc_unmark(child);
+}
+
+static inline void sl_slot_moves_out(void *owner, int kind, size_t sz,
+                                     void *slot) {
+    if (__builtin_expect(sl_rc_is_guarded(owner), 0))
+        sl_slot_visit(kind, sz, slot, sl_unmark_child, NULL);
+}
+
 /* The op on slots [from, to) of a contiguous run. */
 static void sl_slots_op(int kind, size_t sz, unsigned char *base,
                         long long from, long long to, int op) {
@@ -178,8 +196,10 @@ SL_API void sl_drop_chan(void *p) {
 
 SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
     if (cap < 1) cap = 1;
-    sl_chan *c = (sl_chan *)sl_rc_alloc(sizeof(sl_chan), SL_TID_CHAN,
-                                        SL_HDR_SHARED);
+    sl_chan *c = (sl_chan *)sl_rc_alloc(
+        sizeof(sl_chan), SL_TID_CHAN,
+        (uint8_t)(SL_HDR_SHARED |
+                  (sl_container_flags(elem_is_ptr, elemsz) & SL_HDR_TRACED)));
     c->buf = (unsigned char *)sl_alloc(elemsz * (size_t)cap);
     c->elemsz = elemsz;
     c->cap = cap;
@@ -196,6 +216,8 @@ SL_API sl_chan *sl_chan_new(size_t elemsz, int cap, int elem_is_ptr) {
  * slot's references. Called with c->mu held. */
 static void sl_chan_take(sl_chan *c, void *out) {
     unsigned char *slot = c->buf + (size_t)c->head * c->elemsz;
+    sl_slot_moves_out(c, c->elem_is_ptr, c->elemsz, slot);
+    sl_rc_unmark(c); /* the queue's other values are one place nearer */
     memcpy(out, slot, c->elemsz);
     memset(slot, 0, c->elemsz);
     c->head = (c->head + 1) % c->cap;
@@ -1216,9 +1238,12 @@ SL_API void sl_arr_push(sl_arr *a, void *val, size_t esz) {
     if (esz != a->esz)
         sl_rt_error("internal: element size mismatch", (long long)esz,
                     (long long)a->esz);
+    void *g = __builtin_expect(sl_rc_is_guarded(a), 0) ? sl_guard_enter(a) : NULL;
     sl_arr_reserve(a, a->len + 1);
     memcpy(a->data + (size_t)a->len * esz, val, esz);
     a->len++;
+    if (g)
+        sl_guard_leave(g);
 }
 
 SL_API void *sl_arr_pop(sl_arr *a, size_t esz) {
@@ -1226,7 +1251,14 @@ SL_API void *sl_arr_pop(sl_arr *a, size_t esz) {
         sl_rt_error("internal: element size mismatch", (long long)esz,
                     (long long)a->esz);
     if (a->len == 0) sl_rt_error("pop from empty list", 0, 0);
-    a->len--;
+    if (__builtin_expect(sl_rc_is_guarded(a), 0)) {
+        void *g = sl_guard_enter(a);
+        a->len--;
+        sl_slot_moves_out(a, a->elem_is_ptr, esz, a->data + (size_t)a->len * esz);
+        sl_guard_leave(g);
+    } else {
+        a->len--;
+    }
     return a->data + (size_t)a->len * esz;
 }
 
@@ -1449,7 +1481,7 @@ static long long sl_map_probe(sl_map *m, const void *k,
     }
 }
 
-static void sl_map_grow(sl_map *m) {
+static void sl_map_grow(sl_map *map) {
     /* Bracketed entry-to-return: the four buffer allocations below go
      * through malloc (AGENTS.md: libc calls under async preemption), and
      * between the first and the rehash ok/ov/oorder hold the only copies
@@ -1457,6 +1489,9 @@ static void sl_map_grow(sl_map *m) {
      * (Under the removed tracing collector, an unbracketed grow once let
      * another task's collection sweep a key mid-rehash.) */
     sl_rt_preempt_disable();
+    /* Filled on the side and put in place in one step, so that whoever
+     * reads the map under its guard finds it whole. */
+    sl_map bigger = *map, *m = &bigger;
     long long old_cap = m->cap;
     if (old_cap * 2 > 2147483647LL)
         sl_rt_error("map too large: slots", old_cap * 2, 2147483647LL);
@@ -1496,6 +1531,14 @@ static void sl_map_grow(sl_map *m) {
         m->order[m->count++] = (int)s;
     }
     m->olen = m->count;
+    if (__builtin_expect(sl_rc_is_guarded(map), 0)) {
+        void *guard = sl_guard_enter(map);
+        sl_rc_unmark(map); /* every entry has moved */
+        *map = bigger;
+        sl_guard_leave(guard);
+    } else {
+        *map = bigger;
+    }
     if (ok)     sl_rc_free_block(ok);
     if (ov)     sl_rc_free_block(ov);
     if (ost)    sl_rc_free_block(ost);
@@ -1524,6 +1567,23 @@ static void sl_map_compact(sl_map *m) {
     m->olen = w;
 }
 
+/* Room for one slot's value taken out of a map, to be released once the
+ * guard is let go: on the stack unless the value is a large struct. */
+typedef struct {
+    _Alignas(16) unsigned char small[128];
+    unsigned char *big;
+} sl_slot_buf;
+
+static unsigned char *sl_slot_buf_get(sl_slot_buf *b, size_t sz) {
+    b->big = sz > sizeof b->small ? (unsigned char *)sl_alloc(sz) : NULL;
+    return b->big ? b->big : b->small;
+}
+
+static void sl_slot_buf_done(sl_slot_buf *b) {
+    if (b->big)
+        sl_rc_free_block(b->big);
+}
+
 SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
     /* Bracketed entry-to-every-return -- not just sl_map_grow's own
      * internal bracket. Between sl_map_probe finding an empty slot and
@@ -1532,6 +1592,7 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
      * value copies can allocate; bracketing the whole function keeps
      * that one multi-step sequence free of async preemption. */
     sl_rt_preempt_disable();
+    void *g = NULL;
     unsigned long long h = sl_map_hash(m, k);
     if ((m->count + 1) * 4 >= m->cap * 3)
         sl_map_grow(m);
@@ -1542,14 +1603,29 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
            already has, so the incoming one's reference is released, and so
            is the overwritten value's. Retained first, so m[k] = m[k] and a
            key that is the stored key itself both keep their value. */
-        sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
-                   SL_SLOT_DROP);
+        unsigned char *slot = m->vals + (size_t)s * m->vsz;
+        if (__builtin_expect(sl_rc_is_guarded(m), 0)) {
+            /* The collector may be reading the map: swap the value under
+               the guard, release the old one after it. */
+            sl_slot_buf old;
+            unsigned char *op = sl_slot_buf_get(&old, m->vsz);
+            g = sl_guard_enter(m);
+            memcpy(op, slot, m->vsz);
+            memcpy(slot, v, m->vsz);
+            sl_guard_leave(g);
+            sl_slot_op(m->val_is_ptr, m->vsz, op, SL_SLOT_DROP);
+            sl_slot_buf_done(&old);
+        } else {
+            sl_slot_op(m->val_is_ptr, m->vsz, slot, SL_SLOT_DROP);
+            memcpy(slot, v, m->vsz);
+        }
         sl_slot_op(m->key_is_ptr, m->ksz, (void *)k, SL_SLOT_DROP);
-        memcpy(m->vals + (size_t)s * m->vsz, v, m->vsz);
         sl_rt_preempt_enable();
         return;
     }
     s = -s - 1;
+    if (__builtin_expect(sl_rc_is_guarded(m), 0))
+        g = sl_guard_enter(m);
     memcpy(m->keys + (size_t)s * m->ksz, k, m->ksz);
     memcpy(m->vals + (size_t)s * m->vsz, v, m->vsz);
     m->state[s] = sl_map_tag(h);
@@ -1558,6 +1634,8 @@ SL_API void sl_map_put(sl_map *m, const void *k, const void *v) {
     m->pos[s] = (int)m->olen;
     m->order[m->olen++] = (int)s;
     m->count++;
+    if (g)
+        sl_guard_leave(g);
     sl_rt_preempt_enable();
 }
 
@@ -1610,10 +1688,23 @@ SL_API void sl_map_del(sl_map *m, const void *k) {
     }
     /* The map's own references to the entry. The caller's key is only
        borrowed for the lookup. */
-    sl_slot_op(m->key_is_ptr, m->ksz, m->keys + (size_t)s * m->ksz,
-               SL_SLOT_DROP);
-    sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
-               SL_SLOT_DROP);
+    void *g = NULL;
+    sl_slot_buf kb, vb;
+    unsigned char *kp = NULL, *vp = NULL;
+    if (__builtin_expect(sl_rc_is_guarded(m), 0)) {
+        /* As in sl_map_put: taken out under the guard, released after. */
+        kp = sl_slot_buf_get(&kb, m->ksz);
+        vp = sl_slot_buf_get(&vb, m->vsz);
+        g = sl_guard_enter(m);
+        sl_rc_unmark(m); /* entries below move between slots */
+        memcpy(kp, m->keys + (size_t)s * m->ksz, m->ksz);
+        memcpy(vp, m->vals + (size_t)s * m->vsz, m->vsz);
+    } else {
+        sl_slot_op(m->key_is_ptr, m->ksz, m->keys + (size_t)s * m->ksz,
+                   SL_SLOT_DROP);
+        sl_slot_op(m->val_is_ptr, m->vsz, m->vals + (size_t)s * m->vsz,
+                   SL_SLOT_DROP);
+    }
     m->order[m->pos[s]] = -1;
     m->count--;
     if (m->count == 0)
@@ -1641,6 +1732,13 @@ SL_API void sl_map_del(sl_map *m, const void *k) {
         hole = j;
     }
     m->state[hole] = 0;
+    if (g) {
+        sl_guard_leave(g);
+        sl_slot_op(m->key_is_ptr, m->ksz, kp, SL_SLOT_DROP);
+        sl_slot_op(m->val_is_ptr, m->vsz, vp, SL_SLOT_DROP);
+        sl_slot_buf_done(&kb);
+        sl_slot_buf_done(&vb);
+    }
     sl_rt_preempt_enable();
 }
 
@@ -1961,8 +2059,10 @@ static void sl_join_task_done(void *j) {
 }
 
 SL_API sl_join *sl_join_new(size_t valsz, int val_is_ptr) {
-    sl_join *j = (sl_join *)sl_rc_alloc(sizeof(sl_join), SL_TID_JOIN,
-                                        SL_HDR_SHARED);
+    sl_join *j = (sl_join *)sl_rc_alloc(
+        sizeof(sl_join), SL_TID_JOIN,
+        (uint8_t)(SL_HDR_SHARED |
+                  (sl_container_flags(val_is_ptr, valsz) & SL_HDR_TRACED)));
     j->valsz = valsz;
     j->val_is_ptr = val_is_ptr;
     j->val = (unsigned char *)sl_alloc(valsz > 0 ? valsz : 1);

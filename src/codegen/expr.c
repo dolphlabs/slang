@@ -1912,7 +1912,7 @@ char *gen_structlit(CG *cg, Expr *e) {
                       xasprintf("%s *_sl_s = (%s *)sl_t2_arena_alloc(sl_task_arena(), sizeof(%s), %d); ",
                                 sc, sc, sc, sd->type_id));
         } else {
-            unsigned rc_flags = sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u;
+            unsigned rc_flags = struct_hdr_flags(sd);
             sb_append(&sb,
                       xasprintf("%s *_sl_s = (%s *)sl_rc_alloc(sizeof(%s), %d, %u); ",
                                 sc, sc, sc, sd->type_id, rc_flags));

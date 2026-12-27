@@ -90,11 +90,19 @@ static void emit_mem_mode_defines(CG *cg) {
         emit_line(cg, "#define SL_MEM_VERIFY 1");
 }
 
+static void compute_struct_cycles(CG *cg);
+
 void emit_prelude(CG *cg) {
     emit_line(cg, "#ifndef _GNU_SOURCE");
     emit_line(cg, "#define _GNU_SOURCE");
     emit_line(cg, "#endif");
     emit_mem_mode_defines(cg);
+    /* Whether any type can be in a cycle: the runtime leaves the marks and
+       guards out of a program where none can (sl_rc.c). A split build's
+       runtime unit serves many programs and keeps them. */
+    compute_struct_cycles(cg);
+    cg->runtime_untraced = !cg->any_traced;
+    emit_line(cg, "#define SL_ANY_TRACED %d", cg->any_traced);
     emit_runtime_file(cg, "sl_mem.h");
     emit_runtime_file(cg, "sl_core.c");
     emit_runtime_file(cg, "sl_rc.c");
@@ -969,10 +977,14 @@ static int struct_index_of(CG *cg, const char *canon) {
  * the struct at index `idx` (-1 for none), or a list or map with slots of
  * type `elem` (NULL for none). Each struct and enum is entered once: an
  * enum can hold itself through a list (enum J { List([J]) }), and a walk
- * that did not remember it never ended. */
+ * that did not remember it never ended. With `sync` the walk goes on
+ * through channels and joins. The per-task collector cannot follow those
+ * (both are shared from the start); the collector of shared cycles does. */
 typedef struct {
     int idx;
+    int enum_idx; /* the enum looked for, or -1 */
     const char *elem;
+    int sync;
     uint8_t *structs_seen, *enums_seen;
 } TypeReach;
 
@@ -999,6 +1011,11 @@ static int type_reaches(CG *cg, const char *t, TypeReach *r) {
         const char *e = arr_elem(t);
         return (r->elem && !strcmp(e, r->elem)) || type_reaches(cg, e, r);
     }
+    if (is_chan(t) || is_join(t)) {
+        if (!r->sync) return 0;
+        const char *e = is_chan(t) ? chan_elem(t) : join_elem(t);
+        return (r->elem && !strcmp(e, r->elem)) || type_reaches(cg, e, r);
+    }
     if (is_map(t)) {
         char *tk, *tv;
         map_kv(t, &tk, &tv);
@@ -1010,6 +1027,7 @@ static int type_reaches(CG *cg, const char *t, TypeReach *r) {
         EnumDef *ed = enum_find_canon(cg, t);
         if (!ed) return 0;
         int ei = (int)(ed - cg->enums.items);
+        if (ei == r->enum_idx) return 1;
         if (r->enums_seen[ei]) return 0;
         r->enums_seen[ei] = 1;
         for (int v = 0; v < ed->nvariants; v++) {
@@ -1034,8 +1052,9 @@ static void type_reach_reset(CG *cg, TypeReach *r) {
 }
 
 static void type_reach_init(CG *cg, TypeReach *r) {
-    r->idx = -1;
+    r->idx = r->enum_idx = -1;
     r->elem = NULL;
+    r->sync = 0;
     r->structs_seen = (uint8_t *)xmalloc((size_t)cg->structs.count + 1);
     r->enums_seen = (uint8_t *)xmalloc((size_t)cg->enums.count + 1);
     type_reach_reset(cg, r);
@@ -1046,16 +1065,31 @@ static void type_reach_free(TypeReach *r) {
     free(r->enums_seen);
 }
 
-/* Can a list or map with slots of type `t` be part of a reference cycle:
- * does a value of type t lead back to a list or map of t? Such a container
- * is made with SL_HDR_CYCLIC, as a struct of a cyclic type is. */
-int elem_reaches_own_container(CG *cg, const char *t) {
+/* The header flags for a container (a list, map, channel or join) with
+ * slots of type `t`: whether it can be part of a reference cycle, that is,
+ * whether a value of type t leads back to a container of t. SL_HDR_CYCLIC as
+ * for a struct of a cyclic type, SL_HDR_TRACED when channels and joins are
+ * followed too. */
+unsigned elem_reaches_own_container(CG *cg, const char *t) {
     TypeReach r;
+    unsigned flags = 0;
     type_reach_init(cg, &r);
     r.elem = t;
-    int yes = type_reaches(cg, t, &r);
+    if (type_reaches(cg, t, &r))
+        flags = CG_HDR_CYCLIC | CG_HDR_TRACED;
+    if (!flags) {
+        type_reach_reset(cg, &r);
+        r.sync = 1;
+        if (type_reaches(cg, t, &r))
+            flags = CG_HDR_TRACED;
+    }
     type_reach_free(&r);
-    return yes;
+    return flags;
+}
+
+unsigned struct_hdr_flags(StructDef *sd) {
+    return (sd->is_cyclic ? CG_HDR_CYCLIC : 0u) |
+           (sd->is_traced ? CG_HDR_TRACED : 0u);
 }
 
 static void compute_struct_cycles(CG *cg) {
@@ -1065,12 +1099,38 @@ static void compute_struct_cycles(CG *cg) {
     for (int i = 0; i < n; i++) {
         StructDef *sd = cg->structs.items[i];
         sd->type_id = 7 + i; /* SL_TID_USER_BASE + i */
-        sd->is_cyclic = 0;
+        sd->is_cyclic = sd->is_traced = 0;
         if (!sd->is_gc) continue;
+        r.idx = i;
+        r.sync = 0;
+        type_reach_reset(cg, &r);
+        if (struct_fields_reach(cg, sd, &r))
+            sd->is_cyclic = sd->is_traced = 1;
+        if (sd->is_cyclic) continue;
+        r.sync = 1;
+        type_reach_reset(cg, &r);
+        if (struct_fields_reach(cg, sd, &r))
+            sd->is_traced = 1;
+    }
+    /* Does any type lead back to itself at all, a value struct or an enum
+       through a list or a channel included? A program where none does needs
+       no guard on any store (rc_slot_store). */
+    cg->any_traced = 0;
+    r.sync = 1;
+    for (int i = 0; i < n && !cg->any_traced; i++) {
         type_reach_reset(cg, &r);
         r.idx = i;
-        if (struct_fields_reach(cg, sd, &r))
-            sd->is_cyclic = 1;
+        cg->any_traced = cg->structs.items[i]->is_traced ||
+                         struct_fields_reach(cg, cg->structs.items[i], &r);
+    }
+    r.idx = -1;
+    for (int i = 0; i < cg->enums.count && !cg->any_traced; i++) {
+        EnumDef *ed = &cg->enums.items[i];
+        r.enum_idx = i;
+        type_reach_reset(cg, &r);
+        for (int v = 0; v < ed->nvariants; v++)
+            for (int f = 0; f < ed->v_ntypes[v]; f++)
+                cg->any_traced |= type_reaches(cg, ed->v_types[v][f], &r);
     }
     type_reach_free(&r);
 }
@@ -1416,9 +1476,9 @@ void emit_elem_ops_table(CG *cg) {
         for (int i = 0; i < cg->n_elem_val; i++) {
             char *name = c_string_literal(cg->elem_val_types[i]);
             emit_line(cg, "{ sl_eop%d_drop, sl_eop%d_share, sl_eop%d_retain, "
-                          "sl_eop%d_visit, (uint32_t)sizeof(%s), %d, %s },",
+                          "sl_eop%d_visit, (uint32_t)sizeof(%s), %u, %s },",
                       i, i, i, i, ctype_of(cg, cg->elem_val_types[i]),
-                      elem_in_cycle(cg, cg->elem_val_types[i]), name);
+                      elem_hdr_flags(cg, cg->elem_val_types[i]), name);
         }
         cg->indent--;
         emit_line(cg, "};");
@@ -1457,6 +1517,11 @@ void emit_elem_ops_table(CG *cg) {
 
 static void emit_tritier_type_table(CG *cg) {
     compute_struct_cycles(cg);
+    if (cg->any_traced && cg->runtime_untraced) {
+        fprintf(stderr, "slang: internal error: a cyclic type appeared after "
+                        "the runtime was emitted without its guards\n");
+        exit(1);
+    }
 
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
@@ -1470,7 +1535,7 @@ static void emit_tritier_type_table(CG *cg) {
             emit_line(cg, "extern void sl_share_%s(void *p);", m);
             if (!sd->is_gc)
                 emit_line(cg, "extern void sl_retain_val_%s(void *p);", m);
-            if (sd->is_gc && sd->is_cyclic)
+            if (sd->is_gc && sd->is_traced)
                 emit_line(cg, "extern void sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx);", m);
             cg->out = prev;
             dev_unit_maybe_flush(cg, cg->dev_unit_target);
@@ -1504,7 +1569,7 @@ static void emit_tritier_type_table(CG *cg) {
             cg->indent--;
             emit_line(cg, "}");
         }
-        if (sd->is_gc && sd->is_cyclic) {
+        if (sd->is_gc && sd->is_traced) {
             emit_line(cg, "%svoid sl_visit_%s(void *p, void (*cb)(void *, void *), void *ctx) {", qual, m);
             cg->indent++;
             emit_line(cg, "%s *o = (%s *)p;", m, m);
@@ -1543,9 +1608,9 @@ static void emit_tritier_type_table(CG *cg) {
         int has_rc = struct_has_rc_fields(cg, sd);
         const char *drop_fn  = has_rc ? xasprintf("sl_drop_%s", m) : "NULL";
         const char *share_fn = has_rc ? xasprintf("sl_share_%s", m) : "NULL";
-        const char *visit_fn = (has_rc && sd->is_gc && sd->is_cyclic)
+        const char *visit_fn = (has_rc && sd->is_gc && sd->is_traced)
                                    ? xasprintf("sl_visit_%s", m) : "NULL";
-        const char *flags    = sd->is_cyclic ? "SL_HDR_CYCLIC" : "0";
+        const char *flags    = xasprintf("%u", struct_hdr_flags(sd));
         emit_line(cg, "{ %s, %s, %s, (uint32_t)sizeof(%s), %s, \"%s\" },",
                   drop_fn, share_fn, visit_fn, m, flags, sd->canonical);
     }

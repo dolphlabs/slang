@@ -922,13 +922,11 @@ static char *rc_field_store(CG *cg, const char *ft, const char *slotp,
     if (!(type_is_rc_managed(cg, ft) || type_is_rc_value(cg, ft)))
         return xstrdup("");
     const char *fc = ctype_of(cg, ft);
-    return xasprintf("{ %s _sl_rcv = %s; %s *_sl_fp = %s; %s%s%s*_sl_fp = "
-                     "_sl_rcv; }",
+    return xasprintf("{ %s _sl_rcv = %s; %s *_sl_fp = %s; %s%s}",
                      fc, val, fc, slotp,
                      rc_store_retain(cg, ft, "_sl_rcv",
                                      expr_is_rc_fresh(cg, value)),
-                     rc_slot_share(cg, ft, kind, parent, "_sl_fp", "_sl_rcv"),
-                     rc_store_release_old(cg, ft, "(*_sl_fp)"));
+                     rc_slot_store(cg, ft, kind, parent, "_sl_fp", "_sl_rcv"));
 }
 
 static void break_push(CG *cg, int kind, const char *end, int arena_mark) {
@@ -1681,12 +1679,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                     RcSlotKind kind =
                         rc_slot_of_name(cg, left, s->line, &parent);
                     emit_line(cg, "{ %s _sl_rcv = %s;", ctype_of(cg, ft), val);
-                    emit_line(cg, "  %s%s%s%s = _sl_rcv; }",
+                    emit_line(cg, "  %s%s}",
                               rc_store_retain(cg, ft, "_sl_rcv",
                                               expr_is_rc_fresh(cg, s->as.assign.value)),
-                              rc_slot_share(cg, ft, kind, parent,
-                                            xasprintf("&%s", slot), "_sl_rcv"),
-                              rc_store_release_old(cg, ft, slot), slot);
+                              rc_slot_store(cg, ft, kind, parent,
+                                            xasprintf("&%s", slot), "_sl_rcv"));
                 } else {
                     emit_line(cg, "%s%s%s = %s;", b, struct_access(cg, bt),
                               sanitize_ident(sd->fields[fi]), val);
@@ -1772,12 +1769,11 @@ void gen_stmt(CG *cg, Stmt *s) {
                    keeps a plain store. */
                 const char *ic = ctype_of(cg, inner);
                 emit_line(cg, "{ %s _sl_rcv = %s; %s *_sl_dp = %s;", ic, val, ic, p);
-                emit_line(cg, "  %s%s%s*_sl_dp = _sl_rcv; }",
+                emit_line(cg, "  %s%s}",
                           rc_store_retain(cg, inner, "_sl_rcv",
                                           expr_is_rc_fresh(cg, s->as.assign.value)),
-                          rc_slot_share(cg, inner, rc_slot_of_ptr(cg, pt),
-                                        "_sl_dp", "_sl_dp", "_sl_rcv"),
-                          rc_store_release_old(cg, inner, "(*_sl_dp)"));
+                          rc_slot_store(cg, inner, rc_slot_of_ptr(cg, pt),
+                                        "_sl_dp", "_sl_dp", "_sl_rcv"));
                 break;
             }
             emit_line(cg, "*(%s) = %s;", p, val);
@@ -2063,11 +2059,11 @@ void gen_stmt(CG *cg, Stmt *s) {
             char *rel = rc_store_release_old(cg, elem, "_sl_old");
             if (rel[0]) {
                 emit_line(cg,
-                          "{ %s%s%s%s *_sl_slot = (%s *)(void *)sl_arr_get(%s, %s, "
-                          "sizeof(%s), %s); %s _sl_old = *_sl_slot; "
-                          "*_sl_slot = (%s)(%s); %s}",
-                          prelude.data, ret_s, share_s, ec, ec, b, i, ec, at,
-                          ec, ec, val, rel);
+                          "{ %s%s%s *_sl_slot = (%s *)(void *)sl_arr_get(%s, %s, "
+                          "sizeof(%s), %s); %s _sl_rcv = (%s)(%s); %s}",
+                          prelude.data, ret_s, ec, ec, b, i, ec, at, ec, ec, val,
+                          rc_slot_store(cg, elem, RC_SLOT_IN, b, "_sl_slot",
+                                        "_sl_rcv"));
                 break;
             }
             emit_line(cg,

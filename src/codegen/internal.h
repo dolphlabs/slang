@@ -47,6 +47,7 @@ typedef struct {
     char *cname;         /* and its name in C, "struct tm" */
     int type_id;         /* 1-based index into sl_tritier_type_table[] */
     int is_cyclic;       /* 1 if reachable from itself in the type graph */
+    int is_traced;       /* the same, following channels and joins too */
     char **fields;
     const char **ftypes; /* canonical slang field types */
     char **ftags;        /* raw struct tag per field, or NULL */
@@ -77,6 +78,7 @@ typedef struct StructTmpl {
     int is_gc;
     int type_id;         /* 1-based index into sl_tritier_type_table[] */
     int is_cyclic;       /* 1 if reachable from itself in the type graph */
+    int is_traced;       /* the same, following channels and joins too */
     char **tparams;
     int ntparams;
     char **fields;
@@ -470,7 +472,9 @@ struct CG {
     CGCache drop_map;       /* type spelling -> type_needs_drop result            */
     CGCache copy_map;       /* type spelling -> type_is_copy result               */
     CGCache gc_ptr_map;     /* type spelling -> type_is_gc_ptr result             */
-    CGCache elem_cycle_map; /* type spelling -> elem_in_cycle result              */
+    CGCache elem_cycle_map; /* type spelling -> elem_hdr_flags result, plus one   */
+    int runtime_untraced;   /* the runtime was emitted with SL_ANY_TRACED 0       */
+    int any_traced;         /* some type of the program can be in a cycle         */
     CGCache gc_roots_map;   /* type spelling -> type_has_gc_roots result          */
     CGCache import_map;     /* cur_pkg/alias -> target pkg   (import_try)         */
     CGCache struct_pkg_map; /* pkg/name      -> StructDef *  (struct_find_in_pkg) */
@@ -876,8 +880,9 @@ int type_is_gc_ptr(CG *cg, const char *t);
 int type_has_gc_roots(CG *cg, const char *t);
 int type_is_pointer_free(CG *cg, const char *t);
 int elem_trace_flag(CG *cg, const char *t);
-int elem_in_cycle(CG *cg, const char *t);
-int elem_reaches_own_container(CG *cg, const char *t);
+unsigned elem_hdr_flags(CG *cg, const char *t);
+unsigned elem_reaches_own_container(CG *cg, const char *t);
+unsigned struct_hdr_flags(StructDef *sd);
 char *gc_struct_alloc_expr(CG *cg, StructDef *sd);
 void emit_elem_ops_decl(CG *cg);
 void emit_elem_ops_table(CG *cg);
@@ -1023,6 +1028,8 @@ char *uw_tmp_close(CG *cg, int first);
 void uw_tmp_track(CG *cg, StrBuf *prelude, int *first, Expr *e,
                   const char *t, const char *cname);
 #define UW_LEAVE_MARK "/*SL_UW_LEAVE*/"
+#define CG_HDR_CYCLIC 2u   /* runtime/sl_mem.h SL_HDR_CYCLIC */
+#define CG_HDR_TRACED 32u  /* runtime/sl_mem.h SL_HDR_TRACED */
 #define CG_SL_ELEM_VAL 16 /* runtime/sl_mem.h SL_ELEM_VAL */
 
 int  expr_is_rc_fresh(CG *cg, Expr *e);
@@ -1049,6 +1056,8 @@ typedef enum {
 } RcSlotKind;
 RcSlotKind rc_slot_of_name(CG *cg, const char *name, int line, char **parent);
 RcSlotKind rc_slot_of_ptr(CG *cg, const char *t);
+char *rc_slot_store(CG *cg, const char *t, RcSlotKind kind, const char *parent,
+                    const char *slotp, const char *val);
 char *rc_slot_share(CG *cg, const char *t, RcSlotKind kind, const char *parent,
                     const char *slotp, const char *val);
 char *rc_parent_shared_test(const char *parent);

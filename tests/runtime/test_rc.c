@@ -160,6 +160,79 @@ static void test_arena_flag_ignored(void) {
     assert(sl_mem_verify_check() == 0);
 }
 
+/* The count of a shared object that can be in a cycle carries the shared
+ * collector's mark: a release clears it, a retain does not, moving a
+ * reference out of a slot (sl_rc_unmark) does, and the count comes out right
+ * with the mark set at any moment. */
+#define TRACED (SL_HDR_SHARED | SL_HDR_TRACED)
+
+static void *traced_worker(void *arg) {
+    Node *n = (Node *)arg;
+    for (int i = 0; i < 200000; i++) {
+        sl_retain(n);
+        if (i % 16 == 0)
+            __atomic_fetch_or(&sl_hdr_of(n)->rc, SL_RC_MARK, __ATOMIC_ACQ_REL);
+        sl_release(n);
+    }
+    return NULL;
+}
+
+static void test_traced_count(void) {
+    sl_mem_stats_reset();
+    Node *n = (Node *)sl_rc_alloc(sizeof(Node), TID_NODE, TRACED);
+    uint32_t *rc = &sl_hdr_of(n)->rc;
+    sl_retain(n);
+    *rc |= SL_RC_MARK;
+    sl_retain(n);
+    assert(*rc == (SL_RC_MARK | 3u));
+    sl_release(n);
+    assert(*rc == 2);
+    *rc |= SL_RC_MARK;
+    sl_rc_unmark(n);
+    assert(*rc == 2);
+    pthread_t th[4];
+    for (int i = 0; i < 4; i++)
+        pthread_create(&th[i], NULL, traced_worker, n);
+    for (int i = 0; i < 4; i++)
+        pthread_join(th[i], NULL);
+    assert((*rc & SL_RC_COUNT) == 2);
+    /* a marked object still dies with its last reference */
+    sl_release(n);
+    *rc |= SL_RC_MARK;
+    sl_release(n);
+    assert(sl_mem_verify_check() == 0);
+}
+
+/* A reader under the guard sees each two-word store whole. */
+static long guarded_slot[2];
+static int guard_stop;
+
+static void *guard_writer(void *arg) {
+    long k = (long)arg;
+    while (!__atomic_load_n(&guard_stop, __ATOMIC_RELAXED)) {
+        void *g = sl_guard_enter(guarded_slot);
+        guarded_slot[0] = k;
+        guarded_slot[1] = -k;
+        sl_guard_leave(g);
+    }
+    return NULL;
+}
+
+static void test_guard(void) {
+    pthread_t th[3];
+    for (long i = 0; i < 3; i++)
+        pthread_create(&th[i], NULL, guard_writer, (void *)(i + 1));
+    for (int i = 0; i < 100000; i++) {
+        void *g = sl_guard_enter(guarded_slot);
+        long a = guarded_slot[0], b = guarded_slot[1];
+        sl_guard_leave(g);
+        assert(a == -b);
+    }
+    __atomic_store_n(&guard_stop, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < 3; i++)
+        pthread_join(th[i], NULL);
+}
+
 int main(void) {
     sl_rc_register_types(test_types, 2);
     test_basic_rc_and_uniqueness();
@@ -167,7 +240,9 @@ int main(void) {
     test_cross_thread_move();
     test_shared_concurrent_rc();
     test_arena_flag_ignored();
+    test_traced_count();
+    test_guard();
     sl_rc_flush_tcache();
-    printf("PASS test_rc (all 5 suites, 0 leaks)\n");
+    printf("PASS test_rc (all 7 suites, 0 leaks)\n");
     return 0;
 }

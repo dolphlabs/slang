@@ -1399,31 +1399,34 @@ char *gc_struct_alloc_expr(CG *cg, StructDef *sd) {
     (void)cg;
     const char *sname = mangle_struct(sd->canonical);
     return xasprintf("(%s *)sl_rc_alloc(sizeof(%s), %d, %u)", sname, sname,
-                     sd->type_id, sd->is_cyclic ? 2u /* SL_HDR_CYCLIC */ : 0u);
+                     sd->type_id, struct_hdr_flags(sd));
 }
 
 /* elem_reaches_own_container, remembered per type: asked for every list and
  * map the program makes. */
-int elem_in_cycle(CG *cg, const char *t) {
+unsigned elem_hdr_flags(CG *cg, const char *t) {
     void *hit = sv_get(&cg->elem_cycle_map, t);
     if (hit)
-        return hit == SV_YES;
-    int yes = elem_reaches_own_container(cg, t);
-    sv_put(&cg->elem_cycle_map, t, yes ? SV_YES : SV_NO);
-    return yes;
+        return (unsigned)((uintptr_t)hit - 1);
+    unsigned flags = elem_reaches_own_container(cg, t);
+    sv_put(&cg->elem_cycle_map, t, (void *)(uintptr_t)(flags + 1));
+    return flags;
 }
 
 /* The element kind a list, map, chan or join is built with for its slots
  * (runtime/sl_containers.c, sl_slot_op): SL_ELEM_RC (3) for an RC pointer,
  * or SL_ELEM_RC_CYCLIC (4) when a list or map of them can be in a cycle,
+ * or SL_ELEM_RC_TRACED (5) when only one through a channel or join can,
  * SL_ELEM_VAL + i for an RC value, which the program's element table
  * drops and shares. Every other slot holds nothing to retain or drop: 1
  * (a type type_has_gc_roots names), SL_ELEM_NOPTR (2) when provably
  * pointer-free, 0 otherwise -- three kinds the runtime treats alike, kept
  * apart from when the tracing collector scanned them differently. */
 int elem_trace_flag(CG *cg, const char *t) {
-    if (type_is_rc_managed(cg, t))
-        return elem_in_cycle(cg, t) ? 4 : 3; /* SL_ELEM_RC_CYCLIC, SL_ELEM_RC */
+    if (type_is_rc_managed(cg, t)) {
+        unsigned f = elem_hdr_flags(cg, t);
+        return f & CG_HDR_CYCLIC ? 4 : f & CG_HDR_TRACED ? 5 : 3;
+    }
     if (type_is_rc_value(cg, t))
         return elem_val_kind(cg, t);
     if (type_has_gc_roots(cg, t))
