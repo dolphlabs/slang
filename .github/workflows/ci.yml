@@ -25,6 +25,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      soak:
+        description: "Minutes to stress the shared-cycle collector (0: skip)"
+        default: "0"
 
 permissions:
   contents: read
@@ -151,7 +155,7 @@ jobs:
     runs-on: ubuntu-24.04
     # spawn_churn alone takes ~19 min under ASan (25 with the stack entry
     # checks ASan builds make); the whole job ran 26 min before them.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -167,6 +171,45 @@ jobs:
 
       - name: Concurrency tests under AddressSanitizer
         run: tests/sanitize.sh 20
+
+  # The shared-cycle collector under stress for as long as asked, and how
+  # late a timer fires beside it. Only when the workflow is run by hand with
+  # "soak" set: for a change to runtime/sl_scc.c or what it depends on.
+  soak:
+    name: soak ${{ matrix.mode }} (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' && inputs.soak != '' && inputs.soak != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [linux-x86_64, linux-arm64]
+        mode: [asan, race]
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build slangc
+        run: make slangc
+
+      - name: Timer lateness beside a collection of 100,000 objects
+        if: matrix.mode == 'asan'
+        run: |
+          ./slangc bench/gc/shared_pause/main.sl -o /tmp/pause
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            echo "off: $(SLANG_SHARED_CYCLES=0 /tmp/pause)"
+            echo "busy: $(BUSY=1 SLANG_SHARED_CYCLES=0 /tmp/pause)"
+            echo "on:  $(SLANG_SHARED_CYCLES=1 SLANG_SHARED_CYCLES_AT=1 /tmp/pause)"
+          done
+
+      - name: Stress
+        run: tests/soak.sh --${{ matrix.mode }} "$MINUTES"
+        env:
+          MINUTES: ${{ inputs.soak }}
 
   # Every test under --mem-verify: none may end with live RC blocks unless
   # tests/leaks_allow.txt lists it with a reason. Under reference counting
