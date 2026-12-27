@@ -235,6 +235,50 @@ jobs:
       - name: Every test under --mem-verify
         run: tests/leaks.sh 4
 
+  # Every program with the newest GCC and Clang, as users will have them
+  # before the runners do, and with link-time optimisation, which sees
+  # through the function boundaries that keep a thread-local address from
+  # outliving a task's move to another thread. The images float on purpose.
+  # Also the only job whose OpenSSL has QUIC (3.5): the others test only the
+  # error that says so.
+  newest:
+    name: newest ${{ matrix.cc }} (linux-x86_64)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            image: gcc:latest
+            lto: -flto=auto
+          - cc: clang
+            image: silkeh/clang:latest
+            lto: -flto=thin -fuse-ld=lld
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends make git pkg-config \
+            libssl-dev libsqlite3-dev zlib1g-dev libzstd-dev libbrotli-dev \
+            liblz4-dev openssl
+          command -v cc || ln -s "$(command -v ${{ matrix.cc }})" /usr/local/bin/cc
+          cc --version
+          openssl version
+          pkg-config --atleast-version=3.5 openssl
+
+      - name: Build slangc
+        run: make slangc CC=${{ matrix.cc }}
+
+      - name: Every program
+        run: DEV_FLAGS="" SLANG_CC="${{ matrix.cc }}" tests/dev.sh 4
+
+      - name: Every program, with link-time optimisation
+        run: DEV_FLAGS="" SLANG_CC="${{ matrix.cc }} ${{ matrix.lto }}" tests/dev.sh 4
+
   # The concurrency tests under ThreadSanitizer (slangc --race), 3 runs
   # each. A report fails unless tests/tsan.supp lists it with a reason.
   race:

@@ -387,7 +387,10 @@ luck.
         accessors).
   - [ ] Annotate the per-worker cache for TSan (acquire/release on switch,
         or move it onto the worker), so the TSan leg in item 1 can run.
-  - [ ] Add a CI build with `-flto` and with the newest GCC and Clang.
+  - [x] Add a CI build with `-flto` and with the newest GCC and Clang: the
+        `newest` job runs every program with each, normally and with
+        `-flto`. GCC 16.2 and Clang 22 passed, but for `include` and
+        `link "./file.c"` under `-flto`, both fixed.
 
 - [ ] **8. Cheaper string retain/release.** *(finding 8)*
   Every `str` retain/release does a three-level page-bitmap lookup and a
