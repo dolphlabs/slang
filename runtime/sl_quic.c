@@ -20,11 +20,28 @@
 
 #if SL_HAVE_QUIC
 
+/* One UDP socket and what shares it: a dialled connection and its streams,
+ * or a listener, the connections it accepted and theirs.
+ *
+ * OpenSSL takes in every datagram for whichever object is used, so the
+ * socket's readiness says nothing to the task whose data another task's call
+ * already took. So of the tasks waiting, one waits on the socket (the
+ * poller) and the rest are parked here, and whoever takes in a datagram
+ * wakes them all to look again (sl_quic_wake). They used to wait on the
+ * socket each, where the reactor keeps one task for each direction, and
+ * look again every 2 ms; but the first to wait saw no others, did not, and
+ * slept until its deadline if a second took its data. */
 typedef struct sl_quic_domain {
     int fd;
     pthread_mutex_t mu;
     int refcnt;
-    int waiters;
+    sl_task *parked;    /* by `next`, each with its io_deadline_ns */
+    int polling;        /* a task is the poller, */
+    int poll_rw;        /* waiting in this direction, */
+    sl_until poll_until; /* until then (0: for ever), */
+    int interrupted;    /* and has been told to stop */
+    unsigned wakes;     /* counts sl_quic_wake */
+    int took;           /* datagrams came in since the last one */
 } sl_quic_domain;
 
 typedef struct sl_quic_obj {
@@ -39,7 +56,6 @@ static sl_quic_domain *sl_quic_domain_new(int fd) {
     d->fd = fd;
     pthread_mutex_init(&d->mu, NULL);
     d->refcnt = 1;
-    d->waiters = 0;
     return d;
 }
 
@@ -63,50 +79,146 @@ static void sl_quic_lock(sl_quic_domain *d) {
     pthread_mutex_lock(&d->mu);
 }
 
+/* The socket's BIO calls this around each operation: see `took`. */
+static long sl_quic_bio_cb(BIO *b, int oper, const char *argp, size_t len,
+                           int argi, long argl, int ret, size_t *processed) {
+    (void)argp; (void)len; (void)argi; (void)argl;
+    if (oper == (BIO_CB_RECVMMSG | BIO_CB_RETURN) && ret > 0 && processed &&
+        *processed > 0)
+        ((sl_quic_domain *)BIO_get_callback_arg(b))->took = 1;
+    return ret;
+}
+
+static void sl_quic_watch(sl_quic_domain *d, BIO *bio) {
+    BIO_set_callback_arg(bio, (char *)d);
+    BIO_set_callback_ex(bio, sl_quic_bio_cb);
+}
+
+/* Under the domain's lock, as is everything down to sl_quic_wait. */
+static void sl_quic_interrupt_poller(sl_quic_domain *d) {
+    if (d->polling && !d->interrupted) {
+        d->interrupted = 1;
+        sl_reactor_interrupt(d->fd, d->poll_rw);
+    }
+}
+
+/* Every waiting task looks again. */
+static void sl_quic_wake(sl_quic_domain *d) {
+    d->took = 0;
+    d->wakes++;
+    sl_task *t = d->parked;
+    d->parked = NULL;
+    while (t) {
+        sl_task *next = t->next;
+        t->next = NULL;
+        sl_task_resume(t);
+        t = next;
+    }
+    sl_quic_interrupt_poller(d);
+}
+
 static void sl_quic_unlock(sl_quic_domain *d) {
+    if (d->took)
+        sl_quic_wake(d);
     pthread_mutex_unlock(&d->mu);
     sl_rt_preempt_enable();
 }
 
-static sl_until sl_quic_compute_wait_deadline(SSL *ssl, sl_quic_domain *dom,
-                                              sl_until user_deadline) {
-    long long now = sl_now_ns();
-    sl_until dl = user_deadline;
-
+/* When OpenSSL next has something to do for anything on the socket (resend
+ * a lost packet, give up on a peer), or 0. */
+static sl_until sl_quic_event_at(SSL *ssl) {
     struct timeval tv;
     int is_inf = 1;
-    if (SSL_get_event_timeout(ssl, &tv, &is_inf) == 1 && !is_inf) {
-        long long qns = (long long)tv.tv_sec * 1000000000LL +
-                        (long long)tv.tv_usec * 1000LL;
-        if (qns < 100000LL) qns = 100000LL; /* 100 us floor to avoid busy spin */
-        sl_until qdl = (sl_until)(now + qns);
-        if (!dl || qdl < dl) dl = qdl;
-    }
-    /* When multiple Slang tasks share one QUIC UDP socket (e.g. concurrent
-     * streams or listener + accepted connections), cap each reactor sleep so a
-     * datagram consumed by another task's SSL_handle_events is noticed quickly. */
-    if (dom->waiters > 0) {
-        sl_until cap = (sl_until)(now + 2000000LL); /* 2 ms */
-        if (!dl || cap < dl) dl = cap;
-    }
-    return dl;
+    if (SSL_get_event_timeout(ssl, &tv, &is_inf) != 1 || is_inf)
+        return 0;
+    long long ns = (long long)tv.tv_sec * 1000000000LL +
+                   (long long)tv.tv_usec * 1000LL;
+    if (ns < 100000LL) ns = 100000LL; /* 100 us floor to avoid busy spin */
+    return (sl_until)(sl_now_ns() + ns);
 }
 
-static int sl_quic_wait(SSL *ssl, sl_quic_domain *dom, int rw,
+static sl_until sl_quic_sooner(sl_until a, sl_until b) {
+    return !a || (b && b < a) ? b : a;
+}
+
+/* The poller sleeps until `at` at the latest: it looks again if it was
+ * going to sleep longer. */
+static void sl_quic_poll_by(sl_quic_domain *d, sl_until at) {
+    if (at && (!d->poll_until || at < d->poll_until))
+        sl_quic_interrupt_poller(d);
+}
+
+/* sl_quic_unlock after sending: the poller must be up to send it again if
+ * it is lost, as this task may not wait at all. */
+static void sl_quic_unlock_sent(sl_quic_domain *d, SSL *ssl) {
+    if (d->polling && !d->took)
+        sl_quic_poll_by(d, sl_quic_event_at(ssl));
+    sl_quic_unlock(d);
+}
+
+/* sl_quic_unlock before waiting: what sl_quic_wait compares, so that a
+ * datagram another task takes in between is not missed. */
+static unsigned sl_quic_unlock_seen(sl_quic_domain *d) {
+    if (d->took)
+        sl_quic_wake(d);
+    unsigned seen = d->wakes;
+    sl_quic_unlock(d);
+    return seen;
+}
+
+/* Until something may have changed for `ssl` since `seen`: 0, to try again;
+ * -2 at the caller's deadline; -1 or SL_REACTOR_CLOSED. */
+static int sl_quic_wait(SSL *ssl, sl_quic_domain *dom, unsigned seen,
                         sl_until user_deadline) {
     if (user_deadline && sl_until_hit(user_deadline))
         return -2;
+    int w = 0;
     sl_quic_lock(dom);
-    sl_until dl = sl_quic_compute_wait_deadline(ssl, dom, user_deadline);
-    dom->waiters++;
-    sl_quic_unlock(dom);
+    if (dom->wakes == seen && dom->polling) {
+        sl_task *self = sl_rt_cur();
+        self->io_deadline_ns = user_deadline;
+        self->next = dom->parked;
+        dom->parked = self;
+        sl_quic_poll_by(dom, sl_quic_sooner(user_deadline,
+                                            sl_quic_event_at(ssl)));
+        sl_task_set_wait(self, "quic io");
+        sl_task_park(&dom->mu);
+        self->io_deadline_ns = 0;
+        sl_rt_preempt_enable(); /* sl_quic_lock's; the park unlocked mu */
+    } else if (dom->wakes == seen) {
+        dom->polling = 1;
+        do {
+            sl_until dl = sl_quic_sooner(user_deadline, sl_quic_event_at(ssl));
+            for (sl_task *t = dom->parked; t; t = t->next)
+                dl = sl_quic_sooner(dl, t->io_deadline_ns);
+            dom->poll_until = dl;
+            /* Whatever is waited for, it comes in a datagram, unless
+               OpenSSL has one to send that the socket had no room for. */
+            dom->poll_rw = SSL_net_write_desired(ssl) ? SL_REACTOR_WRITE
+                                                      : SL_REACTOR_READ;
+            sl_quic_unlock(dom);
 
-    int w = sl_reactor_wait_until(dom->fd, rw, 1, dl);
+            w = sl_reactor_wait_until(dom->fd, dom->poll_rw, 1, dl);
 
-    sl_quic_lock(dom);
-    dom->waiters--;
-    sl_quic_unlock(dom);
-
+            sl_quic_lock(dom);
+            if (dom->interrupted) {
+                sl_reactor_interrupt_clear(dom->fd, dom->poll_rw);
+                dom->interrupted = 0;
+                /* only to wait less long: still the poller */
+                if (w == 0 && dom->wakes == seen)
+                    continue;
+            }
+            break;
+        } while (1);
+        dom->polling = 0;
+        /* Somebody else has to poll now, and may have what came in. */
+        SSL_handle_events(ssl);
+        ERR_clear_error();
+        sl_quic_wake(dom);
+        sl_quic_unlock(dom);
+    } else {
+        sl_quic_unlock(dom);
+    }
     if (w == -1 || w == SL_REACTOR_CLOSED)
         return w;
     if (user_deadline && sl_until_hit(user_deadline))
@@ -306,6 +418,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_dial(const char *host, int port,
         sl_rt_preempt_enable();
         return sl_net_err_rawptr("quic: out of memory");
     }
+    sl_quic_watch(dom, bio);
 
     for (;;) {
         sl_quic_lock(dom);
@@ -316,7 +429,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_dial(const char *host, int port,
         ebuf[0] = '\0';
         if (r != 1 && err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE)
             sl_quic_err_into(ebuf, sizeof(ebuf));
-        sl_quic_unlock(dom);
+        unsigned seen = sl_quic_unlock_seen(dom);
 
         if (r == 1) break;
         if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
@@ -326,8 +439,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_dial(const char *host, int port,
             sl_quic_domain_unref(dom);
             return sl_net_err_rawptr(ebuf[0] ? ebuf : "quic handshake failed");
         }
-        int rw = (err == SSL_ERROR_WANT_WRITE) ? SL_REACTOR_WRITE : SL_REACTOR_READ;
-        int w = sl_quic_wait(ssl, dom, rw, u);
+        int w = sl_quic_wait(ssl, dom, seen, u);
         if (w == -2) {
             sl_rt_preempt_disable();
             SSL_free(ssl);
@@ -414,6 +526,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_listen(const char *host, int port,
         sl_quic_domain_unref(dom);
         return sl_net_err_rawptr("quic: out of memory");
     }
+    sl_quic_watch(dom, bio);
     obj->ssl = listener;
     obj->dom = dom;
     return sl_net_ok_rawptr((void *)obj);
@@ -462,7 +575,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_accept(void *lv, sl_until u) {
                 ebuf[0] = '\0';
                 if (hr != 1 && herr != SSL_ERROR_WANT_READ && herr != SSL_ERROR_WANT_WRITE)
                     sl_quic_err_into(ebuf, sizeof(ebuf));
-                sl_quic_unlock(l->dom);
+                unsigned seen = sl_quic_unlock_seen(l->dom);
 
                 if (hr == 1) break;
                 if (herr != SSL_ERROR_WANT_READ && herr != SSL_ERROR_WANT_WRITE) {
@@ -472,8 +585,7 @@ SL_API sl_res_rawptr_str *sl_net_quic_accept(void *lv, sl_until u) {
                     sl_quic_domain_unref(l->dom);
                     return sl_net_err_rawptr(ebuf[0] ? ebuf : "quic accept handshake failed");
                 }
-                int rw = (herr == SSL_ERROR_WANT_WRITE) ? SL_REACTOR_WRITE : SL_REACTOR_READ;
-                int hw = sl_quic_wait(conn, l->dom, rw, u);
+                int hw = sl_quic_wait(conn, l->dom, seen, u);
                 if (hw == -2) {
                     sl_quic_lock(l->dom);
                     SSL_free(conn);
@@ -502,9 +614,9 @@ SL_API sl_res_rawptr_str *sl_net_quic_accept(void *lv, sl_until u) {
             obj->dom = l->dom;
             return sl_net_ok_rawptr((void *)obj);
         }
-        sl_quic_unlock(l->dom);
+        unsigned seen = sl_quic_unlock_seen(l->dom);
 
-        int w = sl_quic_wait(l->ssl, l->dom, SL_REACTOR_READ, u);
+        int w = sl_quic_wait(l->ssl, l->dom, seen, u);
         if (w == -2) return sl_net_err_rawptr("timeout");
         if (w < 0) return sl_net_err_rawptr("interrupted");
     }
@@ -520,6 +632,7 @@ SL_API void sl_net_quic_listener_close(void *lv) {
         sl_quic_lock(dom);
         SSL_free(l->ssl);
         l->ssl = NULL;
+        sl_quic_wake(dom);
         sl_quic_unlock(dom);
     }
     free(l);
@@ -565,6 +678,7 @@ SL_API void sl_net_quic_close(void *cv, long long err_code,
         SSL_handle_events(c->ssl);
         SSL_free(c->ssl);
         c->ssl = NULL;
+        sl_quic_wake(dom); /* its streams have ended */
         sl_quic_unlock(dom);
     }
     free(c);
@@ -635,12 +749,12 @@ SL_API sl_res_rawptr_str *sl_net_quic_accept_stream(void *cv, sl_until u) {
         SSL_CONN_CLOSE_INFO ci;
         memset(&ci, 0, sizeof(ci));
         int is_closed = SSL_get_conn_close_info(c->ssl, &ci, sizeof(ci));
-        sl_quic_unlock(c->dom);
+        unsigned seen = sl_quic_unlock_seen(c->dom);
 
         if (is_closed == 1)
             return sl_net_err_rawptr("connection closed");
 
-        int w = sl_quic_wait(c->ssl, c->dom, SL_REACTOR_READ, u);
+        int w = sl_quic_wait(c->ssl, c->dom, seen, u);
         if (w == -2) return sl_net_err_rawptr("timeout");
         if (w < 0) return sl_net_err_rawptr("interrupted");
     }
@@ -700,7 +814,7 @@ SL_API sl_res_bytes_str *sl_net_quic_stream_read(void *sv, int max_bytes,
         if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE &&
             err != SSL_ERROR_ZERO_RETURN && rstate != SSL_STREAM_STATE_FINISHED)
             sl_quic_err_into(ebuf, sizeof(ebuf));
-        sl_quic_unlock(s->dom);
+        unsigned seen = sl_quic_unlock_seen(s->dom);
 
         if (err == SSL_ERROR_ZERO_RETURN || rstate == SSL_STREAM_STATE_FINISHED) {
             free(buf);
@@ -717,8 +831,7 @@ SL_API sl_res_bytes_str *sl_net_quic_stream_read(void *sv, int max_bytes,
             free(buf);
             return sl_net_err_bytes(ebuf[0] ? ebuf : "quic read error");
         }
-        int rw = (err == SSL_ERROR_WANT_WRITE) ? SL_REACTOR_WRITE : SL_REACTOR_READ;
-        int w = sl_quic_wait(s->ssl, s->dom, rw, u);
+        int w = sl_quic_wait(s->ssl, s->dom, seen, u);
         if (w == -2) {
             free(buf);
             return sl_net_err_bytes("timeout");
@@ -746,7 +859,7 @@ SL_API sl_res_i32_str *sl_net_quic_stream_write(void *sv, sl_bytes *data,
         int r = SSL_write_ex(s->ssl, data->ptr, (size_t)data->len, &nwritten);
         if (r == 1) {
             SSL_handle_events(s->ssl);
-            sl_quic_unlock(s->dom);
+            sl_quic_unlock_sent(s->dom, s->ssl);
             return sl_net_ok_i32((int)nwritten);
         }
         int err = SSL_get_error(s->ssl, 0);
@@ -754,13 +867,12 @@ SL_API sl_res_i32_str *sl_net_quic_stream_write(void *sv, sl_bytes *data,
         ebuf[0] = '\0';
         if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE)
             sl_quic_err_into(ebuf, sizeof(ebuf));
-        sl_quic_unlock(s->dom);
+        unsigned seen = sl_quic_unlock_seen(s->dom);
 
         if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE)
             return sl_net_err_i32(ebuf[0] ? ebuf : "quic write error");
 
-        int rw = (err == SSL_ERROR_WANT_WRITE) ? SL_REACTOR_WRITE : SL_REACTOR_READ;
-        int w = sl_quic_wait(s->ssl, s->dom, rw, u);
+        int w = sl_quic_wait(s->ssl, s->dom, seen, u);
         if (w == -2) return sl_net_err_i32("timeout");
         if (w < 0) return sl_net_err_i32("interrupted");
     }
@@ -778,7 +890,7 @@ SL_API sl_res_bool_str *sl_net_quic_stream_conclude(void *sv) {
     char ebuf[256];
     ebuf[0] = '\0';
     if (r != 1) sl_quic_err_into(ebuf, sizeof(ebuf));
-    sl_quic_unlock(s->dom);
+    sl_quic_unlock_sent(s->dom, s->ssl);
     if (r != 1) return sl_net_err_bool(ebuf[0] ? ebuf : "quic conclude failed");
     return sl_net_ok_bool(1);
 }
@@ -793,7 +905,7 @@ SL_API void sl_net_quic_stream_reset(void *sv, long long err_code) {
     sl_quic_lock(s->dom);
     (void)SSL_stream_reset(s->ssl, &args, sizeof(args));
     SSL_handle_events(s->ssl);
-    sl_quic_unlock(s->dom);
+    sl_quic_unlock_sent(s->dom, s->ssl);
 }
 
 SL_API void sl_net_quic_stream_close(void *sv) {
