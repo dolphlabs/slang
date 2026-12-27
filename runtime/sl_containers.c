@@ -2026,7 +2026,7 @@ typedef struct {
     unsigned char *val;
     size_t valsz;
     int val_is_ptr;
-    sl_task *waiter;
+    sl_task *waiters; /* the tasks parked in join_wait, linked by `next` */
     pthread_mutex_t mu;
 } sl_join;
 /* SL_DEV_DECL_END */
@@ -2050,6 +2050,17 @@ SL_API void sl_drop_join(void *p) {
         j->val = NULL;
         pthread_mutex_destroy(&j->mu);
     }
+}
+
+/* A join made in place is private to its task, and so is what it holds,
+ * until it is handed to another. One from sl_join_new is shared from birth
+ * and never comes here: sl_join_finish shares what it holds. */
+SL_API void sl_share_join(void *p) {
+    sl_join *j = (sl_join *)p;
+    if (j->done && !j->panicked && j->val)
+        sl_slot_op(j->val_is_ptr, j->valsz, j->val, SL_SLOT_SHARE);
+    if (j->err)
+        sl_mark_shared_str(j->err);
 }
 
 /* The finished task's reference to its join (sl_core.c's panic path; the
@@ -2086,19 +2097,30 @@ SL_API sl_join *sl_join_new_inline(size_t valsz, int val_is_ptr) {
 
 /* Only ever called by the joined task as it ends -- sl_join_finish from
  * its spawn trampoline, sl_join_fail from a panic -- so this worker is
- * about to take the waiter from its own runnext slot, and waking another
- * worker for it would only race it there (sl_runq_ready_to). */
+ * about to take a waiter from its own runnext slot, and waking another
+ * worker for it would only race it there (sl_runq_ready_to). That slot
+ * holds one task: any others are for whichever worker is free. Every
+ * waiter is woken. Only the last to call join_wait was, once, and the rest
+ * slept for ever. */
 static void sl_join_wake(sl_join *j) {
-    if (j->waiter) {
-        sl_task *w = j->waiter;
-        j->waiter = NULL;
-        sl_task_resume_local(w);
+    sl_task *w = j->waiters;
+    if (!w)
+        return;
+    j->waiters = NULL;
+    sl_task *others = w->next; /* read first: a resumed task may run at once */
+    sl_task_resume_local(w);
+    while ((w = others)) {
+        others = w->next;
+        sl_task_resume(w);
     }
 }
 
 /* Stores the task's value (or nothing) into the join, the first time
- * only, and wakes its waiter. The join takes over the value's
- * references. */
+ * only, and wakes its waiters. The join takes over the value's
+ * references. The value is shared: every waiter gets a reference to it, and
+ * the join, itself shared from birth, drops its own on whichever task lets
+ * go last. In place there is one task, until the join is handed to another
+ * (sl_share_join). */
 SL_API void sl_join_finish(sl_join *j, const void *val) {
     if (j->inline_only) {
         if (!j->done) {
@@ -2108,14 +2130,19 @@ SL_API void sl_join_finish(sl_join *j, const void *val) {
         }
         return;
     }
+    if (j->done) /* only this task sets it */
+        return;
+    /* Before the lock, which the walk is too long to hold, and from the
+       join's own copy: `val` is on this task's stack, which moves if the
+       walk makes it grow. Nobody reads j->val until done is set. */
+    if (val && j->valsz) {
+        memcpy(j->val, val, j->valsz);
+        sl_slot_op(j->val_is_ptr, j->valsz, j->val, SL_SLOT_SHARE);
+    }
     sl_rt_preempt_disable();
     pthread_mutex_lock(&j->mu);
-    if (!j->done) {
-        if (val && j->valsz)
-            memcpy(j->val, val, j->valsz);
-        j->done = 1;
-        sl_join_wake(j);
-    }
+    j->done = 1;
+    sl_join_wake(j);
     pthread_mutex_unlock(&j->mu);
     sl_rt_preempt_enable();
 }
@@ -2136,8 +2163,11 @@ static void sl_join_fail(void *jp, const char *msg) {
         return;
     }
     sl_rt_preempt_disable();
-    /* Allocated before the lock: never allocate holding one. */
+    /* Allocated before the lock: never allocate holding one. Shared, because
+       any number of tasks can wait on this join, and each takes a reference
+       (sl_join_err). */
     char *err = sl_strdup(msg);
+    sl_mark_shared_str(err);
     pthread_mutex_lock(&j->mu);
     int stored = 0;
     if (!j->done) {
@@ -2166,8 +2196,10 @@ SL_API int sl_join_wait(sl_join *j, void *out) {
     sl_rt_preempt_disable();
     pthread_mutex_lock(&j->mu);
     while (!j->done) {
-        j->waiter = sl_rt_cur();
-        sl_task_set_wait(j->waiter, "join");
+        sl_task *self = sl_rt_cur();
+        self->next = j->waiters;
+        j->waiters = self;
+        sl_task_set_wait(self, "join");
         sl_task_park(&j->mu);
         pthread_mutex_lock(&j->mu);
     }

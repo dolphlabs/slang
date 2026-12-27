@@ -1623,7 +1623,7 @@ static void emit_tritier_type_table(CG *cg) {
     emit_line(cg, "{ NULL, NULL, NULL, (uint32_t)sizeof(sl_bytes), 0, \"bytes\" },");
     emit_line(cg, "{ sl_drop_chan, NULL, NULL, (uint32_t)sizeof(sl_chan), 0, \"chan\" },");
     emit_line(cg, "{ sl_drop_mutex, NULL, NULL, (uint32_t)sizeof(sl_mutex), 0, \"mutex\" },");
-    emit_line(cg, "{ sl_drop_join, NULL, NULL, (uint32_t)sizeof(sl_join), 0, \"join\" },");
+    emit_line(cg, "{ sl_drop_join, sl_share_join, NULL, (uint32_t)sizeof(sl_join), 0, \"join\" },");
     for (int i = 0; i < cg->structs.count; i++) {
         StructDef *sd = cg->structs.items[i];
         char *m = mangle_struct(sd->canonical);
