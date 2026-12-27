@@ -171,8 +171,9 @@ A store takes the guard only if **both** hold:
   Stores already make this test, to decide whether to share the new value.
 
 In code generation this is one helper in `src/codegen/move.c`,
-`rc_slot_store`. It replaces the "release old, write new" lines in `stmt.c`. In `sl_containers.c` it covers `push`, `pop`, `sl_map_put` and
-`sl_map_del`. A lint in `run_tests.sh` fails if a store of a cyclic type is
+`rc_slot_store`. It replaces the "release old, write new" lines in `stmt.c`.
+In `sl_containers.c` it covers `push`, `pop`, `sl_map_put` and `sl_map_del`. A
+lint in `run_tests.sh` fails if a store of a cyclic type is
 emitted anywhere else, as it does for the share barrier.
 
 ### Channels and joins
@@ -275,16 +276,18 @@ cores or slang's own code. Those are what the tests below are for.
 
 Each is a pull request of its own.
 
-- [ ] **0. Fix the per-task collector's lists.** A bug found while writing
+- [x] **0. Fix the per-task collector's lists.** A bug found while writing
   this, and there today without any sharing. A cycle whose last outside
   reference is to a *list* in it is missed if a collection ran while that list
   was held: only structs become suspects. Holding `a.kids` leaks where holding
   `a` does not. Lists and maps that can be in a cycle get `SL_HDR_CYCLIC`,
   which the shared collector needs too.
-- [ ] **1. Tests that fail today:** shared pairs, a `context` that is never
+- [x] **1. Tests that fail today:** shared pairs, a `context` that is never
   cancelled, a parent and child list, a map, and an enum field, each with a
   steady live count over many rounds. The same for a queue holding its own
   channel, a reply channel in a plain struct, and a job holding its own `join`.
+  They are `tests/rc_shared_cycle_*`, listed in `tests/leaks_allow.txt` until
+  the collector ends them clean. The steady count comes with step 3.
 - [x] **2. The count word and the guard,** with no collector. Measure `bench/`
   before and after, and channel send and receive. Stop here if an HTTP or JSON
   benchmark loses more than 2%.
