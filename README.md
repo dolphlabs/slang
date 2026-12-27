@@ -408,7 +408,7 @@ guard let user = find(id) else {
 | `&mut T`   | `T *`       | unique borrow                      |
 | `own T`    | `T *`       | unique heap box (no drop yet)      |
 | `gc T`     | `T *`       | traced heap box of a value type    |
-| `*T` / `*mut T` | `T *`  | raw pointer                        |
+| `*T` / `*mut T` | `T *`  | raw pointer; `*p` and `p.field` need `unsafe` |
 | `chan[T]`  | `sl_chan *` | bounded thread-safe queue (see Concurrency) |
 | `join[T]`  | `sl_join *` | handle for a spawned task's result          |
 | `mutex`    | `sl_mutex *` | task-parking lock (see Concurrency)        |

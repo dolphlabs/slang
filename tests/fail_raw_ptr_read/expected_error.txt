@@ -1,0 +1,1 @@
+using a *mut fail_raw_ptr_read.P's fields requires an 'unsafe' block

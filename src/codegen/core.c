@@ -791,18 +791,22 @@ char *fixed_parts(const char *t, long long *n) {
     return el;
 }
 
-/* p.x or p.m() where p is a ptr[T] from C: it reads through p, which may be
- * NULL or freed, exactly as *p does. */
+/* p.x or p.m() where p is a raw pointer, a ptr[T] from C or a *T: it reads
+ * or writes through p, which may be NULL or dangling, exactly as *p does. */
 void check_ptr_access(CG *cg, const char *t, int in_unsafe, int line) {
     char *inner;
     if (in_unsafe || !type_is_raw_ptr(t))
         return;
     type_wrap(t, &inner);
     StructDef *sd = struct_find_canon(cg, inner);
-    if (sd && sd->is_extern)
+    if (!sd)
+        return;
+    if (sd->is_extern)
         cg_error(line, "using a %s's fields requires an 'unsafe' block: C "
                        "may have freed what it points to, or it may be "
                        "nullptr", t);
+    cg_error(line, "using a %s's fields requires an 'unsafe' block: what it "
+                   "points to may be gone, or it may be nullptr", t);
 }
 
 /* Does the place `e` lie inside a fixed array: s.buf[i], s.rows[i].x? */
