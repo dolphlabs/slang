@@ -134,14 +134,57 @@ static void test_orc_preserves_live_cycle(void) {
     assert(sl_mem_verify_check() == 0);
 }
 
+/* A task keeps a ring of linked objects and makes short-lived ones, each a
+ * root for a moment before it dies, and now and then a garbage cycle. What
+ * waits in the buffer must stay near what is alive: the trigger used to rise
+ * as long as the task ran, and these rounds held 6,560 blocks. */
+static void test_orc_buffer_stays_small(void) {
+    enum { RING = 100, ROUNDS = 200000 };
+    static CycleNode *ring[RING];
+    sl_mem_stats_reset();
+    for (int i = 0; i < RING; i++)
+        ring[i] = (CycleNode *)sl_rc_alloc(sizeof(CycleNode), TID_CYCLE, SL_HDR_CYCLIC);
+    for (int i = 0; i < RING; i++) {
+        ring[i]->peer = ring[(i + 1) % RING];
+        sl_retain(ring[i]->peer);
+    }
+    unsigned long long worst = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        CycleNode *n = (CycleNode *)sl_rc_alloc(sizeof(CycleNode), TID_CYCLE, SL_HDR_CYCLIC);
+        n->peer = ring[i % RING];
+        sl_retain(n->peer);
+        sl_retain(n);
+        sl_release(n);
+        sl_release(n);
+        if (i % 50 == 0) {
+            CycleNode *c = (CycleNode *)sl_rc_alloc(sizeof(CycleNode), TID_CYCLE, SL_HDR_CYCLIC);
+            c->peer = c;
+            sl_retain(c);
+            sl_release(c);
+        }
+        sl_mem_stats s = sl_mem_stats_get();
+        if (s.tier3_allocs - s.tier3_frees > worst)
+            worst = s.tier3_allocs - s.tier3_frees;
+    }
+    if (worst > 2000) {
+        printf("FAIL %llu blocks held for %d live objects\n", worst, RING);
+        exit(1);
+    }
+    for (int i = 0; i < RING; i++)
+        sl_release(ring[i]);
+    sl_orc_collect();
+    assert(sl_mem_verify_check() == 0);
+}
+
 int main(void) {
     sl_rc_register_types(orc_types, 3);
     test_arena_1m_loop_rewind_flat_memory();
     test_arena_spill_and_nested_marks();
     test_orc_reclaims_cycle_and_acyclic_child();
     test_orc_preserves_live_cycle();
+    test_orc_buffer_stays_small();
     sl_orc_shutdown_thread();
     sl_rc_flush_tcache();
-    printf("PASS test_arena_orc (all 4 suites, 1M loop rewind + ORC cycles, 0 leaks)\n");
+    printf("PASS test_arena_orc (all 5 suites, 1M loop rewind + ORC cycles, 0 leaks)\n");
     return 0;
 }
