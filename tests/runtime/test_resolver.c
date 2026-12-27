@@ -253,8 +253,17 @@ static void test_cache(void) {
     sl_res_cache_free(&c);
 }
 
+/* A dial that could not try the address that would have worked says so. */
+static void test_dial_error(void) {
+    assert(sl_he_err(ECONNREFUSED, EADDRNOTAVAIL) == EADDRNOTAVAIL);
+    assert(sl_he_err(EADDRNOTAVAIL, ECONNREFUSED) == EADDRNOTAVAIL);
+    assert(sl_he_err(EMFILE, ECONNREFUSED) == EMFILE);
+    assert(sl_he_err(ENETUNREACH, ECONNREFUSED) == ECONNREFUSED);
+}
+
 int main(void) {
     test_names_and_wire();
+    test_dial_error();
     test_configs_and_interleave();
     test_cache();
     printf("resolver unit tests ok\n");

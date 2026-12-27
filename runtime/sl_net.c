@@ -3146,7 +3146,7 @@ static int sl_he_race_sas(struct sockaddr_storage *sas, socklen_t *lens,
             int fd = socket(ss->ss_family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
             if (fd < 0) {
                 sl_rt_preempt_disable();
-                last = errno;
+                last = sl_he_err(last, errno);
                 sl_rt_preempt_enable();
                 continue;
             }
@@ -3158,14 +3158,14 @@ static int sl_he_race_sas(struct sockaddr_storage *sas, socklen_t *lens,
             }
             if (errno != EINPROGRESS && errno != EAGAIN) {
                 sl_rt_preempt_disable();
-                last = errno;
+                last = sl_he_err(last, errno);
                 sl_rt_preempt_enable();
                 close(fd);
                 continue;
             }
             uintptr_t tag = (uintptr_t)(0x100U + attempt_seq++);
             if (sl_mux_set(&mux, fd, 0, SL_MUX_EV_WRITE, tag) != 0) {
-                last = errno;
+                last = sl_he_err(last, errno);
                 close(fd);
                 continue;
             }
@@ -3212,7 +3212,7 @@ static int sl_he_race_sas(struct sockaddr_storage *sas, socklen_t *lens,
                                fds[i].tag);
                     fds[i] = fds[--nf];
                 } else if (st < 0) {
-                    last = -st;
+                    last = sl_he_err(last, -st);
                     sl_mux_set(&mux, fds[i].fd, SL_MUX_EV_WRITE, 0,
                                fds[i].tag);
                     close(fds[i].fd);
@@ -3433,7 +3433,7 @@ static int sl_he_dial_nonblocking(const char *host, uint16_t port,
                 int fd = socket(ss.ss_family, SOCK_STREAM | SL_SOCK_CLOEXEC, 0);
                 if (fd < 0) {
                     sl_rt_preempt_disable();
-                    last = errno;
+                    last = sl_he_err(last, errno);
                     sl_rt_preempt_enable();
                     continue;
                 }
@@ -3445,14 +3445,14 @@ static int sl_he_dial_nonblocking(const char *host, uint16_t port,
                 }
                 if (errno != EINPROGRESS && errno != EAGAIN) {
                     sl_rt_preempt_disable();
-                    last = errno;
+                    last = sl_he_err(last, errno);
                     sl_rt_preempt_enable();
                     close(fd);
                     continue;
                 }
                 uintptr_t tag = (uintptr_t)(0x100U + attempt_seq++);
                 if (sl_mux_set(&ctx->mux, fd, 0, SL_MUX_EV_WRITE, tag) != 0) {
-                    last = errno;
+                    last = sl_he_err(last, errno);
                     close(fd);
                     continue;
                 }
@@ -3515,7 +3515,7 @@ static int sl_he_dial_nonblocking(const char *host, uint16_t port,
                                ctx->fds[i].tag);
                     ctx->fds[i] = ctx->fds[--ctx->nf];
                 } else if (st < 0) {
-                    last = -st;
+                    last = sl_he_err(last, -st);
                     sl_mux_set(&ctx->mux, ctx->fds[i].fd, SL_MUX_EV_WRITE, 0,
                                ctx->fds[i].tag);
                     close(ctx->fds[i].fd);
