@@ -799,9 +799,10 @@ static int sl_reactor_wait_epoch(int fd, int rw, int abort_on_shutdown,
                               : sl_reactor_slot_at(fd, SL_REACTOR_READ, 1);
     int persist = rs && rs->persist != SL_REACTOR_PERSIST_NONE;
 #endif
-    if (persist && slot->ready) {
-        /* An edge came since the caller's last try: no park, no syscall;
-           the caller tries again. */
+    if (slot->ready) {
+        /* An edge came since the caller's last try, or somebody asked this
+           wait to end before it began (sl_reactor_interrupt): no park, no
+           syscall; the caller tries again. */
         slot->ready = 0;
         pthread_mutex_unlock(&wq->mu);
         sl_rt_preempt_enable();
@@ -896,6 +897,46 @@ static int sl_reactor_wait_until(int fd, int rw, int abort_on_shutdown,
 
 static int sl_reactor_wait(int fd, int rw, int abort_on_shutdown) {
     return sl_reactor_wait_until(fd, rw, abort_on_shutdown, 0);
+}
+
+/* Ends the wait on (fd, rw) as if the fd were ready: now if a task is
+ * parked there, else the next one at once. For a fd whose readiness is not
+ * all its waiter waits for (sl_quic.c). A caller that uses it on a fd that
+ * is not persistent clears what a wait did not take
+ * (sl_reactor_interrupt_clear) before the number can be reused. */
+__attribute__((unused))
+static void sl_reactor_interrupt(int fd, int rw) {
+    sl_rt_preempt_disable();
+    sl_reactor_wq *q = &sl_reactor_wqs[sl_reactor_wq_for(fd)];
+    sl_task *t = NULL;
+    pthread_mutex_lock(&q->mu);
+    sl_reactor_slot *slot = sl_reactor_slot_at(fd, rw, 1);
+    if (slot) {
+        t = slot->task;
+        slot->task = NULL;
+        if (t && t->on_wq) {
+            sl_reactor_wq_unlink(q, t);
+        } else {
+            t = NULL;
+            slot->ready = 1;
+        }
+    }
+    pthread_mutex_unlock(&q->mu);
+    if (t)
+        sl_task_resume(t);
+    sl_rt_preempt_enable();
+}
+
+__attribute__((unused))
+static void sl_reactor_interrupt_clear(int fd, int rw) {
+    sl_rt_preempt_disable();
+    sl_reactor_wq *q = &sl_reactor_wqs[sl_reactor_wq_for(fd)];
+    pthread_mutex_lock(&q->mu);
+    sl_reactor_slot *slot = sl_reactor_slot_at(fd, rw, 0);
+    if (slot)
+        slot->ready = 0;
+    pthread_mutex_unlock(&q->mu);
+    sl_rt_preempt_enable();
 }
 
 /* The slot decides: an event from an older wait on this (fd, direction) --
