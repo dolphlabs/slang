@@ -54,9 +54,8 @@ export ASAN_OPTIONS
 
 # The collector of shared cycles, running nearly all the time
 # (runtime/sl_scc.c): it frees objects while other tasks run.
-SLANG_SHARED_CYCLES=1
 SLANG_SHARED_CYCLES_AT=4
-export SLANG_SHARED_CYCLES SLANG_SHARED_CYCLES_AT
+export SLANG_SHARED_CYCLES_AT
 
 work=$(mktemp -d /tmp/sl_sanitize.XXXXXX)
 trap 'rm -rf "$work"' EXIT

@@ -46,7 +46,7 @@ if ./slangc tests/lib/cycles/cycles.sl --lib shared "$@" -o "$d/libcycles" > "$d
             -Wl,-rpath,"$d" -lpthread; then
     bound=bound
     [ -n "$san" ] && bound=
-    is_ok "shared cycles" env SLANG_SHARED_CYCLES=1 "$d/cychost" $bound
+    is_ok "shared cycles" "$d/cychost" $bound
 else
     echo "FAIL lib build cycles:"; cat "$d/log"; fail=1
 fi

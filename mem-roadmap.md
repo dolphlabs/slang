@@ -324,10 +324,10 @@ luck.
 
 ## Phase 3 — Design gaps
 
-- [ ] **5. Collect cycles among shared objects.** *(finding 5)*
-  ORC skips any object marked shared (`sl_orc.c`, the
+- [x] **5. Collect cycles among shared objects.** *(finding 5)*
+  ORC skipped any object marked shared (`sl_orc.c`, the
   `SL_HDR_ARENA | SL_HDR_SHARED` early returns), so a cycle between objects
-  that have crossed threads is never freed. Design:
+  that have crossed threads was never freed. Design:
   [shared-cycles-design.md](shared-cycles-design.md) (accepted).
   - [x] First measure. The pool, given here before as the example, does not
         leak: 0 blocks left after 104,000 rounds. A `context.with_cancel`
@@ -335,7 +335,8 @@ luck.
   - [x] Agree on the approach: a concurrent collector that never pauses the
         program, and that follows channel queues and `join` results. The
         fallback is a stop-the-world scan.
-  - [ ] Implement it, behind a flag at first.
+  - [x] Implement it (`runtime/sl_scc.c`), on by default;
+        `SLANG_SHARED_CYCLES=0` turns it off.
   - **Done when:** the design's own "done when" list holds.
 
 - [ ] **6. Cheaper, bounded sharing.** *(finding 6)*

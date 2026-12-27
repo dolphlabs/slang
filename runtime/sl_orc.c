@@ -5,6 +5,8 @@
  * touch this code.
  *
  * Thread-local root buffer: zero global locks, zero stop-the-world pauses.
+ *
+ * It skips objects tasks share: their cycles are sl_scc.c's.
  */
 
 #ifndef SL_MEM_H
