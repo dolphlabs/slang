@@ -82,7 +82,8 @@ chan_recv(results) ?? -1;  // none after close+drain -> -1
   As a statement, the result is discarded. As an expression,
   `let h = spawn f(...)` has type `join[T]` when `f` returns `T`.
   `join_wait(h) -> result[T, str]` parks until `f` finishes; a panic
-  in that task is `err`, not process death.
+  in that task is `err`, not process death. Any number of tasks can wait on
+  the same join: each is woken and gets the same result.
 - **`chan[T]`**, built with `make_chan(capacity)` (element type
   inferred from an annotated binding, same as `none`): `chan_send(ch,
   v)` blocks while full, `chan_recv(ch) -> opt[T]` blocks while empty
