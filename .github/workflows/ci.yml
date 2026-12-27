@@ -200,7 +200,7 @@ jobs:
         if: matrix.mode == 'asan'
         run: |
           ./slangc bench/gc/shared_pause/main.sl -o /tmp/pause
-          for i in 1 2 3 4 5; do
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             echo "off: $(SLANG_SHARED_CYCLES=0 /tmp/pause)"
             echo "on:  $(SLANG_SHARED_CYCLES=1 SLANG_SHARED_CYCLES_AT=1 /tmp/pause)"
           done

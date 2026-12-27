@@ -72,6 +72,8 @@ let us = join_wait(t) ?? [0];
 chan_send(stop, true);
 chan_send(stop, true);
 let n = (join_wait(a) ?? 0) + (join_wait(b) ?? 0);
+let over = 0;
+for v in us { if v > 1000 { over += 1; } }
 println("late by us: median " + to_str(us[len(us) / 2]) + " p99 " +
         to_str(us[len(us) * 99 / 100]) + " worst " + to_str(us[len(us) - 1]) +
-        ", relinks " + to_str(n));
+        ", over 1 ms " + to_str(over) + " of " + to_str(len(us)) + ", relinks " + to_str(n));
