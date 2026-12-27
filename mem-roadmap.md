@@ -392,17 +392,24 @@ luck.
         `-flto`. GCC 16.2 and Clang 22 passed, but for `include` and
         `link "./file.c"` under `-flto`, both fixed.
 
-- [ ] **8. Cheaper string retain/release.** *(finding 8)*
-  Every `str` retain/release does a three-level page-bitmap lookup and a
+- [x] **8. Cheaper string retain/release.** *(finding 8)*
+  Every `str` retain/release did a three-level page-bitmap lookup and a
   magic-number check to tell heap strings from literals.
-  - [ ] Profile how much of `bench/` this costs.
-  - [ ] Let codegen skip the check where it knows the answer: literals
-        (already done for concat operands), results of known allocating
-        natives.
-  - [ ] Look at giving string literals a static immortal header, as
-        package `bytes` globals now have, so the check becomes a flag test.
-  - **Done when:** the check is gone from the hot paths that `bench/` shows,
-    with no regression on `json`/`http` benchmarks.
+  - [x] Measure the cost, by doing the check twice and comparing (Apple
+        Silicon): under 2% of a small JSON decode and encode, 6% of a word
+        count into a map, but about half of sorting a `list[str]` with swaps.
+  - [x] Replace it. A `str` is a literal or a block of `sl_rc_alloc`; text
+        from C is copied on the way in. So the check is now "is the pointer
+        outside this program's own image?", two compares with addresses the
+        linker supplies (`sl_str_is_rc` in `runtime/sl_rc.c`). Headers on
+        literals were not needed.
+  - [x] Keep the old check as a cross-check: a `--mem-verify` build does both
+        and aborts if they differ, and `tests/leaks.sh` fails on that. The
+        old check ignored a `str` that was already freed; this one does not,
+        so such a bug has to be caught there.
+  - **Result:** sorting strings 19% faster, passing them through a function
+    30% (Linux) to 40% (Mac), JSON 0.4% (Mac) to 9% (Linux), the HTTP server
+    unchanged.
 
 ## Phase 4 — One build model, no GC leftovers
 

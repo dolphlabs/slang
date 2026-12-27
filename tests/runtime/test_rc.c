@@ -12,6 +12,9 @@ SL_API void sl_orc_forget_root(void *p) { (void)p; }
 
 #include <assert.h>
 #include <pthread.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef struct Node {
     int value;
@@ -234,6 +237,34 @@ static void test_guard(void) {
         pthread_join(th[i], NULL);
 }
 
+/* A literal has no header, a block has one, and a str that is neither is
+ * reported by a --mem-verify build before its "header" is written to. */
+static void test_str_is_rc(void) {
+    static const char table[] = "in the image too";
+    assert(!sl_str_is_rc(NULL));
+    assert(!sl_str_is_rc("literal"));
+    assert(!sl_str_is_rc(table));
+    char *s = (char *)sl_rc_alloc(8, 0, 0);
+    assert(sl_str_is_rc(s));
+    sl_retain_str(s);
+    sl_release_str(s);
+    sl_release_str(s);
+    assert(sl_mem_verify_check() == 0);
+
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (!freopen("/dev/null", "w", stderr)) _exit(1);
+        char *foreign = (char *)malloc(64);
+        memset(foreign, 'x', 64);
+        sl_retain_str(foreign + 32);
+        _exit(0);
+    }
+    int st = 0;
+    assert(pid > 0 && waitpid(pid, &st, 0) == pid);
+    assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT);
+}
+
 int main(void) {
     sl_rc_register_types(test_types, 2);
     test_basic_rc_and_uniqueness();
@@ -243,7 +274,8 @@ int main(void) {
     test_arena_flag_ignored();
     test_traced_count();
     test_guard();
+    test_str_is_rc();
     sl_rc_flush_tcache();
-    printf("PASS test_rc (all 7 suites, 0 leaks)\n");
+    printf("PASS test_rc (all 8 suites, 0 leaks)\n");
     return 0;
 }

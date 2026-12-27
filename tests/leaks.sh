@@ -24,7 +24,8 @@ if [ "${1:-}" = "--one" ]; then
     timeout 120 "$bin" <"$inp" >"$bin.out" 2>"$bin.err"
     live=$(grep -o 'slang-mem-verify FAIL: live=[0-9]*' "$bin.err" | head -1 | sed 's/.*=//')
     busy=$(grep -o 'slang-mem-verify BUSY: [0-9]*' "$bin.err" | head -1 | sed 's/.*: //')
-    if [ -n "$live" ]; then echo "$name leak $live"
+    if grep -q 'slang-mem-verify FAIL: str ' "$bin.err"; then echo "$name str"
+    elif [ -n "$live" ]; then echo "$name leak $live"
     elif [ -n "$busy" ]; then echo "$name busy $busy"
     else echo "$name clean"; fi
     rm -f "$bin" "$bin.gen.c"; rm -rf "$bin.dSYM"
@@ -75,6 +76,10 @@ while read -r name status live; do
         fi ;;
     (build)
         echo "FAIL $name: --mem-verify build failed"; fail=1 ;;
+    (str)
+        # sl_str_is_rc: a str that is neither a literal nor a live block
+        echo "FAIL $name: a str slang did not allocate, or already freed"
+        fail=1 ;;
     (busy)
         # tasks still running at exit (after main gave them 2 s): the live
         # count is theirs and cannot be judged; not a failure

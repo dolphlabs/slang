@@ -81,9 +81,10 @@ static bool buf_eq(const sl_uc_buf *a, const sl_uc_buf *b) {
            memcmp(a->p, b->p, a->len * sizeof(uint32_t)) == 0;
 }
 
-/* NUL-terminated UTF-8 for b, malloc'd. */
+/* NUL-terminated UTF-8 for b: a slang str, since the functions tested here
+ * return their argument with a reference added. Freed with sl_release_str. */
 static char *utf8_of(const sl_uc_buf *b) {
-    char *s = (char *)malloc(b->len * 4 + 1);
+    char *s = (char *)sl_alloc(b->len * 4 + 1);
     unsigned char *w = (unsigned char *)s;
     for (size_t i = 0; i < b->len; i++) w = sl_uc_put(w, b->p[i]);
     *w = 0;
@@ -138,9 +139,9 @@ static void check_forms(const sl_uc_buf *src, const sl_uc_buf *want_c,
     /* An unchanged string comes back as itself, with no allocation. */
     if (!strcmp(s, c) && sl_unicode_nfc(s) != s) fail("nfc copied", line);
     if (!strcmp(s, d) && sl_unicode_nfd(s) != s) fail("nfd copied", line);
-    free(s);
-    free(c);
-    free(d);
+    sl_release_str(s);
+    sl_release_str(c);
+    sl_release_str(d);
 }
 
 /* equal_fold streams keys a segment at a time; it must agree with the
@@ -215,7 +216,7 @@ static int test_normalization(void) {
             static char prev[1024];
             if (prev[0]) check_match(prev, u[0], ln);
             snprintf(prev, sizeof prev, "%s", u[0]);
-            for (int i = 0; i < 5; i++) free(u[i]);
+            for (int i = 0; i < 5; i++) sl_release_str(u[i]);
         }
         cases++;
     next:;
@@ -274,8 +275,8 @@ static int test_case_folding(void) {
         if (strcmp(sl_unicode_fold(s), w)) fail("fold (str)", ln);
         if (!sl_unicode_equal_fold(s, w)) fail("equal_fold of a char and its folding", ln);
         check_match(s, w, ln);
-        free(s);
-        free(w);
+        sl_release_str(s);
+        sl_release_str(w);
         mapped[cp] = 1;
         cases++;
     }
@@ -422,7 +423,7 @@ static int test_match_all(void) {
         if (!has_nul) {
             char *k = utf8_of(&key);
             if (!sl_unicode_equal_fold(s, k)) fail("a char differs from its own key", cp);
-            free(k);
+            sl_release_str(k);
         }
         /* + U+0345 U+0301 against + U+0301 U+0345: canonically equal */
         char m1[32], m2[32];
@@ -431,7 +432,7 @@ static int test_match_all(void) {
         check_match(m1, m2, cp);
         check_match(prev, s, cp);
         snprintf(prev, sizeof prev, "%s", s);
-        free(s);
+        sl_release_str(s);
     }
     sl_uc_buf_free(&one);
     sl_uc_buf_free(&key);
