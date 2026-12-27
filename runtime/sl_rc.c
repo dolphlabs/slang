@@ -865,15 +865,56 @@ SL_API_INLINE void sl_share_if_parent_shared(const void *parent, void *child) {
         sl_mark_shared_deep(child);
 }
 
-/* Safe str RC operations: verify the prefix page is an sl_rc_alloc page and
- * carries SL_RC_MAGIC before touching the header. Immortal .rodata literals
- * and C-allocated extern strings are instant no-ops. */
-SL_API_INLINE int sl_str_is_rc(const void *s) {
+/* A str is either a literal, which has no header, or a block of sl_rc_alloc.
+ * Nothing else reaches slang as a str: text from C is copied on the way in
+ * (sl_strdup in extern results, export arguments and c.str). So "does it have
+ * a header?" is "is it outside this program's own image?", two compares with
+ * addresses the linker supplies, and no memory is read.
+ *
+ * The runtime is compiled into each executable or library, so the image is
+ * always the one that holds the literals. */
+#if defined(__APPLE__)
+extern const char sl_img_lo[] __asm("___dso_handle");
+extern const char sl_img_hi[] __asm("segment$end$__DATA");
+#define SL_HAS_IMAGE_BOUNDS 1
+#elif defined(__linux__)
+/* Hidden, so that a library gets its own bounds and not the executable's.
+ * Under their real names: GCC drops the visibility of one with an asm label. */
+extern const char __ehdr_start[] __attribute__((visibility("hidden")));
+extern const char _end[] __attribute__((visibility("hidden")));
+#define sl_img_lo __ehdr_start
+#define sl_img_hi _end
+#define SL_HAS_IMAGE_BOUNDS 1
+#endif
+
+#if !defined(SL_HAS_IMAGE_BOUNDS) || defined(SL_MEM_VERIFY)
+/* The same answer from the block itself: its page has held an sl_rc_alloc
+ * block and its header carries SL_RC_MAGIC. */
+SL_API_INLINE int sl_str_has_magic(const void *s) {
     if (!s) return 0;
-    const void *pre_ptr = (const void *)(((const sl_rc_prefix *)s) - 1);
-    if (!sl_rc_page_has(pre_ptr)) return 0;
-    const sl_rc_prefix *pre = (const sl_rc_prefix *)pre_ptr;
-    return (pre->total_size & SL_RC_MAGIC_MASK) == SL_RC_MAGIC;
+    const sl_rc_prefix *pre = (const sl_rc_prefix *)s - 1;
+    return sl_rc_page_has(pre) &&
+           (pre->total_size & SL_RC_MAGIC_MASK) == SL_RC_MAGIC;
+}
+#endif
+
+SL_API_INLINE int sl_str_is_rc(const void *s) {
+#ifdef SL_HAS_IMAGE_BOUNDS
+    int rc = s && (uintptr_t)s - (uintptr_t)sl_img_lo >=
+                      (uintptr_t)sl_img_hi - (uintptr_t)sl_img_lo;
+#ifdef SL_MEM_VERIFY
+    /* A str from memory slang did not allocate, or one already freed. */
+    if (rc != sl_str_has_magic(s)) {
+        fprintf(stderr, "slang-mem-verify FAIL: str %p is %s\n", s,
+                rc ? "neither a literal nor a live block"
+                   : "a block inside the program's image");
+        abort();
+    }
+#endif
+    return rc;
+#else
+    return sl_str_has_magic(s);
+#endif
 }
 
 SL_API_INLINE void sl_retain_str(const void *s) {

@@ -2172,8 +2172,10 @@ typedef int64_t sl_until;
 
 typedef struct sl_fault {
     int kind;
+    /* May be OpenSSL's own text: only ever copied out (sl_fault_str), never
+       handed to slang as a str (sl_str_is_rc). */
     const char *detail;
-    const char *op;
+    const char *op; /* a literal */
     int code;
 } sl_fault;
 
