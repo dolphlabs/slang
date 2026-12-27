@@ -327,16 +327,16 @@ luck.
 - [ ] **5. Collect cycles among shared objects.** *(finding 5)*
   ORC skips any object marked shared (`sl_orc.c`, the
   `SL_HDR_ARENA | SL_HDR_SHARED` early returns), so a cycle between objects
-  that have crossed threads is never freed. A pool's connections, waiters
-  and the pool itself are such objects.
-  - [ ] First measure: a long-running pool test under `--mem-verify` that
-        reports live blocks after N acquire/release rounds.
-  - [ ] Decide on the approach: a stop-the-world cycle scan of shared
-        objects at safepoints, or a concurrent trial deletion with atomic
-        colors. Write the choice down here.
+  that have crossed threads is never freed. Design:
+  [shared-cycles-design.md](shared-cycles-design.md) (accepted).
+  - [x] First measure. The pool, given here before as the example, does not
+        leak: 0 blocks left after 104,000 rounds. A `context.with_cancel`
+        handed to a task and never cancelled does: 9 blocks each.
+  - [x] Agree on the approach: a concurrent collector that never pauses the
+        program, and that follows channel queues and `join` results. The
+        fallback is a stop-the-world scan.
   - [ ] Implement it, behind a flag at first.
-  - **Done when:** the pool test's live block count stays flat over
-    100k rounds.
+  - **Done when:** the design's own "done when" list holds.
 
 - [ ] **6. Cheaper, bounded sharing.** *(finding 6)*
   - [ ] Measure what the first `spawn`/`chan_send` of a large graph costs
