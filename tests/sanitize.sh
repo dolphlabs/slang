@@ -33,6 +33,8 @@ tests=${SANITIZE_TESTS:-"
     rc_value_elems rc_value_elems_shared gc_struct_refs
     rc_sync_objects rc_join_dropped httpc_reverse_proxy http2_unified_tls
     rc_orc_cycles rc_orc_list_held rc_traced_stores rc_orc_shared_root rc_orc_long_list rc_leak_paths rc_gc_box rc_defer_deref rc_defer_push
+    rc_shared_cycle_objects rc_shared_cycle_context rc_shared_cycle_chan
+    rc_shared_cycle_join rc_shared_cycle_stress rc_orc_empty_bytes
     rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer rc_panic_unwind_slots
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
@@ -49,6 +51,12 @@ tests=${SANITIZE_TESTS:-"
 
 ASAN_OPTIONS="detect_stack_use_after_return=0:detect_leaks=0:abort_on_error=0:halt_on_error=1${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
 export ASAN_OPTIONS
+
+# The collector of shared cycles, running nearly all the time
+# (runtime/sl_scc.c): it frees objects while other tasks run.
+SLANG_SHARED_CYCLES=1
+SLANG_SHARED_CYCLES_AT=4
+export SLANG_SHARED_CYCLES SLANG_SHARED_CYCLES_AT
 
 work=$(mktemp -d /tmp/sl_sanitize.XXXXXX)
 trap 'rm -rf "$work"' EXIT

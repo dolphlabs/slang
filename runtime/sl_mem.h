@@ -55,8 +55,10 @@ _Static_assert(sizeof(sl_hdr) == 8, "sl_hdr must be exactly 8 bytes");
  * the mark in the same atomic step that lowers the count, so a mark still
  * set means no reference was dropped since the collector set it. Every
  * other object's count is a plain number. */
-#define SL_RC_MARK  (1u << 31)
-#define SL_RC_COUNT ((1u << 29) - 1u)
+#define SL_RC_MARK     (1u << 31)
+#define SL_RC_BUFFERED (1u << 30) /* on a suspect list, which keeps its block */
+#define SL_RC_DONE     (1u << 29) /* destroyed; the block waits for that list */
+#define SL_RC_COUNT    ((1u << 29) - 1u)
 
 /* ORC colors (Bacon-Rajan trial deletion, used only when SL_HDR_CYCLIC) */
 #define SL_ORC_BLACK  0u /* In use or free */

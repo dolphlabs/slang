@@ -64,7 +64,7 @@ fail=0
 count() {
     SLANG_MEM_STAT=1 ALLOC_BUDGET_N=$2 "$1" 2>"$work/err" >"$work/out" ||
         return 0
-    sed -n 's/^slang-mem-stat allocs=\([0-9]*\) .* arena_allocs=\([0-9]*\)$/\1 \2/p' \
+    sed -n 's/^slang-mem-stat allocs=\([0-9]*\) .* arena_allocs=\([0-9]*\).*$/\1 \2/p' \
         "$work/err" | awk '{ print $1 + $2 }'
 }
 

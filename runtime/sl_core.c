@@ -104,7 +104,7 @@ SL_API void sl_rt_active_spawns_dec(void) {
 /* A library's threads, for sl_pool_stop to wait for, and whether it is
  * telling them to end (runtime/sl_callback.c). */
 static atomic_int sl_lib_ending;
-static pthread_t sl_lib_threads[4];
+static pthread_t sl_lib_threads[8];
 static int sl_lib_nthreads;
 #define SL_LIB_ENDING() atomic_load_explicit(&sl_lib_ending, memory_order_acquire)
 #define SL_LIB_TRACK(th) (sl_lib_threads[sl_lib_nthreads++] = (th))

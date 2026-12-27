@@ -38,6 +38,18 @@ build shared "$@"
 $CC -g $san -I"$d" tests/lib/pricing/host.c -o "$d/host" -L"$d" -lpricing -lother \
     -Wl,-rpath,"$d" -lpthread || exit 1
 is_ok "C shared" "$d/host"
+
+# The collector of shared cycles in a library: it keeps up, and it ends when
+# the library is stopped.
+if ./slangc tests/lib/cycles/cycles.sl --lib shared "$@" -o "$d/libcycles" > "$d/log" 2>&1 &&
+        $CC -g $san -I"$d" tests/lib/cycles/host.c -o "$d/cychost" -L"$d" -lcycles \
+            -Wl,-rpath,"$d" -lpthread; then
+    bound=bound
+    [ -n "$san" ] && bound=
+    is_ok "shared cycles" env SLANG_SHARED_CYCLES=1 "$d/cychost" $bound
+else
+    echo "FAIL lib build cycles:"; cat "$d/log"; fail=1
+fi
 if [ -z "$san" ]; then
     out=$({ "$d/host" abort; } 2>&1)
     case $out in

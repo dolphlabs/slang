@@ -29,6 +29,7 @@ static int sl_runtime_test_main(void);
 #include "sl_ryu.c"
 #include "sl_containers.c"
 #include "sl_sched.c"
+#include "sl_scc.c"
 #include "sl_pool.c"
 #undef main
 

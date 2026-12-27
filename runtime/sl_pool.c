@@ -709,6 +709,7 @@ SL_API int sl_rt_mem_verify_exit(void) {
        by its worker after it switches out, which may not have happened
        yet, so wait -- at most 200 ms -- for the count to stop moving. */
     sl_orc_collect();
+    sl_scc_drain();
     if (running == 0 && sl_rt_verify_live() != 0) {
         unsigned long long prev = sl_rt_verify_live();
         int stable = 0;
@@ -718,6 +719,7 @@ SL_API int sl_rt_mem_verify_exit(void) {
             nanosleep(&ts, NULL);
             sl_rt_preempt_enable();
             sl_orc_collect();
+            sl_scc_drain();
             unsigned long long cur = sl_rt_verify_live();
             stable = cur == prev ? stable + 1 : 0;
             prev = cur;
@@ -2306,6 +2308,7 @@ SL_API void sl_pool_start(void) {
             exit(1);
         }
     }
+    sl_scc_start();
 #ifndef SL_LIB /* it preempts by signal; checkpoints yield without it */
     sl_preempt_ticker_start();
 #endif
@@ -2323,6 +2326,7 @@ static void sl_pool_stop(void) {
         sl_lib_wake_timer();
     if (sl_rt_shutdown_hook)
         sl_rt_shutdown_hook();
+    sl_scc_wake_to_end();
     for (long i = 0; i < sl_pool_nworkers; i++) {
         if (brk)
             brk();
@@ -2330,6 +2334,7 @@ static void sl_pool_stop(void) {
     }
     for (int i = 0; i < sl_lib_nthreads; i++)
         pthread_join(sl_lib_threads[i], NULL);
+    sl_scc_drain();
 }
 #endif
 

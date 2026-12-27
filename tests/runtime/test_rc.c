@@ -7,6 +7,7 @@
 
 /* built without the cycle collector (sl_orc.c): its hooks do nothing */
 SL_API void sl_orc_register_root(void *p) { (void)p; }
+SL_API void sl_scc_suspect(void *p) { (void)p; }
 SL_API void sl_orc_forget_root(void *p) { (void)p; }
 
 #include <assert.h>
