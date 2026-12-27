@@ -71,6 +71,21 @@ extern float lgammaf_r(float, int *);
 
 /* ---- floats ---- */
 
+/* cbrt, the nearest double but for a few in 10,000. glibc's is not for half
+ * of all numbers, 4 in 10 perfect cubes among them (cbrt(27) is
+ * 3.0000000000000004), where macOS gives those exactly. So one Newton step
+ * follows, on r * r * r - x computed with fma, as rounding it would lose
+ * what the step corrects. */
+static inline double sl_math_cbrt(double x) {
+    double r = cbrt(x);
+    if (r == 0 || !isfinite(r))
+        return r;
+    double sq = r * r;
+    double sq_err = fma(r, r, -sq);
+    double over = fma(sq, r, -x) + sq_err * r;
+    return r - over / (3 * sq);
+}
+
 #define SL_MATH_FLT(S, T, F, U, BITS)                                         \
     static inline bool sl_math_is_nan_##S(T x) { return isnan(x); }           \
     static inline bool sl_math_is_inf_##S(T x) { return isinf(x); }           \
@@ -165,7 +180,7 @@ extern float lgammaf_r(float, int *);
         return x - trunc##F(x);                                               \
     }                                                                         \
     static inline T sl_math_sqrt_##S(T x) { return sqrt##F(x); }              \
-    static inline T sl_math_cbrt_##S(T x) { return cbrt##F(x); }              \
+    static inline T sl_math_cbrt_##S(T x) { return (T)sl_math_cbrt((double)x); } \
     static inline T sl_math_hypot_##S(T a, T b) { return hypot##F(a, b); }    \
     static inline T sl_math_pow_##S(T a, T b) { return pow##F(a, b); }        \
     /* x to an integer power, by squaring: exact while the result fits */  \

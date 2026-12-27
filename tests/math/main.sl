@@ -85,6 +85,17 @@ show("trunc_int big", opt_i(math.trunc_int(9223372036854775807.0)));
 // --- powers, logs, trig ---
 show("pow", to_str(math.pow(2.0, 10.0)) + " " + to_str(math.powi(2.0, -2)) + " " + to_str(math.powi(3.0, 5)));
 show("cbrt hypot", to_str(math.cbrt(27.0)) + " " + to_str(math.hypot(3.0, 4.0)));
+// At run time: the C compiler works out cbrt(27.0) itself, and exactly.
+fn cubes_wrong(n: int) -> int {
+    let wrong = 0;
+    for i in 1..n {
+        let r = i as float;
+        if math.cbrt(r * r * r) != r { wrong += 1; }
+        if math.cbrt(-(r * r * r)) != -r { wrong += 1; }
+    }
+    return wrong;
+}
+show("cbrt of cubes, wrong", to_str(cubes_wrong(20000)));
 show("fmod", to_str(math.fmod(-7.0, 3.0)) + " " + to_str(math.mod_euclid(-7.0, 3.0)) + " " + to_str(math.remainder(7.0, 4.0)));
 show("log", to_str(math.log(math.e)) + " " + to_str(math.log2(8.0)) + " " + to_str(math.log10(1000.0)) + " " + to_str(math.log_base(81.0, 3.0)));
 show("exp", to_str(math.exp(0.0)) + " " + to_str(math.exp2(10.0)) + " " + to_str(math.expm1(0.0)));
