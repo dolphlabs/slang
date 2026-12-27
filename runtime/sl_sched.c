@@ -1037,10 +1037,12 @@ static void sl_ctx_make(sl_task *t, void (*entry)(void *), void *arg) {
 #endif
 
 static size_t sl_stack_page(void) {
-    static size_t pg = 0;
+    static size_t cached = 0; /* two host threads can fill it in at once */
+    size_t pg = __atomic_load_n(&cached, __ATOMIC_RELAXED);
     if (!pg) {
         long v = sysconf(_SC_PAGESIZE);
         pg = (v > 0) ? (size_t)v : 4096;
+        __atomic_store_n(&cached, pg, __ATOMIC_RELAXED);
     }
     return pg;
 }
