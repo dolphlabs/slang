@@ -104,9 +104,10 @@ static inline int sl_orc_traced(const sl_hdr *h) {
 }
 
 /* A child the walks look at: present, counted (not arena, not shared --
- * a shared object is never trial-deleted), and traced. */
+ * a shared object is never trial-deleted), and traced. The one empty bytes
+ * has no header to read. */
 static inline sl_hdr *sl_orc_child(void *child) {
-    if (!child) return NULL;
+    if (!child || child == sl_rc_static_empty_bytes) return NULL;
     sl_hdr *h = sl_hdr_of(child);
     if (h->flags & (SL_HDR_ARENA | SL_HDR_SHARED)) return NULL;
     if (!sl_orc_traced(h)) return NULL;
