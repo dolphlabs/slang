@@ -282,9 +282,10 @@ SL_API void sl_orc_collect(void) {
        quadratic in the graph's size. A collection that freed less than half
        of what it touched raises the trigger by half, one that freed more
        lowers it by a third, never below SL_ORC_MIN_THRESHOLD -- Nim's ORC
-       does the same. Raising it holds more of what is garbage for longer;
-       the buffer is bounded by the objects there are, since each is in it
-       once. */
+       does the same. Raising it holds more of what is garbage for longer,
+       but a collection needs half the trigger in roots still alive
+       (sl_orc_buffer_full), so it stays within a few times the objects
+       there are. */
     {
         size_t t = st->threshold ? st->threshold : SL_ORC_MIN_THRESHOLD;
         if (glen * 2 >= w.touched) {
@@ -345,6 +346,34 @@ SL_API void sl_orc_forget_root(void *p) {
     SL_RC_PREEMPT_ENABLE();
 }
 
+/* The buffer has reached the trigger. Most roots are usually objects that
+ * died soon after: their blocks wait here to be freed (sl_rc_destroy), and
+ * say nothing about cycles. Those are freed first, and a collection runs
+ * only if enough others are left. Counting the dead raised the trigger for
+ * ever in a task that kept some linked objects alive and made short-lived
+ * ones: 30 million of them held 790 MB. */
+static void sl_orc_buffer_full(sl_orc_state *st, size_t thresh) {
+    size_t kept = 0;
+    for (size_t i = 0; i < st->len; i++) {
+        void *p = st->roots[i];
+        sl_hdr *h = sl_hdr_of(p);
+        if (h->color == SL_ORC_PURPLE && h->rc > 0 && !(h->flags & SL_HDR_SHARED)) {
+            st->roots[kept++] = p;
+        } else {
+            h->flags &= (uint8_t)~SL_HDR_IN_ROOTS;
+            if (h->color == SL_ORC_BLACK && h->rc == 0)
+                sl_rc_free_block(p);
+        }
+    }
+    st->len = kept;
+    if (kept >= thresh / 2) {
+        sl_orc_collect();
+    } else if (kept < thresh / 8) {
+        size_t t = thresh / 3 * 2;
+        st->threshold = t < SL_ORC_MIN_THRESHOLD ? SL_ORC_MIN_THRESHOLD : t;
+    }
+}
+
 /* Called by sl_release() when a SL_HDR_CYCLIC object's rc is decremented
  * and remains > 0. */
 SL_API void sl_orc_register_root(void *p) {
@@ -356,9 +385,8 @@ SL_API void sl_orc_register_root(void *p) {
     }
     sl_orc_state *st = sl_orc_state_here();
     size_t thresh = st->threshold ? st->threshold : SL_ORC_MIN_THRESHOLD;
-    if (st->len >= thresh) {
-        sl_orc_collect();
-    }
+    if (st->len >= thresh)
+        sl_orc_buffer_full(st, thresh);
     SL_RC_PREEMPT_ENABLE();
 }
 
