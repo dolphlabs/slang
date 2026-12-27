@@ -491,14 +491,16 @@ static size_t sl_scc_collect_locked(void) {
     sl_scc_set_threshold((sl_scc.len - nlive) * 2 >= sl_scc.len ? t / 3 * 2
                                                                 : t + t / 2);
 
-    /* Tables sized for a huge graph are not kept for the next small one. */
-    if (sl_scc.cap > 65536) {
+    /* Tables sized for a huge graph are not kept for small ones. They are
+       kept for another like it: unmapping and mapping them again every time
+       holds up the page faults of every other thread. */
+    if (sl_scc.cap > 65536 && sl_scc.len < sl_scc.cap / 8) {
         free(sl_scc.nodes);
         free(sl_scc.edges);
         free(sl_scc.index);
         memset(&sl_scc, 0, sizeof sl_scc);
     }
-    if (sl_scc_kept.cap > 65536) {
+    if (sl_scc_kept.cap > 65536 && nsus < sl_scc_kept.cap / 8) {
         free(sl_scc_kept.items);
         memset(&sl_scc_kept, 0, sizeof sl_scc_kept);
     }
