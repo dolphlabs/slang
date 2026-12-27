@@ -1,0 +1,1 @@
+cannot initialize u8 'MASK' with a value of type int

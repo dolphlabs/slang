@@ -657,6 +657,8 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
             Stmt *s = body->stmts[j];
             if (s->kind == ST_STRUCT || s->kind == ST_ENUM || s->kind == ST_IMPL)
                 continue; /* handled by collect_decls */
+            if (s->file)
+                diag_file = s->file;
             if (s->kind != ST_LET && i == main_index)
                 cg_error(s->line, "a library has no top-level statements, only "
                                   "'let' constants: nothing runs until C calls "
@@ -669,6 +671,22 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
             if (is_arr(t))
                 cg_error(s->line,
                          "package-level lists are not supported yet");
+            if (s->as.let.type_ann) {
+                /* As for a let in a function, the type written is the
+                   constant's, and the literal must fit it. A box (`gc int`)
+                   takes the value too, but is not a constant. */
+                const char *pkg = cg->cur_pkg;
+                char *inner;
+                cg->cur_pkg = p->name;
+                const char *ann = canon_type(cg, s->as.let.type_ann, s->line);
+                cg->cur_pkg = pkg;
+                if (type_wrap(ann, &inner) != TW_NONE ||
+                    !value_assignable(ann, s->as.let.init, t))
+                    cg_error(s->line,
+                             "cannot initialize %s '%s' with a value of type "
+                             "%s", ann, s->as.let.name, t);
+                t = ann;
+            }
             if (glob_find(cg, p->name, s->as.let.name))
                 cg_error(s->line, "duplicate variable '%s' in package '%s'",
                          s->as.let.name, p->name);
@@ -3917,6 +3935,12 @@ static const char *leaf_glob_type(LeafEnv *env, const char *name) {
         Stmt *s = env->globals->stmts[i];
         if (s->kind != ST_LET || strcmp(s->as.let.name, name))
             continue;
+        const char *ann = s->as.let.type_ann;
+        if (ann)
+            return !strcmp(ann, "int") || !strcmp(ann, "float") ||
+                           !strcmp(ann, "bool")
+                       ? ann
+                       : NULL;
         switch (leaf_num_literal(s->as.let.init)) {
         case 1:
             return "int";
