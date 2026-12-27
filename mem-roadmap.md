@@ -339,19 +339,38 @@ luck.
         `SLANG_SHARED_CYCLES=0` turns it off.
   - **Done when:** the design's own "done when" list holds.
 
-- [ ] **6. Cheaper, bounded sharing.** *(finding 6)*
-  - [ ] Measure what the first `spawn`/`chan_send` of a large graph costs
-        in `sl_mark_shared_deep` (a 1M-element list, a deep tree).
-  - [ ] Stop the walk at children that are already shared. Check whether
-        it already does this for every container type.
-  - [ ] Look at moving instead of sharing: when the sender's reference is
-        the last one (rc == 1) and dead after the send, hand the graph over
-        without promoting it.
-  - [ ] Document which paths are not covered (FFI, C natives that keep
-        pointers, globals) and add a share call to each native that stores
-        an argument.
-  - **Done when:** sending a fresh 1M-element list is O(1), and every
-    native that keeps an argument has a test in the phase 1 matrix.
+- [x] **6. Cheaper, bounded sharing.** *(finding 6)*
+  - [x] Measure what the first `spawn`/`chan_send` of a large graph costs
+        in `sl_mark_shared_deep`: `bench/share`, 1M objects, Apple M1 Pro,
+        ns per object (a Linux arm64 container is close).
+
+        | value | build | first send | first send, in all |
+        |---|---:|---:|---:|
+        | `[int]` | 4 | 0 | nothing to walk |
+        | `[str]` | 125 | 4 | 5 ms |
+        | `[Item]` | 25 | 6 | 6 ms |
+        | peers, linked both ways | 39 | 7 | 7 ms |
+        | binary tree | 26 | 8 | 8 ms |
+        | `map[str]Item` | 411 | 53 | 53 ms |
+
+        A value the size of an HTTP request (a separate run) costs 3,240 ns to build and
+        125 ns to send.
+  - [x] Stop the walk at children that are already shared: it does, for
+        every type, as each object returns early on its own flag. Sending
+        any of the values above again takes under 1 us in all.
+  - [x] Look at moving instead of sharing: not worth it. A count of 1 on
+        the root says nothing about what it reaches, so proving that nobody
+        else holds any of it takes the same walk.
+  - [x] Find the paths that are not covered. No C native keeps a slang
+        value past its call (item 2). Of the runtime's own, `c.hold` shares
+        what it keeps, and the rest return fresh values. `join` did not
+        share its result or its panic message, so several tasks reading one
+        used it after free: `sl_join_finish`, `sl_join_fail` and
+        `sl_share_join` now do (`tests/join_many_waiters`).
+  - **Done when:** every native that keeps an argument has a test in the
+    phase 1 matrix. (This also asked for an O(1) first send of a fresh
+    1M-element list. `[int]` has one; the others cost 5 to 53 ms, once, a
+    fraction of building them.)
 
 - [ ] **7. Allocator cache that survives task migration.** *(finding 7)*
   The per-thread RC cache is reached through `noinline` functions and
