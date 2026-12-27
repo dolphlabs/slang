@@ -680,7 +680,9 @@ SL_API_INLINE void sl_release(void *p) {
         uint32_t next = --h->rc;
         if (next == 0) {
             sl_rc_destroy(p);
-        } else if (__builtin_expect((h->flags & SL_HDR_CYCLIC) != 0, 0)) {
+        } else if (__builtin_expect((h->flags & SL_HDR_CYCLIC) != 0, 0) &&
+                   h->color != SL_ORC_PURPLE) {
+            /* purple: already waiting in the buffer, nothing to add */
             sl_orc_possible_root(p);
         }
     } else {

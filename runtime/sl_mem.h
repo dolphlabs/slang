@@ -84,6 +84,7 @@ typedef struct sl_elem_ops {
     /* hand every RC pointer it holds to cb (the cycle collector) */
     void (*visit)(void *slot, void (*cb)(void *child, void *ctx), void *ctx);
     uint32_t   size;   /* sizeof the slot, checked against the container's */
+    uint32_t   cyclic; /* a list or map of these can be in a cycle */
     const char *name;  /* the slang type, for diagnostics */
 } sl_elem_ops;
 

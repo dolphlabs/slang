@@ -64,9 +64,11 @@ typedef struct {
  * (pointers, kind unknown), SL_ELEM_NOPTR (proved to hold none: numbers,
  * bool, enums and value structs of those) or 0 (unknown) for slots that
  * hold none, and all three mean the same at run time: nothing to retain
- * or drop. */
+ * or drop. SL_ELEM_RC_CYCLIC is SL_ELEM_RC in a list or map that can be
+ * part of a reference cycle (sl_container_flags). */
 #define SL_ELEM_NOPTR 2
 #define SL_ELEM_RC    3
+#define SL_ELEM_RC_CYCLIC 4
 /* SL_DEV_DECL_END */
 
 /* What a container does to one slot's contents under reference counting.
@@ -79,12 +81,29 @@ typedef struct {
  * string in it, and sharing one left them on non-atomic counts. */
 enum { SL_SLOT_DROP, SL_SLOT_SHARE, SL_SLOT_RETAIN };
 
+static inline int sl_kind_is_rc(int kind) {
+    return kind == SL_ELEM_RC || kind == SL_ELEM_RC_CYCLIC;
+}
+
 static inline int sl_slot_has_rc(int kind, size_t sz) {
-    return (kind == SL_ELEM_RC && sz == sizeof(void *)) || kind >= SL_ELEM_VAL;
+    return (sl_kind_is_rc(kind) && sz == sizeof(void *)) || kind >= SL_ELEM_VAL;
+}
+
+/* The header flags a list or map is made with, from its slots' kind. One
+ * that can be in a cycle is SL_HDR_CYCLIC, like a struct of a cyclic type,
+ * so that releasing it registers it with the cycle collector. Only structs
+ * were, and a cycle whose last outside reference was to a list in it (the
+ * kids of a tree with parent links) leaked: letting go of the list told
+ * nobody. */
+static inline uint8_t sl_container_flags(int kind, size_t sz) {
+    if (kind == SL_ELEM_RC_CYCLIC)
+        return SL_HDR_CYCLIC;
+    const sl_elem_ops *o = sl_rc_elem_ops_of(kind, sz);
+    return o && o->cyclic ? SL_HDR_CYCLIC : 0;
 }
 
 static void sl_slot_op(int kind, size_t sz, void *slot, int op) {
-    if (kind == SL_ELEM_RC) {
+    if (sl_kind_is_rc(kind)) {
         if (sz != sizeof(void *))
             return;
         void *p;
@@ -115,7 +134,7 @@ static void sl_slot_op(int kind, size_t sz, void *slot, int op) {
  * block is handed on. */
 static void sl_slot_visit(int kind, size_t sz, void *slot,
                           void (*cb)(void *, void *), void *ctx) {
-    if (kind == SL_ELEM_RC) {
+    if (sl_kind_is_rc(kind)) {
         if (sz != sizeof(void *))
             return;
         void *p;
@@ -1153,7 +1172,8 @@ SL_API void sl_share_arr(void *p) {
 }
 
 SL_API sl_arr *sl_arr_new(size_t esz, int elem_is_ptr) {
-    sl_arr *a = (sl_arr *)sl_rc_alloc(sizeof(sl_arr), SL_TID_ARR, 0);
+    sl_arr *a = (sl_arr *)sl_rc_alloc(sizeof(sl_arr), SL_TID_ARR,
+                                      sl_container_flags(elem_is_ptr, esz));
     a->len = 0;
     a->cap = 0;
     a->data = NULL;
@@ -1386,7 +1406,10 @@ SL_API void sl_share_map(void *p) {
 
 SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
                            int key_is_ptr, int val_is_ptr) {
-    sl_map *m = (sl_map *)sl_rc_alloc(sizeof(sl_map), SL_TID_MAP, 0);
+    sl_map *m = (sl_map *)sl_rc_alloc(
+        sizeof(sl_map), SL_TID_MAP,
+        (uint8_t)(sl_container_flags(key_is_ptr, ksz) |
+                  sl_container_flags(val_is_ptr, vsz)));
     m->count = 0;
     m->cap = 8;
     m->ksz = ksz;

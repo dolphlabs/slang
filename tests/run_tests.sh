@@ -817,7 +817,7 @@ sh tests/alloc_budgets.sh || fail=1
 echo "--- Tri-Tier Scope-Owned memory verification (--mem-verify) ---"
 tt_bad=0
 for name in tritier_rc tritier_containers tritier_arena tritier_escape tritier_val_rc \
-            rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles \
+            rc_value_elems rc_value_elems_shared rc_sync_objects rc_orc_cycles rc_orc_list_held \
             rc_leak_paths rc_gc_box rc_defer_deref rc_defer_push rc_orc_shared_root rc_panic_unwind rc_panic_unwind_own rc_panic_unwind_tmp rc_panic_unwind_defer rc_panic_unwind_slots; do
     if ! ./slangc --mem=tritier --mem-verify "tests/$name/main.sl" -o "/tmp/sl_tt_$name" >/dev/null 2>&1 ||
        ! "/tmp/sl_tt_$name" >/dev/null 2>&1; then

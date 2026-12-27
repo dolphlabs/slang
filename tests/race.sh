@@ -19,7 +19,7 @@ fi
 tests=${RACE_TESTS:-"
     rc_value_share rc_share_matrix rc_natives rc_native_args rc_borrow_held
     rc_value_elems rc_value_elems_shared
-    rc_sync_objects rc_join_dropped rc_orc_cycles rc_orc_shared_root rc_leak_paths rc_panic_unwind rc_panic_unwind_slots
+    rc_sync_objects rc_join_dropped rc_orc_cycles rc_orc_list_held rc_orc_shared_root rc_leak_paths rc_panic_unwind rc_panic_unwind_slots
     httpc_reverse_proxy http2_unified_tls tls_ctx_free
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
