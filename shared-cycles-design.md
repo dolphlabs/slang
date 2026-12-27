@@ -211,6 +211,11 @@ channel would cost the per-task collector work for cycles it can never find.
 
 - After 256 suspects at first. The trigger then moves up or down with how much
   each collection freed, as the per-task collector's does.
+- Most suspects die moments after they become one, and their blocks wait on the
+  list. So when the trigger is reached, those are freed first, and a collection
+  runs only if half the trigger is still alive. That keeps the trigger, and the
+  memory waiting, within a few times the number of live objects. Without it, an
+  HTTP/2 server grew by about 150 bytes a request.
 - Once more at exit under `--mem-verify`, before live blocks are counted, and
   in `<name>_stop` for a library.
 - A walk has no size limit. A walk that finds mostly live objects raises the

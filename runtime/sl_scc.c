@@ -44,6 +44,13 @@ static size_t sl_scc_waiting;                             /* in all of them */
 static size_t sl_scc_threshold = SL_SCC_MIN_THRESHOLD;
 static int sl_scc_fixed; /* the threshold was given, and stays */
 
+/* Suspects off those lists, still alive when they were looked at, that no
+ * collection has taken yet. Under sl_scc_run_mu. */
+static struct {
+    void **items;
+    size_t len, cap;
+} sl_scc_kept;
+
 static pthread_mutex_t sl_scc_wake_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sl_scc_wake = PTHREAD_COND_INITIALIZER;
 static int sl_scc_asked; /* under sl_scc_wake_mu; read without it as a hint */
@@ -149,9 +156,21 @@ static uint32_t sl_scc_add(void *p) {
     return (uint32_t)(sl_scc.len - 1);
 }
 
-/* A suspect, off its list. Taken, unless its count has reached zero since:
- * then its block is freed here if its destruction is over (SL_RC_DONE), and
- * otherwise by the thread still at it, which finds BUFFERED gone. */
+/* A suspect that has died is off the list for good. Its block is freed here
+ * if its destruction is over (SL_RC_DONE), and otherwise by the thread still
+ * at it, which finds BUFFERED gone. Returns 0 if p is alive. */
+static int sl_scc_drop_dead(void *p) {
+    uint32_t *rc = sl_rc_shared_count(sl_hdr_of(p));
+    uint32_t old = __atomic_load_n(rc, __ATOMIC_ACQUIRE);
+    if (old & SL_RC_COUNT)
+        return 0; /* it may die any moment; the next look finds it */
+    old = __atomic_fetch_and(rc, ~SL_RC_BUFFERED, __ATOMIC_ACQ_REL);
+    if (old & SL_RC_DONE)
+        sl_rc_free_block(p);
+    return 1;
+}
+
+/* A suspect goes off the list, and is taken unless it has died. */
 static void sl_scc_take_suspect(void *p) {
     uint32_t *rc = sl_rc_shared_count(sl_hdr_of(p));
     uint32_t old = __atomic_load_n(rc, __ATOMIC_ACQUIRE), now;
@@ -366,12 +385,10 @@ static void sl_scc_let_go(void *p) {
         sl_rc_destroy(p);
 }
 
-/* Collect once. Returns how many suspects there were. */
-static size_t sl_scc_collect_locked(void) {
-    size_t nsus = 0;
-    sl_scc.len = sl_scc.nedges = 0;
-    if (sl_scc.index)
-        memset(sl_scc.index, 0, sl_scc.icap * sizeof(uint32_t));
+/* Empty the lists into sl_scc_kept, leaving out the suspects that have
+ * died. Most do, moments after they became suspects; their blocks wait on
+ * the list to be freed, and say nothing about cycles. */
+static void sl_scc_sweep(void) {
     for (int s = 0; s < SL_SCC_STRIPES; s++) {
         struct sl_scc_buf *b = &sl_scc_bufs[s];
         SL_RC_PREEMPT_DISABLE();
@@ -382,12 +399,42 @@ static size_t sl_scc_collect_locked(void) {
         b->len = b->cap = 0;
         __atomic_store_n(&b->held, 0, __ATOMIC_RELEASE);
         SL_RC_PREEMPT_ENABLE();
-        for (size_t i = 0; i < n; i++)
-            sl_scc_take_suspect(items[i]);
-        free(items);
-        nsus += n;
+        if (!n)
+            continue;
         __atomic_fetch_sub(&sl_scc_waiting, n, __ATOMIC_RELAXED);
+        sl_scc_kept.items = (void **)sl_scc_grow(sl_scc_kept.items, &sl_scc_kept.cap,
+                                                 sl_scc_kept.len + n, sizeof(void *));
+        memcpy(sl_scc_kept.items + sl_scc_kept.len, items, n * sizeof(void *));
+        sl_scc_kept.len += n;
+        free(items);
     }
+    size_t kept = 0;
+    for (size_t i = 0; i < sl_scc_kept.len; i++) {
+        void *p = sl_scc_kept.items[i];
+        if (!sl_scc_drop_dead(p))
+            sl_scc_kept.items[kept++] = p;
+    }
+    sl_scc_kept.len = kept;
+}
+
+static void sl_scc_set_threshold(size_t t) {
+    if (sl_scc_fixed)
+        return;
+    if (t < SL_SCC_MIN_THRESHOLD) t = SL_SCC_MIN_THRESHOLD;
+    if (t > SL_SCC_MAX_THRESHOLD) t = SL_SCC_MAX_THRESHOLD;
+    __atomic_store_n(&sl_scc_threshold, t, __ATOMIC_RELAXED);
+}
+
+/* Collect once. Returns how many suspects there were. */
+static size_t sl_scc_collect_locked(void) {
+    sl_scc_sweep();
+    size_t nsus = sl_scc_kept.len;
+    sl_scc.len = sl_scc.nedges = 0;
+    if (sl_scc.index)
+        memset(sl_scc.index, 0, sl_scc.icap * sizeof(uint32_t));
+    sl_scc_kept.len = 0;
+    for (size_t i = 0; i < nsus; i++)
+        sl_scc_take_suspect(sl_scc_kept.items[i]);
     if (!nsus)
         return 0;
     sl_scc_runs++;
@@ -436,16 +483,13 @@ static size_t sl_scc_collect_locked(void) {
             sl_scc_let_go(sl_scc.nodes[i].p);
 
     /* When to run next, as the per-task collector decides it
-       (sl_orc_collect): later when most of what was walked was alive. */
+       (sl_orc_collect): later when most of what was walked was alive. A
+       collection needs half the threshold in suspects still alive
+       (sl_scc_thread), so it stays within a few times the objects there
+       are. */
     size_t t = sl_scc_threshold;
-    if ((sl_scc.len - nlive) * 2 >= sl_scc.len) {
-        t = t / 3 * 2;
-        if (t < SL_SCC_MIN_THRESHOLD) t = SL_SCC_MIN_THRESHOLD;
-    } else if (t < SL_SCC_MAX_THRESHOLD) {
-        t += t / 2;
-    }
-    if (!sl_scc_fixed)
-        __atomic_store_n(&sl_scc_threshold, t, __ATOMIC_RELAXED);
+    sl_scc_set_threshold((sl_scc.len - nlive) * 2 >= sl_scc.len ? t / 3 * 2
+                                                                : t + t / 2);
 
     /* Tables sized for a huge graph are not kept for the next small one. */
     if (sl_scc.cap > 65536) {
@@ -453,6 +497,10 @@ static size_t sl_scc_collect_locked(void) {
         free(sl_scc.edges);
         free(sl_scc.index);
         memset(&sl_scc, 0, sizeof sl_scc);
+    }
+    if (sl_scc_kept.cap > 65536) {
+        free(sl_scc_kept.items);
+        memset(&sl_scc_kept, 0, sizeof sl_scc_kept);
     }
     return nsus;
 }
@@ -468,7 +516,12 @@ static void *sl_scc_thread(void *arg) {
             break;
         pthread_mutex_unlock(&sl_scc_wake_mu);
         pthread_mutex_lock(&sl_scc_run_mu);
-        sl_scc_collect_locked();
+        sl_scc_sweep();
+        size_t t = sl_scc_threshold;
+        if (sl_scc_fixed || sl_scc_kept.len >= t / 2)
+            sl_scc_collect_locked();
+        else if (sl_scc_kept.len < t / 8)
+            sl_scc_set_threshold(t / 3 * 2);
         pthread_mutex_unlock(&sl_scc_run_mu);
         pthread_mutex_lock(&sl_scc_wake_mu);
         __atomic_store_n(&sl_scc_asked,

@@ -856,8 +856,9 @@ for name in rc_shared_cycle_objects rc_shared_cycle_context rc_shared_cycle_chan
         sc_run "every suspect $flags" "$name" SLANG_SHARED_CYCLES_AT=1
     done
 done
-# About 1,200 blocks are live at once; uncollected, 180,000 are. The limit
-# leaves room for a machine too busy to give the collector its share.
+# About 10,000 blocks are live at once; uncollected, 180,000 are, and with a
+# trigger that only rises, 260,000. The limit leaves room for a machine too
+# busy to give the collector its share.
 if ./slangc --mem-verify tests/rc_shared_cycle_steady/main.sl -o /tmp/sl_sc >/dev/null 2>&1; then
     sc_run steady rc_shared_cycle_steady SLANG_MEM_STAT=1
     sc_peak=$(sed -n 's/.*peak_live=//p' /tmp/sl_sc.err)
