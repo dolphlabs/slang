@@ -1114,3 +1114,16 @@ static void sl_res_cache_put(sl_res_cache *c, const char *canon_name,
     }
     pthread_mutex_unlock(&c->mu);
 }
+
+/* The error a dial gives when every address failed: the last, unless one
+ * failed for want of something on this machine (a free port, a file
+ * descriptor). localhost is two addresses, and most servers listen on one:
+ * with no port left for that one, the dial said "Connection refused", for
+ * the other. */
+static int sl_he_err(int had, int now) {
+    switch (had) {
+    case EADDRNOTAVAIL: case EMFILE: case ENFILE: case ENOBUFS: case ENOMEM:
+        return had;
+    }
+    return now;
+}
