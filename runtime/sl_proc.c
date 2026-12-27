@@ -1,3 +1,7 @@
+#ifndef SL_PROC_H
+#include "sl_proc.h"
+#endif
+
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>

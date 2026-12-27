@@ -9,6 +9,10 @@
  * Threads start as calls need them, up to SLANG_BLOCKING_THREADS (512),
  * and one idle for 10 s ends. Past the limit calls wait their turn. */
 
+#ifndef SL_BLOCKING_H
+#include "sl_blocking.h"
+#endif
+
 #define SL_BLK_MAX_DEFAULT 512
 #define SL_BLK_MAX_LIMIT 4096
 #define SL_BLK_IDLE_SECS 10

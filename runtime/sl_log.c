@@ -1,3 +1,7 @@
+#ifndef SL_LOG_H
+#include "sl_log.h"
+#endif
+
 #include <stdio.h>
 #include <time.h>
 

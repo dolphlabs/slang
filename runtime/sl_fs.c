@@ -1,3 +1,7 @@
+#ifndef SL_FS_H
+#include "sl_fs.h"
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>

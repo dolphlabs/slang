@@ -473,6 +473,7 @@ struct CG {
     CGCache copy_map;       /* type spelling -> type_is_copy result               */
     CGCache gc_ptr_map;     /* type spelling -> type_is_gc_ptr result             */
     CGCache elem_cycle_map; /* type spelling -> elem_hdr_flags result, plus one   */
+    int rt_headers_only;    /* emit_runtime_file: the headers, not the code       */
     int runtime_untraced;   /* the runtime was emitted with SL_ANY_TRACED 0       */
     int any_traced;         /* some type of the program can be in a cycle         */
     CGCache gc_roots_map;   /* type spelling -> type_has_gc_roots result          */

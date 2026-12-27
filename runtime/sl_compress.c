@@ -1,3 +1,7 @@
+#ifndef SL_COMPRESS_H
+#include "sl_compress.h"
+#endif
+
 #include <zlib.h>
 
 /* The 'compress' package: gzip, zlib and raw DEFLATE over zlib.

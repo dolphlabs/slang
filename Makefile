@@ -66,7 +66,7 @@ HDRS = src/common.h src/cheader.h src/lexer.h src/ast.h src/parser.h src/codegen
       src/codegen/pkg_math/pkg_math.h \
       src/codegen/pkg_unicode/pkg_unicode.h \
       src/codegen/pkg_vec/pkg_vec.h src/codegen/pkg_c/pkg_c.h
-RT_SRCS = runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c runtime/sl_scc.c runtime/sl_tritier_compat.c runtime/sl_core.c runtime/sl_ryu_tables.c \
+RT_SRCS = $(wildcard runtime/*.h) runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c runtime/sl_scc.c runtime/sl_tritier_compat.c runtime/sl_core.c runtime/sl_ryu_tables.c \
          runtime/sl_ryu.c runtime/sl_containers.c \
          runtime/sl_sched.c runtime/sl_pool.c runtime/sl_blocking.c runtime/sl_callback.c runtime/sl_c.c runtime/sl_time.c \
          runtime/sl_dns.c runtime/sl_resolver.c runtime/sl_net.c runtime/sl_tls.c runtime/sl_quic.c runtime/sl_json.c \
@@ -79,11 +79,11 @@ RT_SRCS = runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c r
 slangc: $(SRCS) $(HDRS) $(RT_SRCS)
 	$(CC) $(CFLAGS) -o slangc $(SRCS)
 
-tests/runtime/test_rc: tests/runtime/test_rc.c runtime/sl_mem.h runtime/sl_rc.c
+tests/runtime/test_rc: tests/runtime/test_rc.c runtime/sl_mem.h runtime/sl_rc.h runtime/sl_rc.c
 	$(CC) -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I runtime \
 		tests/runtime/test_rc.c -lpthread -o tests/runtime/test_rc
 
-tests/runtime/test_arena_orc: tests/runtime/test_arena_orc.c runtime/sl_mem.h runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c
+tests/runtime/test_arena_orc: tests/runtime/test_arena_orc.c $(wildcard runtime/*.h) runtime/sl_rc.c runtime/sl_arena.c runtime/sl_orc.c
 	$(CC) -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I runtime \
 		tests/runtime/test_arena_orc.c -lpthread -o tests/runtime/test_arena_orc
 

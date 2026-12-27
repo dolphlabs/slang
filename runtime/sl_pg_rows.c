@@ -1,23 +1,6 @@
-/* Typed pg.Rows views. Emitted only for pg.rows_as, after JSON and encoding.
- * No calls back into slang: partially decoded values live in native locals. */
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    sl_arr *columns, *types, *chunks, *locs, *lens;
-    long long count;
-    bool binary;
-} sl_pgr_view;
-typedef enum {
-    SL_PGR_NULL, SL_PGR_STR, SL_PGR_NUM, SL_PGR_INT,
-    SL_PGR_BOOL, SL_PGR_BYTES, SL_PGR_JSON, SL_PGR_TIME
-} sl_pgr_kind;
-typedef struct {
-    sl_pgr_kind kind;
-    const char *data;
-    long long len, integer, oid;
-    bool boolean, binary;
-    char *owned;
-} sl_pgr_cell;
-/* SL_DEV_DECL_END */
+#ifndef SL_PG_ROWS_H
+#include "sl_pg_rows.h"
+#endif
 
 SL_API bool sl_pgr_valid(sl_pgr_view *v, char **err) {
     if (!v->columns || !v->types || !v->chunks || !v->locs || !v->lens ||

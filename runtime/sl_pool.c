@@ -1,3 +1,7 @@
+#ifndef SL_POOL_H
+#include "sl_pool.h"
+#endif
+
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -814,18 +818,6 @@ static void sl_worker_after_switch(sl_task *t) {
     sl_task_release(t);
 }
 
-/* Fixed-capacity worker array -- generous, not sized to any real
- * machine's core count; sl_pool_start's own floor/sysconf logic
- * (further down) is what actually decides how many of these get
- * used. Declared here, ahead of sl_worker_run_loop -- moved up from
- * its original spot next to sl_pool_start specifically so
- * sl_worker_run_loop (the first real user of sl_pool_slots) has both
- * SL_POOL_MAX_WORKERS and the slot type available at its own
- * definition site, same ordering reason as every other forward-
- * declaration in this codebase. */
-/* SL_DEV_DECL_BEGIN */
-#define SL_POOL_MAX_WORKERS 256
-/* SL_DEV_DECL_END */
 _Static_assert(SL_RUNNEXT_SLOTS == SL_POOL_MAX_WORKERS + 1,
                "one runnext slot per pool worker, plus main's");
 static pthread_t sl_pool_workers[SL_POOL_MAX_WORKERS];
@@ -852,12 +844,6 @@ typedef struct sl_pool_slot {
     _Atomic(sl_task *) cur;
     pthread_mutex_t mu; /* see sl_pool_slots' mutex comment below */
 } sl_pool_slot;
-/* Plus one for main's own thread (SL_POOL_MAIN_SLOT): the ticker never
- * looks at it (its loop stops at SL_POOL_MAX_WORKERS), but the task
- * dump, the profiler and shutdown read it. */
-/* SL_DEV_DECL_BEGIN */
-#define SL_POOL_MAIN_SLOT SL_POOL_MAX_WORKERS
-/* SL_DEV_DECL_END */
 static sl_pool_slot sl_pool_slots[SL_POOL_MAX_WORKERS + 1];
 
 /* A genuine use-after-free the atomic .cur field

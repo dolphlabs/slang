@@ -19,6 +19,10 @@
  * plain `sl_ctx_switch`/`sl_ctx_trampoline` C declarations below
  * resolve correctly either way. */
 
+#ifndef SL_SCHED_H
+#include "sl_sched.h"
+#endif
+
 #ifdef SL_LIB
 /* The assembly's names stay inside the library: two of them in one process
  * must not find each other's. */

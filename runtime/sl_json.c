@@ -1,38 +1,11 @@
+#ifndef SL_JSON_H
+#include "sl_json.h"
+#endif
+
 #include <stdarg.h>
 #include <limits.h>
 
 /* ---- json: generic parse tree ---- */
-
-/* SL_DEV_DECL_BEGIN */
-typedef enum { SL_JV_NULL, SL_JV_BOOL, SL_JV_NUM, SL_JV_STR, SL_JV_ARR, SL_JV_OBJ } sl_jv_kind;
-typedef struct sl_json_val sl_json_val;
-struct sl_json_val {
-    sl_jv_kind kind;
-    union {
-        bool b;
-        /* The literal as written, next to its double: the double is
-         * exact only up to 2^53, so integers decode from the text (see
-         * sl_json_num_int). Fits the union without growing it. */
-        struct { double d; char *text; } num;
-        char *str;
-        struct { sl_json_val **items; long long len; } arr;
-        struct { char **keys; sl_json_val **vals; long long len; } obj;
-    } as;
-};
-/* SL_DEV_DECL_END */
-
-/* SL_DEV_DECL_BEGIN */
-#define SL_JSON_MAX_DEPTH 512
-
-typedef struct {
-    const char *s;
-    long long len;
-    long long pos;
-    long long depth;
-    char *err;
-    char *key;   /* the last escaped key sl_jd_key decoded; see sl_jd_done */
-} sl_jparser;
-/* SL_DEV_DECL_END */
 
 /* Bracketed entry-to-return -- vsnprintf/snprintf's own libc
  * implementation touches locale state behind an internal, thread-affine
@@ -318,8 +291,6 @@ static void sl_jplace(sl_jframe *f, sl_json_val *val) {
         v->as.arr.items[v->as.arr.len++] = val;
     }
 }
-
-SL_API void sl_json_tree_free(sl_json_val *root);
 
 static sl_json_val *sl_jparse_value(sl_jparser *p) {
     sl_jframe *st = NULL;     /* open containers, innermost last */
@@ -766,14 +737,6 @@ SL_API bool sl_json_dec_time(sl_json_val *v, long long *sec, long long *nsec, ch
  * The struct is five base-10^9 limbs (l0 least significant), a scale and
  * a sign; tests/json_decimal checks this parser against decimal.parse. */
 
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    long long l[5];
-    long long scale;
-    bool neg;
-} sl_jdec;
-/* SL_DEV_DECL_END */
-
 enum {
     SL_JDEC_OK = 0,
     SL_JDEC_SYNTAX,      /* not a number */
@@ -1143,18 +1106,6 @@ SL_JSON_UNSIGNED_DEC(sl_json_dec_u64, uint64_t, UINT64_MAX, "u64")
 /* long long is 64 bits on every platform slang supports, so int's range
  * is i64's; stdint.h's limits avoid adding limits.h to every program. */
 SL_JSON_SIGNED_DEC(sl_json_dec_int, long long, INT64_MIN, INT64_MAX, "int")
-
-/* SL_DEV_DECL_BEGIN */
-SL_API_DECL bool sl_json_dec_i8(sl_json_val *v, int8_t *out, char **err);
-SL_API_DECL bool sl_json_dec_i16(sl_json_val *v, int16_t *out, char **err);
-SL_API_DECL bool sl_json_dec_i32(sl_json_val *v, int32_t *out, char **err);
-SL_API_DECL bool sl_json_dec_u8(sl_json_val *v, uint8_t *out, char **err);
-SL_API_DECL bool sl_json_dec_u16(sl_json_val *v, uint16_t *out, char **err);
-SL_API_DECL bool sl_json_dec_u32(sl_json_val *v, uint32_t *out, char **err);
-SL_API_DECL bool sl_json_dec_i64(sl_json_val *v, int64_t *out, char **err);
-SL_API_DECL bool sl_json_dec_u64(sl_json_val *v, uint64_t *out, char **err);
-SL_API_DECL bool sl_json_dec_int(sl_json_val *v, long long *out, char **err);
-/* SL_DEV_DECL_END */
 
 SL_API bool sl_json_dec_f32(sl_json_val *v, float *out, char **err) {
     double d;
@@ -1682,18 +1633,6 @@ SL_JD_UNSIGNED(sl_jd_u64, uint64_t, UINT64_MAX)
 /* int is long long, i64 int64_t: see sl_json_dec_int. */
 SL_JD_SIGNED(sl_jd_int, long long, INT64_MIN, INT64_MAX)
 
-/* SL_DEV_DECL_BEGIN */
-SL_API_DECL bool sl_jd_i8(sl_jparser *p, int8_t *out);
-SL_API_DECL bool sl_jd_i16(sl_jparser *p, int16_t *out);
-SL_API_DECL bool sl_jd_i32(sl_jparser *p, int32_t *out);
-SL_API_DECL bool sl_jd_u8(sl_jparser *p, uint8_t *out);
-SL_API_DECL bool sl_jd_u16(sl_jparser *p, uint16_t *out);
-SL_API_DECL bool sl_jd_u32(sl_jparser *p, uint32_t *out);
-SL_API_DECL bool sl_jd_i64(sl_jparser *p, int64_t *out);
-SL_API_DECL bool sl_jd_u64(sl_jparser *p, uint64_t *out);
-SL_API_DECL bool sl_jd_int(sl_jparser *p, long long *out);
-/* SL_DEV_DECL_END */
-
 /* strtod reads a terminated copy of the text, the same text the tree
  * parser hands it, so the double is the same one. */
 SL_API bool sl_jd_f64(sl_jparser *p, double *out) {
@@ -1721,10 +1660,6 @@ SL_API bool sl_jd_f32(sl_jparser *p, float *out) {
 }
 
 /* ---- json: output string builder ---- */
-
-/* SL_DEV_DECL_BEGIN */
-typedef struct { char *data; long long len, cap; } sl_json_sb;
-/* SL_DEV_DECL_END */
 
 SL_API void sl_json_sb_init(sl_json_sb *sb) {
     sb->data = NULL;

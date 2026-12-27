@@ -37,6 +37,10 @@
  * Every error message names the byte OFFSET where it gave up, because
  * "invalid base64" about a 400-character token is not a diagnosis. */
 
+#ifndef SL_ENCODING_H
+#include "sl_encoding.h"
+#endif
+
 #include <float.h>
 
 _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 &&

@@ -413,16 +413,23 @@ luck.
 
 ## Phase 4 — One build model, no GC leftovers
 
-- [ ] **9. `--dev` builds generated from the same declarations.**
+- [x] **9. `--dev` builds generated from the same declarations.**
   *(finding 9)*
   User units get their declarations by scraping marked regions of the
   runtime source as text. Two bugs on 2026-12-17 came from this: the
   `sl_task` layout mismatch and `sl_hdr_of` not being visible.
-  - [ ] Move runtime types, macros and `SL_API` prototypes into real
-        headers (`sl_core.h`, `sl_rc.h`, …), included by both the
-        single-file build and the split build.
-  - [ ] Delete `extract_dev_decls` and the `SL_DEV_DECL_BEGIN`/`END`
-        markers.
+  - [x] Move runtime types, macros and `SL_API` prototypes into real
+        headers (`sl_core.h`, `sl_rc.h`, …), one beside each runtime file
+        that exports anything, used by both the single-file build and the
+        split build.
+  - [x] Delete `extract_dev_decls` and the `SL_DEV_DECL_BEGIN`/`END`
+        markers. The scraped declarations and the headers were compared over
+        25 programs that between them import every native package. The one
+        difference: the scraper had been running past a marker with text
+        after it, and handing out four declarations nothing used.
+  - [x] `tests/headers.sh` fails when a runtime function is exported but in
+        no header, which would break only `--dev`, and only the programs
+        that call it.
   - [x] `main()` compares the layouts the runtime was compiled with
         (`sl_rt_layout`: `sl_task` size and key offsets, `sl_arr`, `sl_map`,
         `sl_bytes`) against its own and aborts with a message on a mismatch.

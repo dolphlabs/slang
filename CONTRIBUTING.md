@@ -125,6 +125,9 @@ The runtime is C that `slangc` splices into every program it compiles, and it
 runs on green threads with unusual constraints. Get these wrong and the failure
 is rare and hard to reproduce.
 
+- **Exported functions are declared in the file's header** (`sl_net.c`,
+  `sl_net.h`): types, macros and `SL_API` prototypes go there. A `--dev` build's
+  units see only the headers; `tests/headers.sh` checks none is missing.
 - **Task stacks move when they grow** (at a checkpoint, or on a fault in the
   guard page). C code with no checkpoint gets only what is left:
   no large stack arrays and no deep recursion. Never keep a pointer into a
