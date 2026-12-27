@@ -603,7 +603,8 @@ void collect_decls(CG *cg, Package *pkgs, int npkgs) {
 const char *literal_type(CG *cg, Expr *e, int line) {
     (void)cg;
     switch (e->kind) {
-    case EX_INT:    return "int";
+    /* past the largest int, a literal is a u64 (infer_type) */
+    case EX_INT:    return e->as.int_lit.big_u64 ? "u64" : "int";
     case EX_FLOAT:  return "float";
     case EX_STRING: return "str";
     case EX_BYTES:  return "bytes";
@@ -611,7 +612,8 @@ const char *literal_type(CG *cg, Expr *e, int line) {
     case EX_UNARY:
         if (!strcmp(e->as.unary.op, "-")) {
             Expr *o = e->as.unary.operand;
-            if (o->kind == EX_INT) return "int";
+            if (o->kind == EX_INT)
+                return o->as.int_lit.big_u64 ? "u64" : "int";
             if (o->kind == EX_FLOAT) return "float";
         }
         break;
@@ -628,6 +630,9 @@ const char *literal_type(CG *cg, Expr *e, int line) {
 char *gen_const_init(Expr *e) {
     switch (e->kind) {
     case EX_INT:
+        if (e->as.int_lit.big_u64)
+            return xasprintf("%lluULL",
+                             (unsigned long long)e->as.int_lit.value);
         return xasprintf("%lld", e->as.int_lit.value);
     case EX_FLOAT:
         return gen_float_literal(e->as.float_lit.value);
@@ -657,6 +662,8 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
             Stmt *s = body->stmts[j];
             if (s->kind == ST_STRUCT || s->kind == ST_ENUM || s->kind == ST_IMPL)
                 continue; /* handled by collect_decls */
+            if (s->file)
+                diag_file = s->file;
             if (s->kind != ST_LET && i == main_index)
                 cg_error(s->line, "a library has no top-level statements, only "
                                   "'let' constants: nothing runs until C calls "
@@ -669,6 +676,22 @@ void emit_globals(CG *cg, Package *pkgs, int npkgs, int main_index) {
             if (is_arr(t))
                 cg_error(s->line,
                          "package-level lists are not supported yet");
+            if (s->as.let.type_ann) {
+                /* As for a let in a function, the type written is the
+                   constant's, and the literal must fit it. A box (`gc int`)
+                   takes the value too, but is not a constant. */
+                const char *pkg = cg->cur_pkg;
+                char *inner;
+                cg->cur_pkg = p->name;
+                const char *ann = canon_type(cg, s->as.let.type_ann, s->line);
+                cg->cur_pkg = pkg;
+                if (type_wrap(ann, &inner) != TW_NONE ||
+                    !value_assignable(ann, s->as.let.init, t))
+                    cg_error(s->line,
+                             "cannot initialize %s '%s' with a value of type "
+                             "%s", ann, s->as.let.name, t);
+                t = ann;
+            }
             if (glob_find(cg, p->name, s->as.let.name))
                 cg_error(s->line, "duplicate variable '%s' in package '%s'",
                          s->as.let.name, p->name);
@@ -3917,9 +3940,16 @@ static const char *leaf_glob_type(LeafEnv *env, const char *name) {
         Stmt *s = env->globals->stmts[i];
         if (s->kind != ST_LET || strcmp(s->as.let.name, name))
             continue;
-        switch (leaf_num_literal(s->as.let.init)) {
+        const char *ann = s->as.let.type_ann;
+        if (ann)
+            return is_int(ann) || is_flt(ann) || !strcmp(ann, "bool") ? ann
+                                                                     : NULL;
+        Expr *init = s->as.let.init;
+        if (init->kind == EX_UNARY)
+            init = init->as.unary.operand;
+        switch (leaf_num_literal(init)) {
         case 1:
-            return "int";
+            return init->as.int_lit.big_u64 ? "u64" : "int";
         case 2:
             return "float";
         default:
