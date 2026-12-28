@@ -69,7 +69,7 @@ fn keyed(s: str) -> int {
 }
 
 // Not leaves: a map index (its miss path reports the key) and a pointer
-// stored into a list (a write barrier).
+// stored into a list (its count goes up).
 fn lookup(m: map[str]int, k: str) -> int {
     return m[k];
 }

@@ -1,19 +1,14 @@
-// m[k] = v is a safepoint -- the map may grow -- and its bracket used to
-// root only the key and the value. A map referenced by nothing but a
-// local was then freed by a collection landing at that bracket, and the
-// next put wrote into memory another object had been given. httpc.run's
-// per-request header map was the first victim. Hidden while the
-// collector treated each task's recent allocations as roots.
-//
-// Run by the suite with SLANG_GC_THRESHOLD_KB=16, where collections are
-// frequent enough to land at those brackets.
+// m[k] = v may grow the map. The map here is referenced by nothing but a
+// local, and must survive every put; it was once freed in the middle of
+// one, and the next put wrote into memory another object had been given.
+// httpc.run's per-request header map was the first victim.
 
 fn key(i: int) -> str {
     return "k" + to_str(i);
 }
 
-// Puts in sequence, NOT in a loop: a loop's own back-edge bracket roots
-// the map and would hide the bug. Between two statements the map is in
+// Puts in sequence, NOT in a loop: a loop kept the map alive by itself
+// and would hide the bug. Between two statements the map is in
 // nothing but a C local, exactly as in httpc.run.
 fn build(n: int) -> map[str]str {
     let m: map[str]str = {};

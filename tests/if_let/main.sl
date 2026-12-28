@@ -63,7 +63,7 @@ for s in ["1", "two", "3"] {
 }
 println(total);
 
-// the binding survives allocation inside its branch (GC stress lists)
+// the binding survives allocation inside its branch
 let kept = 0;
 for i in 0..2000 {
     if let u = find(users, "ada") {

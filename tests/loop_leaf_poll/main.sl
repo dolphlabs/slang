@@ -1,9 +1,6 @@
-// Leaf-loop poll: a tight while loop over a live list must (a) produce
-// the right answer, (b) keep the list alive across minors (the poll
-// re-snapshots roots every iteration), and (c) still check in for
-// collections (the poll's slow path). Runs under the GC stress lists
-// with a 16KB nursery + verifier: without the poll's slow path a
-// forced collection would sweep the list mid-loop.
+// Leaf-loop poll: a tight while loop over a live list must produce the
+// right answer, keep the list alive, and still check in with the scheduler
+// (the poll's slow path) while other work allocates.
 fn sum(t: [int]) -> int {
     let total = 0;
     let i = 0;

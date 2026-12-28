@@ -1,8 +1,5 @@
-// Many parked tasks, each holding live values, while four tasks
-// allocate: enough root-bearing tasks that a collection's mark is split
-// between the collector and the stopped threads (SL_GC_MARK_PARALLEL_MIN,
-// todo.md R4). Every parked task checks its values when it is released.
-// tests/run_tests.sh reads SLANG_GC_STAT for the mark joins.
+// Many parked tasks, each holding live values, while four tasks allocate.
+// Every parked task checks its values when it is released.
 import "strings";
 
 fn parked(id: int, ch: chan[int]) -> int {

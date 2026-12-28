@@ -160,7 +160,7 @@ if let _v = r_bad { panic("expected type error"); } else |e| {
     println("bad_wire_ok");
 }
 
-// 7. GC stress with tagged structs
+// 7. Many allocations with tagged structs
 let total = 0;
 for i in 1..300 {
     let g = GcItem {

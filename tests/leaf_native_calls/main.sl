@@ -1,9 +1,7 @@
 // strings.find/rfind/contains/has_prefix/has_suffix/count/find_field/hash only
-// read their arguments, so a call to one is no collection point and gets
-// no safepoint bracket (run_tests.sh counts the brackets in the generated
-// C). Values live across those calls must survive collections that happen
-// elsewhere: this keeps a list of fresh strings alive through a loop of
-// leaf calls and allocating ones, under a 16 KB nursery in the GC lists.
+// read their arguments, so a call to one gets no safepoint. Values live
+// across those calls must survive: this keeps a list of fresh strings alive
+// through a loop of leaf calls and allocating ones.
 import "strings";
 
 fn classify(line: str) -> int {

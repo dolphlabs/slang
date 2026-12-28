@@ -89,10 +89,9 @@ println(unicode.nfc(u(b"\xE2\x84\xA6")) == u(b"\xCE\xA9")); // true: U+2126 to U
 println(unicode.nfc(u(b"a\xFFb")) == "a�b");       // true: U+FFFD
 println(unicode.is_nfc(to_str(b"a\xFFb")));         // false
 
-// ---- results kept across many collections ------------------------------
-// Every transform's result is a fresh GC str (encode's is an opt holding
-// one). Keep thousands alive while the nursery cycles, then check them:
-// run under SLANG_GC_VERIFY_MINOR with a 16 KB nursery in run_tests.sh.
+// ---- results kept while others are made ---------------------------------
+// Every transform's result is a fresh str (encode's is an opt holding
+// one). Keep thousands alive while more are allocated, then check them.
 let kept: [str] = [];
 let codes: [[int]] = [];
 for i in 0..3000 {

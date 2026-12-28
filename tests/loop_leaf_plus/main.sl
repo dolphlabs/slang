@@ -1,11 +1,10 @@
-// Numeric `+` keeps a loop on the leaf path (hoisted bracket plus a
-// per-iteration poll). Before, any `+` disqualified a loop because it
-// might be a concat, so `i = i + 1` -- in nearly every scan loop -- cost a
-// full safepoint per iteration. run_tests.sh counts the polls: the first
-// five functions must avoid the per-iteration bracket, the last three must not (a str
-// concat allocates, and a name rebound inside the loop cannot be trusted
-// to keep its outer type). Runs under the GC stress lists so the loops
-// keep their live bytes and lists across forced minors.
+// Numeric `+` keeps a loop on the leaf path (one cheap poll per iteration).
+// Before, any `+` disqualified a loop because it might be a concat, so
+// `i = i + 1` -- in nearly every scan loop -- cost a full safepoint per
+// iteration. The first five functions are such loops; the last three are
+// not (a str concat allocates, and a name rebound inside the loop cannot be
+// trusted to keep its outer type). All must compute the right answer and
+// keep their live bytes and lists.
 fn copy_at(dst: bytes, at: int, src: bytes) -> int {
     let i = 0;
     let n = len(src);

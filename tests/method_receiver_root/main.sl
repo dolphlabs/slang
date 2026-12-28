@@ -1,10 +1,8 @@
 // A method call reads its receiver after evaluating its arguments, so the
-// receiver must stay rooted across every safepoint inside them. When the
-// call was the receiver's last use, liveness left it out of the roots of
-// a nested call in the arguments: a collection there freed it, and the
-// method ran on reused memory (a null dereference). churn() allocates
-// past the 512 KB nursery, so a minor collection runs inside every
-// argument, generic receiver and plain one alike.
+// receiver must stay alive across everything inside them, even when the
+// call is the receiver's last use. It was once freed there, and the method
+// ran on reused memory (a null dereference). churn() allocates a lot inside
+// every argument, generic receiver and plain one alike.
 import "strings";
 
 gc struct Box[T] {

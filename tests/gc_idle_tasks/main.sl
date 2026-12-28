@@ -1,9 +1,5 @@
-// Parked tasks that stay parked across many minor collections hold young
-// data, check it when woken, make new young data and park again. A minor
-// may skip a parked task's roots only once two minors have scanned it
-// since it last ran (everything it holds is old by then); skipping after
-// one would free a string it allocated just before parking and has seen
-// survive only once. tests/run_tests.sh also requires the skip to happen.
+// Parked tasks that stay parked while others allocate hold data on their
+// own stacks, check it when woken, make new data and park again.
 import "strings";
 
 fn idle(id: int, ch: chan[int]) -> int {

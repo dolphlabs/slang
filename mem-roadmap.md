@@ -437,7 +437,7 @@ luck.
         in either build: a lost wakeup in `sl_quic.c`.
   - **Done when:** every test passes in `--dev`, and the scraper is gone.
 
-- [ ] **10. Remove the GC leftovers.** *(finding 10)*
+- [x] **10. Remove the GC leftovers.** *(finding 10)*
   - [x] `--mem=gc` and `SLANG_MEM=gc` are a clear error (gc mode emitted no
         reference counting, so it freed nothing). Nothing in zokor,
         zokor_cli, say or packages used them.
@@ -464,9 +464,9 @@ luck.
   - [x] The other six allocation budgets run again, in
         `tests/alloc_budgets.sh` (called by `run_tests.sh`), on the count
         `SLANG_MEM_STAT=1` prints in a `--mem-verify` build.
-  - [ ] Remove what is left in the tests and templates: the comments of
-        about ten tests and `run_tests.sh`, and the issue and PR templates,
-        still name `SLANG_GC_*` settings.
+  - [x] Remove what was left in the tests and templates: the comments of
+        about twenty-five tests and `run_tests.sh`, and the issue and PR
+        templates, described the removed collector and its settings.
   - **Done when:** `grep -ri "tracing gc\|SL_MEM_MODE_GC" src runtime` finds
     nothing outside the changelog.
 

@@ -1,4 +1,4 @@
-// `&mut xs[i]` on elements that hold GC pointers used to compile, into a
+// `&mut xs[i]` on elements that hold references used to compile, into a
 // pointer a push through `qs`, an alias of `ps`, could leave dangling.
 struct Q { n: str }
 fn rename(q: &mut Q) { q.n = "z"; }

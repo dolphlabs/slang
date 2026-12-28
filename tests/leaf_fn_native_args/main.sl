@@ -1,11 +1,8 @@
 // A leaf function emits no safepoint, even for a builtin among a native
 // call's arguments: top_bits reads len(a) inside math.bit_len(a[...]),
-// where the native's ambient roots used to keep a bracket around len().
-// Callers skip their own bracket on a leaf call, so a collection at that
-// inner bracket freed the caller's live lists (math/big's mod_pow hit
-// it). run_tests.sh checks top_bits' generated C has no safepoint; this
-// program keeps fresh lists live across the calls under the GC lists'
-// small nursery and threshold, and checks every one survives intact.
+// which used to keep a safepoint around len(). run_tests.sh checks that
+// top_bits' generated C has none; this program keeps fresh lists live
+// across the calls and checks every one survives intact.
 import "math";
 
 fn top_bits(a: [u32]) -> int {

@@ -1,6 +1,6 @@
 // A plain struct nested in a gc struct encodes and decodes with it, held by
-// value in the outer struct. This was a compile error naming the inner
-// struct until fix-gc.md 2.1.
+// value in the outer struct. This used to be a compile error naming
+// the inner struct.
 import "json";
 
 struct Inner { n: int }

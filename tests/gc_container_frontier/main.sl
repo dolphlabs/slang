@@ -1,10 +1,8 @@
-// A minor collection traces a remembered list or map only from its
-// gc_clean position on (runtime sl_arr's comment): everything below it
-// must hold no pointer written since the last minor. Each section below
-// is a way a store can land BELOW the position a naive frontier would
-// keep, and tests/run_tests.sh runs this under SLANG_GC_VERIFY_MINOR with
-// a 16KB nursery, where a young entry the minor skipped is reported as
-// missed. On its own it checks every value survives.
+// Stores into lists and maps at every kind of position: appended, pushed
+// where a pop made room, over an old element, and in a map whose deletes
+// shift later entries down. Enough is allocated in between that an element
+// whose count was not raised would be freed and reused. Every value must
+// survive.
 gc struct Item {
     name: str,
     n: int,
@@ -40,8 +38,7 @@ fn check_list(xs: [Item], what: str) {
     }
 }
 
-// Appends to a list that is already old, across many minors: the case the
-// frontier exists for.
+// Appends to a list, with a lot allocated in between.
 fn appends() {
     let xs: [Item] = [];
     push(xs, Item { name: label(0), n: 0 });
@@ -56,8 +53,7 @@ fn appends() {
     println("appends");
 }
 
-// pop leaves len below the frontier a minor set, so the next push writes
-// under it and must lower it.
+// A push into the slot a pop left.
 fn pop_then_push() {
     let xs: [Item] = [];
     let i = 0;
@@ -87,7 +83,7 @@ fn pop_then_push() {
     println("pop_then_push");
 }
 
-// a[i] = v below the frontier, in an old list.
+// a[i] = v over an old element.
 fn index_stores() {
     let xs: [Item] = [];
     let i = 0;
@@ -109,8 +105,7 @@ fn index_stores() {
 }
 
 // Maps: new keys (the append case), updates of existing keys, and
-// deletes, whose shift of the order array can move a fresh entry below
-// the frontier.
+// deletes, whose shift of the order array moves later entries.
 fn maps() {
     let m: map[str]Item = {};
     let i = 0;
@@ -119,10 +114,8 @@ fn maps() {
         i = i + 1;
     }
     churn(20000);
-    // New keys, each followed by a delete earlier in the order array:
-    // the delete shifts the new entry down, below where the frontier sat.
-    // No updates in this phase -- an update resets the frontier to 0 and
-    // would hide a delete that failed to lower it.
+    // New keys, each followed by a delete earlier in the order array, which
+    // shifts the new entry down.
     let next = 3000;
     let round = 0;
     while round < 300 {
