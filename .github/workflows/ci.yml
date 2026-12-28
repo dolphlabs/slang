@@ -351,16 +351,16 @@ jobs:
           # bind mount, for the socket check.
           mkdir -p /tmp/pgsock && chmod 777 /tmp/pgsock
           docker run -d --name pg -e POSTGRES_USER=slang \
-            -e POSTGRES_PASSWORD=secret -p 55432:5432 \
+            -e POSTGRES_PASSWORD=secret -p 15432:5432 \
             -v /tmp/pgsock:/var/run/postgresql postgres:16
           docker run -d --name pgtls -e POSTGRES_USER=slang \
-            -e POSTGRES_PASSWORD=secret -p 55433:5432 \
+            -e POSTGRES_PASSWORD=secret -p 15433:5432 \
             -v /tmp/pgtls:/certs:ro --entrypoint bash postgres:16 -c \
             "$PGTLS_START"
           # Ready means accepting TCP on the MAPPED port, from the host:
           # the image's init phase runs a server that listens only on a
           # Unix socket, then restarts it.
-          for c in pg:55432 pgtls:55433; do
+          for c in pg:15432 pgtls:15433; do
             name=${c%%:*}; port=${c##*:}
             ok=0
             for i in $(seq 90); do
@@ -378,8 +378,8 @@ jobs:
 
       - name: Live test
         env:
-          PG_URL: postgres://slang:secret@127.0.0.1:55432/slang
-          PG_TLS_URL: postgres://slang:secret@localhost:55433/slang?sslmode=require&sslrootcert=/tmp/pgtls/ca.crt
+          PG_URL: postgres://slang:secret@127.0.0.1:15432/slang
+          PG_TLS_URL: postgres://slang:secret@localhost:15433/slang?sslmode=require&sslrootcert=/tmp/pgtls/ca.crt
           PG_SOCKET_URL: postgres://slang:secret@%2Ftmp%2Fpgsock/slang
         run: ./slangc tests/live/postgres/main.sl --run
 
@@ -387,31 +387,31 @@ jobs:
       # started here (its own name and port).
       - name: Outbox and idempotency live test
         env:
-          PG_URL: postgres://slang:secret@127.0.0.1:55432/slang
-          REDIS_URL: redis://127.0.0.1:56380
+          PG_URL: postgres://slang:secret@127.0.0.1:15432/slang
+          REDIS_URL: redis://127.0.0.1:16380
         run: |
-          docker run -d --name redis-outbox -p 56380:6379 redis:7
+          docker run -d --name redis-outbox -p 16380:6379 redis:7
           for i in $(seq 30); do
-            (exec 3<>/dev/tcp/127.0.0.1/56380) 2>/dev/null && break
+            (exec 3<>/dev/tcp/127.0.0.1/16380) 2>/dev/null && break
             sleep 1
           done
           ./slangc tests/live/outbox/main.sl --run
 
       - name: Allocation budget (pg.pool_query)
         env:
-          PG_URL: postgres://slang:secret@127.0.0.1:55432/slang
+          PG_URL: postgres://slang:secret@127.0.0.1:15432/slang
         run: tests/live/pg_alloc_budget/run.sh
 
       # lease against a real Redis (started here) and the Postgres above:
       # the token-checked renew/release scripts and advisory locks.
       - name: Lease live test
         env:
-          PG_URL: postgres://slang:secret@127.0.0.1:55432/slang
-          REDIS_URL: redis://127.0.0.1:56379
+          PG_URL: postgres://slang:secret@127.0.0.1:15432/slang
+          REDIS_URL: redis://127.0.0.1:16379
         run: |
-          docker run -d --name redis -p 56379:6379 redis:7
+          docker run -d --name redis -p 16379:6379 redis:7
           for i in $(seq 30); do
-            (exec 3<>/dev/tcp/127.0.0.1/56379) 2>/dev/null && break
+            (exec 3<>/dev/tcp/127.0.0.1/16379) 2>/dev/null && break
             sleep 1
           done
           ./slangc tests/live/lease/main.sl --run
@@ -505,19 +505,19 @@ jobs:
 
       - name: Start an S3 server
         run: |
-          docker run -d --name s3 -p 58000:8000 -e REMOTE_MANAGEMENT_DISABLE=1 \
+          docker run -d --name s3 -p 18000:8000 -e REMOTE_MANAGEMENT_DISABLE=1 \
             -e SCALITY_ACCESS_KEY_ID=slangtest -e SCALITY_SECRET_ACCESS_KEY=slangtestsecret \
             zenko/cloudserver:latest
           ok=0
           for i in $(seq 120); do
-            if curl -s -o /dev/null http://127.0.0.1:58000/; then ok=1; break; fi
+            if curl -s -o /dev/null http://127.0.0.1:18000/; then ok=1; break; fi
             sleep 1
           done
           [ $ok -eq 1 ] || { docker logs s3 | tail -30; exit 1; }
 
       - name: Live test
         env:
-          S3_ENDPOINT: http://127.0.0.1:58000
+          S3_ENDPOINT: http://127.0.0.1:18000
         run: ./slangc tests/live/s3/main.sl --run
 
   # The websocket client against the Autobahn TestSuite's fuzzing server:
@@ -607,11 +607,11 @@ jobs:
             -CAcreateserial -out server.crt -days 2 -extfile ext.cnf
           chmod 644 server.key
           cd "$GITHUB_WORKSPACE"
-          docker run -d --name my84 -p 53306:3306 -e MYSQL_ROOT_PASSWORD=rootpw \
+          docker run -d --name my84 -p 13306:3306 -e MYSQL_ROOT_PASSWORD=rootpw \
             -e MYSQL_DATABASE=slangtest -v /tmp/mytls:/certs:ro mysql:8.4 \
             --mysql-native-password=ON --ssl-ca=/certs/ca.crt \
             --ssl-cert=/certs/server.crt --ssl-key=/certs/server.key
-          docker run -d --name mdb11 -p 53307:3306 -e MARIADB_ROOT_PASSWORD=rootpw \
+          docker run -d --name mdb11 -p 13307:3306 -e MARIADB_ROOT_PASSWORD=rootpw \
             -e MARIADB_DATABASE=slangtest mariadb:11
           ok=0
           for i in $(seq 120); do
@@ -628,12 +628,12 @@ jobs:
 
       - name: Live test
         env:
-          MYSQL_URL: mysql://sha2:sha2-pw@localhost:53306/slangtest?sslmode=require&sslrootcert=/tmp/mytls/ca.crt
-          MYSQL_NATIVE_URL: mysql://native:native-pw@127.0.0.1:53306/slangtest
+          MYSQL_URL: mysql://sha2:sha2-pw@localhost:13306/slangtest?sslmode=require&sslrootcert=/tmp/mytls/ca.crt
+          MYSQL_NATIVE_URL: mysql://native:native-pw@127.0.0.1:13306/slangtest
           # without TLS: works once the TLS suite above has cached the password
-          MYSQL_SHA2_URL: mysql://sha2:sha2-pw@127.0.0.1:53306/slangtest
-          MYSQL_SHA256_URL: mysql://sha256:sha256-pw@127.0.0.1:53306/slangtest?allow_public_key_retrieval=true
-          MARIADB_URL: mysql://native:native-pw@127.0.0.1:53307/slangtest
+          MYSQL_SHA2_URL: mysql://sha2:sha2-pw@127.0.0.1:13306/slangtest
+          MYSQL_SHA256_URL: mysql://sha256:sha256-pw@127.0.0.1:13306/slangtest?allow_public_key_retrieval=true
+          MARIADB_URL: mysql://native:native-pw@127.0.0.1:13307/slangtest
         run: ./slangc tests/live/mysqldb/main.sl --run
 
   # Static Linux cross-compilation via zig cc (amd64 & arm64) without target
