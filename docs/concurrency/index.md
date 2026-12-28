@@ -194,8 +194,14 @@ chan_recv(results) ?? -1;  // none after close+drain -> -1
   top-level code. `exit(code)` always ends the whole process
   regardless of which task calls it — it means what it always means.
 
+**References stay in one task.** A `&T`, a `&mut T` or a `wire`, or anything
+that holds one, cannot be an argument or the result of a spawned function, or
+go through a channel: the other task may still be using it after what it
+points to is gone. The compiler refuses it. Pass the value itself, or a
+`gc struct`, which every task that has it keeps alive.
+
 **What this does not give you.** The borrow checker covers references
-(`&T`, `&mut T`) inside one task; it does not look at what tasks share.
+inside one task; it does not look at what tasks share.
 slang's answer to "many tasks, no data races" is thread
 isolation plus channels for the values that need to move between
 tasks, not a type system that forbids sharing mutable state. Passing
