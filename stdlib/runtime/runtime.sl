@@ -55,7 +55,8 @@ pub fn heap_profile() -> str {
     return proc.heap_profile();
 }
 
-// Rewind the current task's Tier 2 bump-pointer arena to empty in O(1).
+// Rewind the compiler's arena for the current task to empty in O(1). It holds
+// only the few locals the compiler placed there, not arena_new's memory.
 // Call at request or actor-command boundaries to recycle scratch slabs
 // with zero heap frees.
 pub fn arena_reset() {
@@ -70,7 +71,7 @@ pub fn arena_peak_bytes() -> int {
     return proc.arena_peak_bytes();
 }
 
-// Run `body` inside a nested Tier 2 arena scope and rewind only to the
+// Run `body` inside a nested scope of that arena and rewind only to the
 // mark saved at entry (safe even when callers hold live arena values).
 pub fn arena_scope(body: fn()) {
     proc.arena_scope_enter();

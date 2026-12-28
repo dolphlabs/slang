@@ -60,7 +60,7 @@ Format GC/memory summary plus sampled allocation hotspots (defaults to 1 sample 
 
 ### `fn arena_reset()`
 
-Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
+Rewind the compiler's arena for the current task to empty in O(1). It holds only the few locals the compiler placed there, not arena_new's memory. Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
 
 ### `fn arena_live_bytes() -> int`
 
@@ -68,7 +68,7 @@ Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at re
 
 ### `fn arena_scope(body: fn())`
 
-Run `body` inside a nested Tier 2 arena scope and rewind only to the mark saved at entry (safe even when callers hold live arena values).
+Run `body` inside a nested scope of that arena and rewind only to the mark saved at entry (safe even when callers hold live arena values).
 
 ### `fn pprof_text(path: str) -> result[str, str]`
 

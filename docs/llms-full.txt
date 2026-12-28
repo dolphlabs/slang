@@ -255,7 +255,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
+| `gc struct` | `sl_st_* *` | reference-counted record, on the heap unless the compiler can keep it on the stack |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
@@ -1147,7 +1147,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
+| `gc struct` | `sl_st_* *` | reference-counted record, on the heap unless the compiler can keep it on the stack |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
@@ -9571,32 +9571,44 @@ Inspect what slang generates:
 
 ## Memory management
 
-Compiled programs embed a deterministic **Scope-Owned (Tri-Tier)**
-memory runtime (`runtime/sl_rc.c`, `runtime/sl_arena.c`,
-`runtime/sl_orc.c`) with zero stop-the-world GC pauses and no `libgc`
-dependency. `main()` registers the thread, starts the worker pool, and
-switches into the main task.
+Compiled programs manage memory by reference counting, with no
+stop-the-world pauses and no `libgc` dependency. `main()` registers the
+thread, starts the worker pool, and switches into the main task.
 
-Every allocation is statically routed by `slangc`'s escape analysis
-(`src/codegen/escape.c`) through three tiers:
+Plain structs, `opt` and `result` are values: they allocate nothing
+themselves, though a string inside one does.
+Everything else that needs memory gets it from one of three places:
 
-- **Tier 1 (Stack & Implicit Borrow):** Non-escaping `gc struct`s and
-  small `[T]` arrays (`<= 16` elements) lower directly to C stack frames
-  (0 ns alloc/free). Interprocedural `param_no_escape` / `param_no_retain`
-  summaries keep values on the stack even when passed to read-only helpers
-  and methods.
-- **Tier 2 (Per-Task Bump Arena, `runtime/sl_arena.c`):** Scope-bounded
-  allocations and large non-escaping structs (`> 16` fields) allocate from
-  a lock-free per-task bump-pointer slab (~2 ns) with automatic O(1)
-  `sl_t2_arena_save` / `sl_t2_arena_rewind_fast` checkpoints around loops
-  and functions, plus explicit `runtime.arena_scope()` / `runtime.arena_reset()`
-  hooks for HTTP request and actor command boundaries.
-- **Tier 3 (Isolated Owned Heap, `runtime/sl_rc.c`):** Escaping objects
-  use a lock-free thread-local size-class freelist with a 16-byte header
-  (the block's size, then an 8-byte count and type word)
-  and non-atomic reference counting by default (upgraded to atomic RC via
-  `SL_HDR_SHARED` only when aliased across `spawn` or `chan_send`).
-  Iterative drop worklists prevent stack overflow on deep graphs.
+- **Heap (`runtime/sl_rc.c`):** where nearly all allocations go: strings,
+  maps, lists that grow, and any object that may outlive its function. The
+  compiler places the retains and releases, and the last release frees the
+  object there and then. Counts are non-atomic until an object is shared
+  with another task (`spawn`, `chan_send`), and atomic after that. Freed
+  blocks are kept per thread by size and reused, each with a 16-byte header
+  (the block's size, then an 8-byte count and type word). Drops use a
+  worklist, so freeing a deep graph does not overflow the stack.
+- **Stack:** escape analysis (`src/codegen/escape.c`) looks at a local
+  bound to a `gc struct` literal, a new `gc T` or `own T` box, or a list
+  literal of up to 16 elements that hold no counted references. If the value
+  provably stays in its function it lives in the C stack frame. Passing it
+  to a function that only reads it is fine: each function has a summary of
+  which parameters it keeps.
+- **Per-task arena (`runtime/sl_arena.c`):** for a `gc struct` local that
+  does not outlive its function but is unsuited to the stack (more than 16
+  fields, or a callee takes a counted reference to it). The arena grows in
+  64 KB slabs and is rewound at the end of the loop body or function.
+  `runtime.arena_scope()` and `runtime.arena_reset()` rewind it by hand.
+  This is separate from `arena_new`, which you create and size yourself.
+
+**Expect the heap.** In December 2026, the compiler put 38% of the 396
+eligible places in the standard library and tests on the stack, and 2 of
+them in the arena. Counted at run time over 72 test programs, 0.4% of
+allocations were on the stack and none in the arena, because strings, maps
+and temporaries are not eligible. To avoid allocating in a hot path, use
+plain structs, or an `arena_new` you reset between rounds.
+
+Also:
+
 - **Cycle Collection (`runtime/sl_orc.c`):** Compile-time type-graph SCC
   analysis tags only potentially cyclic types with `SL_HDR_CYCLIC`;
   acyclic types pay zero cycle-collector overhead, while cyclic graphs are
@@ -9614,8 +9626,8 @@ Every allocation is statically routed by `slangc`'s escape analysis
   local, a value built mid-expression, a pending `defer`) by address, so
   the panic walks the chain innermost first, runs the defers and drops
   the rest, as the language tour describes under `panic`.
-- **Verification:** Pass `--mem-verify` to assert zero leaked Tier 3
-  allocations at process exit.
+- **Verification:** Pass `--mem-verify` to assert that no heap
+  allocation is left at process exit.
 
 ## Project layout
 
@@ -20745,7 +20757,7 @@ Format GC/memory summary plus sampled allocation hotspots (defaults to 1 sample 
 
 ### `fn arena_reset()`
 
-Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
+Rewind the compiler's arena for the current task to empty in O(1). It holds only the few locals the compiler placed there, not arena_new's memory. Call at request or actor-command boundaries to recycle scratch slabs with zero heap frees.
 
 ### `fn arena_live_bytes() -> int`
 
@@ -20753,7 +20765,7 @@ Rewind the current task's Tier 2 bump-pointer arena to empty in O(1). Call at re
 
 ### `fn arena_scope(body: fn())`
 
-Run `body` inside a nested Tier 2 arena scope and rewind only to the mark saved at entry (safe even when callers hold live arena values).
+Run `body` inside a nested scope of that arena and rewind only to the mark saved at entry (safe even when callers hold live arena values).
 
 ### `fn pprof_text(path: str) -> result[str, str]`
 

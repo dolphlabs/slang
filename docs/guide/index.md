@@ -195,7 +195,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
+| `gc struct` | `sl_st_* *` | reference-counted record, on the heap unless the compiler can keep it on the stack |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
@@ -1087,7 +1087,7 @@ guard let user = find(id) else {
 | `[T]`      | `sl_arr *`  | growable array of T            |
 | `map[K]V`  | `sl_map *`  | insertion-ordered hash map     |
 | struct     | `sl_st_*`   | value record (copied)          |
-| `gc struct` | `sl_st_* *` | Heap-owned reference record (Tri-Tier RC/stack/arena) |
+| `gc struct` | `sl_st_* *` | reference-counted record, on the heap unless the compiler can keep it on the stack |
 | `enum`     | `int32_t` or `sl_en_*` | unit variants (`int32_t`) or tagged union with payloads (see below) |
 | `opt[T]`   | `sl_opt_*`  | optional value: `some(v)` / `none`, held by value (no allocation) |
 | `result[T,E]` | `sl_res_*`  | fallible value: `ok(v)` / `err(e)`, held by value (no allocation) |
