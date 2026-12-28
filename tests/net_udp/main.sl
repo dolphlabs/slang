@@ -14,12 +14,15 @@ fn ms(n: int) -> int { return n * 1000000; }
 
 fn soon() -> until { return until_of(time.mono() + ms(5000)); }
 
-fn sender(port: int, id: int, n: int, done: chan[int]) {
+// Sends n datagrams, waiting for the reader's go-ahead after every `burst`:
+// the kernel drops what does not fit the reader's socket buffer.
+fn sender(port: int, id: int, n: int, burst: int, go: chan[int], done: chan[int]) {
     let cr = net.udp_dial("127.0.0.1", port, soon());
     guard let fd = cr else let e = err_of(cr) { println("FAIL dial " + e); chan_send(done, -1); return; }
     for i in 0..n {
         let sr = net.send(fd, to_bytes(to_str(id) + ":" + to_str(i)));
         guard let _n = sr else { chan_send(done, -1); return; }
+        if (i + 1) % burst == 0 { let _g = chan_recv(go); }
     }
     net.close(fd);
     chan_send(done, n);
@@ -85,13 +88,20 @@ fn run() {
     println("silent socket: timeout after waiting");
 
     // 5. Connected sockets from many tasks at once; the server parks
-    //    between datagrams and counts every one.
+    //    between datagrams and counts every one. At most tasks * burst are
+    //    in flight: all 200 at once overran the default buffer on Linux
+    //    whenever the server was slow to read.
     let tasks = 4;
     let each = 50;
+    let burst = 10;
     let done: chan[int] = make_chan(tasks);
+    let gos: [chan[int]] = [];
     for t in 0..tasks {
-        spawn sender(port, t, each, done);
+        let go: chan[int] = make_chan(1);
+        push(gos, go);
+        spawn sender(port, t, each, burst, go, done);
     }
+    let per: [int] = [0, 0, 0, 0];
     let seen = 0;
     let bytes_seen = 0;
     while seen < tasks * each {
@@ -99,6 +109,9 @@ fn run() {
         guard let d = rr else let ee = err_of(rr) { die("many recv after " + to_str(seen) + ": " + ee); }
         seen = seen + 1;
         bytes_seen = bytes_seen + len(d[0]);
+        let id = d[0][0] - 48; // "<id>:<i>"
+        per[id] = per[id] + 1;
+        if per[id] % burst == 0 { chan_send(gos[id], 1); }
     }
     let sent = 0;
     for t in 0..tasks {
