@@ -342,7 +342,11 @@ static inline sl_parked_shard *sl_parked_for(const sl_task *t) {
  * _Thread_local, so every OS thread (main, the worker pool) gets its
  * own independent, zero-initialized copy for free. */
 static _Thread_local _Alignas(16) sl_task sl_rt_task_storage;
-SL_API _Thread_local sl_task *sl_rt_current_task = NULL;
+/* In a program that is one C file the header's declaration is already the
+ * definition, and C23 (GCC 15's default) allows a thread-local only one. */
+#ifdef SL_RT_UNIT
+SL_API _Thread_local sl_task *sl_rt_current_task;
+#endif
 
 /* The async-preemption generation counter, and
  * the reason sl_rt_cur() below exists at all rather than every caller
@@ -607,7 +611,9 @@ SL_API_INLINE char *sl_env_copy(const char *name) {
  * sl_sched.c) because sl_rt_error below
  * needs it at its own definition site, well before RUNTIME_SCHED is
  * emitted -- same ordering reason as sl_task itself above. */
+#ifdef SL_RT_UNIT /* as for sl_rt_current_task */
 SL_API _Thread_local void *sl_rt_native_rsp;
+#endif
 
 #ifdef SL_TSAN
 static _Thread_local void *sl_rt_native_fiber;

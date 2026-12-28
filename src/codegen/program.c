@@ -3585,6 +3585,7 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     rt_out->data[0] = '\0';
     cg.split_emit_mode = 1;
     cg.out = rt_out;
+    emit_line(&cg, "#define SL_RT_UNIT 1"); /* sl_core.c: thread-locals */
     emit_line(&cg, "#define SL_API");
     emit_line(&cg, "#define SL_API_DECL extern");
     emit_line(&cg, "#define SL_API_INLINE");
