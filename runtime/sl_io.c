@@ -1,3 +1,7 @@
+#ifndef SL_IO_H
+#include "sl_io.h"
+#endif
+
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>

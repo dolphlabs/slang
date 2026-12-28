@@ -1,3 +1,7 @@
+#ifndef SL_CRYPTO_H
+#include "sl_crypto.h"
+#endif
+
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
@@ -361,7 +365,6 @@ static int sl_crypto_argon2id_derive_raw(const unsigned char *password,
     EVP_KDF_CTX_free(ctx);
     return ok ? 1 : 0;
 }
-
 
 /* ---- bcrypt and scrypt ---------------------------------------------------
  *
@@ -1221,7 +1224,6 @@ SL_API sl_res_bool_str *sl_crypto_rsa_verify_pss_sha256(sl_bytes *n, sl_bytes *e
  * most key stores use; PEM readers cover the rest. Every call is
  * preempt-bracketed (OpenSSL allocates and takes locks) and grows the
  * task stack first (SL_CRYPTO_STACK). */
-
 
 static sl_res_bytes_str *sl_crypto_errf_bytes(const char *fmt, long long a,
                                               long long b) {

@@ -2,17 +2,15 @@
  * thread registration, the per-task arena's teardown, the heap profile,
  * and the raw RC block allocators the rest of the runtime builds on. */
 
+#ifndef SL_TRITIER_COMPAT_H
+#include "sl_tritier_compat.h"
+#endif
+
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-#ifndef SL_API
-#define SL_API static
-#endif
-#ifndef SL_API_INLINE
-#define SL_API_INLINE static inline
-#endif
 #ifndef SL_GC_NO_ASAN
 #if defined(__clang__) || defined(__GNUC__)
 #define SL_GC_NO_ASAN __attribute__((no_sanitize("address")))

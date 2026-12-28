@@ -6,6 +6,10 @@
  * runtime error explaining that OpenSSL 3.5+ is required.
  */
 
+#ifndef SL_QUIC_H
+#include "sl_quic.h"
+#endif
+
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/bio.h>

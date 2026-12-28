@@ -13,6 +13,10 @@
  * strings are made only after the bracket closes, from C copies taken
  * inside it. */
 
+#ifndef SL_X509_H
+#include "sl_x509.h"
+#endif
+
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <strings.h>

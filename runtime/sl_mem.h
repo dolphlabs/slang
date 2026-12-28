@@ -17,6 +17,21 @@
  *           SL_HDR_CYCLIC and participate in per-task ORC trial deletion.
  */
 
+/* How the runtime's functions are declared: static in a program that is one C
+ * file, extern in the units of a split --dev build, which define these. */
+#ifndef SL_API
+#define SL_API static
+#endif
+#ifndef SL_API_DECL
+#define SL_API_DECL static
+#endif
+#ifndef SL_API_INLINE
+#define SL_API_INLINE static inline
+#endif
+#ifndef SL_API_ALWAYS_INLINE
+#define SL_API_ALWAYS_INLINE __attribute__((always_inline)) static inline
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 

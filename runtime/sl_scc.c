@@ -21,6 +21,10 @@
  * n suspects however little that frees, for the tests that want collections
  * running all the time. */
 
+#ifndef SL_SCC_H
+#include "sl_scc.h"
+#endif
+
 #ifndef SL_MEM_H
 #include "sl_mem.h"
 #endif

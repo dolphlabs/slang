@@ -18,11 +18,9 @@
  * safe, and an interruption mid-call with a later task migration
  * abandoned the lock and crashed a later unrelated snprintf. */
 
-/* SL_DEV_DECL_BEGIN */
-typedef struct { char *data; long long len, cap; } sl_inspect_sb;
-
-#define SL_INSPECT_MAX_DEPTH 8
-/* SL_DEV_DECL_END */
+#ifndef SL_INSPECT_H
+#include "sl_inspect.h"
+#endif
 
 SL_API void sl_inspect_sb_init(sl_inspect_sb *sb) {
     sb->data = NULL;

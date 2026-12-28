@@ -1,3 +1,7 @@
+#ifndef SL_NET_H
+#include "sl_net.h"
+#endif
+
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>

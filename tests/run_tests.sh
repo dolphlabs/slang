@@ -1545,6 +1545,9 @@ rm -rf "$fc_dir"
 # Every program must print the same thing built either way.
 echo "--- development builds (--dev) ---"
 dv_bad=0
+if ! tests/headers.sh; then
+    dv_bad=1; fail=1
+fi
 if ! tests/dev.sh 4; then
     dv_bad=1; fail=1
 fi
@@ -1566,8 +1569,8 @@ for name in big_frame json_wide; do
     rm -f "/tmp/sl_dev_${name}.bin" "$err"
 done
 # --dev --mem-verify: the end of main calls runtime functions nothing else
-# does, and one was missing from the declarations a dev build's units get
-# (extract_dev_decls), so no program compiled. Clean programs must pass and a
+# does, and one was missing from the declarations a dev build's units get, so
+# no program compiled. Clean programs must pass and a
 # leak must still fail. The leak is a cycle between shared objects, with the
 # collector of those turned off.
 for name in rc_leak_paths rc_orc_cycles rc_panic_unwind pkg_runtime_names; do

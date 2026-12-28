@@ -1,3 +1,7 @@
+#ifndef SL_TLS_H
+#include "sl_tls.h"
+#endif
+
 #include <arpa/inet.h>
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -1292,7 +1296,6 @@ SL_API void sl_net_tls_close(void *sslv) {
     }
 }
 
-
 /* ---- ALPN (RFC 7301) ------------------------------------------------
  *
  * HTTP/2 over TLS is negotiated here, not in-band: the client offers a
@@ -1413,7 +1416,6 @@ SL_API const char *sl_net_tls_alpn(void *sslv) {
     tmp[plen] = '\0';
     return sl_strdup(tmp);
 }
-
 
 /* The peer's certificate chain as concatenated DER, leaf first, in a
  * malloc'd buffer (NULL and 0 when it sent none). On a server this is

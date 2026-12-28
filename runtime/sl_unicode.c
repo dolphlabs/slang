@@ -32,6 +32,10 @@
  * be a denial of service; runs longer than SL_UC_SMALL_RUN are sorted
  * with a stable counting sort by combining class, linear in the run. */
 
+#ifndef SL_UNICODE_H
+#include "sl_unicode.h"
+#endif
+
 /* Code points held on the C stack before a buffer moves to malloc. Task
    stacks start at 8 KB and cannot grow inside C (AGENTS.md), and
    equal_fold holds four buffers at once, so this stays small. */

@@ -41,6 +41,10 @@
  *   Compile is normally once per pattern at startup, so this is paid
  *   once and never on the request path. */
 
+#ifndef SL_REGEX_H
+#include "sl_regex.h"
+#endif
+
 #include <stdint.h>
 
 /* ---- limits (all failures are descriptive, never a crash) -------- */

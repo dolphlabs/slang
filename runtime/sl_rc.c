@@ -13,6 +13,10 @@
  * - Iterative drop worklist prevents C stack overflow on deep object graphs.
  */
 
+#ifndef SL_RC_H
+#include "sl_rc.h"
+#endif
+
 #ifndef SL_MEM_H
 #include "sl_mem.h"
 #endif
@@ -30,17 +34,10 @@
 #define SL_NO_TSAN
 #endif
 
-#ifndef SL_API
-#define SL_API static
-#endif
-
 /* 0 in a program none of whose types can be in a reference cycle: nothing
    is ever SL_HDR_TRACED, and the tests for it are compiled out. */
 #ifndef SL_ANY_TRACED
 #define SL_ANY_TRACED 1
-#endif
-#ifndef SL_API_INLINE
-#define SL_API_INLINE static inline
 #endif
 
 /* SL_RC_STANDALONE: built on its own by the allocator's unit tests
@@ -596,8 +593,6 @@ SL_NO_TSAN static void sl_rc_free_block(void *p) {
 }
 
 /* Hook for ORC cycle collector (called only when SL_HDR_CYCLIC && rc > 0). */
-SL_API void sl_orc_register_root(void *p);
-SL_API void sl_orc_forget_root(void *p);
 static inline void sl_orc_possible_root(void *p) {
     sl_orc_register_root(p);
 }
@@ -701,8 +696,6 @@ SL_API_INLINE void sl_retain(void *p) {
 /* The collector of shared cycles (sl_scc.c): whether it is on, set once
  * before any task runs, and where a release reports a suspect to it. */
 static int sl_scc_on;
-SL_API void sl_scc_suspect(void *p);
-
 /* A release of a shared object that can be in a cycle: one less, and the
  * collector's mark cleared, in one step. As two, a task stopped between
  * them would hide its release from the collector. Returns the count

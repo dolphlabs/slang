@@ -39,6 +39,10 @@
  * const char * from sqlite3_errmsg points into SQLite's own heap, so
  * it stays valid across the copy that follows. */
 
+#ifndef SL_SQL_H
+#include "sl_sql.h"
+#endif
+
 #include <sqlite3.h>
 
 /* ---- result[_, str] constructors (cf. sl_fs_ok_i32) ---------------- */

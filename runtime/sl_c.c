@@ -1,5 +1,9 @@
 /* The 'c' package: copies in and out of memory that C owns. */
 
+#ifndef SL_C_H
+#include "sl_c.h"
+#endif
+
 /* The string at p, or NULL for none. max is the size of the array it is
  * in, or -1 when only its NUL says where it ends. */
 SL_API const char *sl_c_str(const void *p, long long max) {

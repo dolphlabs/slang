@@ -1,77 +1,6 @@
-/* ---- wait lists -----------------------------------------------------
- *
- * A blocked party is represented by an sl_waiter NODE rather than by
- * the sl_task itself. The node lives on the blocked task's own C stack,
- * which is alive for exactly as long as that task stays parked inside
- * the call that pushed it.
- *
- * The old shape linked tasks directly through sl_task.next. That field
- * is also the run queue's link, so a task could only ever be on ONE
- * list -- an invariant the previous version of this file documented at
- * length, and which `select` cannot live with: it needs one task
- * waiting on N channels at once.
- *
- * Moving the link into the node has a second effect worth naming, since
- * the comments below used to turn on it. chan no longer writes
- * sl_task.next at all, so the specific async-preemption hazard those
- * comments describe -- a signal landing between the list push and the
- * park, redirecting through sl_worker_after_switch, which pushes the
- * SAME task onto the run queue by overwriting the very ->next link the
- * push just set -- is structurally gone for channels. The preempt
- * brackets stay: they also cover the park transition itself, which is a
- * separate hazard with its own history (see sl_task_park), and
- * sl_rt_cur() is still mandatory across a park because the task resumes
- * on whichever worker dequeues it.
- *
- * Two rules keep the stack-allocated nodes safe:
- *
- *   1. Every read or write of a node happens under the owning
- *      channel's (or mutex's) lock.
- *   2. A waker must not touch a node after resuming it. The resumed
- *      task can return from the parking call on another worker
- *      immediately and take its stack frame -- node included -- with
- *      it. Pop first, resume last, never look again.
- */
-
-/* SL_DEV_DECL_BEGIN */
-struct sl_select;
-
-typedef struct sl_waiter {
-    struct sl_waiter *next;
-    sl_task *task;
-    struct sl_select *sel; /* NULL for a plain chan_send/chan_recv or a
-                              mutex_lock; set when this node is one arm
-                              of a select (see sl_select_run) */
-} sl_waiter;
-
-/* ---- chan[T]: bounded, thread-safe queue for 'spawn'ed tasks ---- */
-
-typedef struct {
-    unsigned char *buf;
-    size_t elemsz;
-    int cap, head, count, closed;
-    int elem_is_ptr;
-    pthread_mutex_t mu;
-    sl_waiter *send_waiters, *send_waiters_tail; /* parties parked
-        waiting for buffer space, oldest first */
-    sl_waiter *recv_waiters, *recv_waiters_tail; /* same, for parties
-        parked waiting for data */
-} sl_chan;
-
-/* A container's flag for its slots (elem_is_ptr, key_is_ptr, val_is_ptr),
- * set by the compiler (elem_trace_flag). SL_ELEM_RC and SL_ELEM_VAL + i
- * (below) are the kinds that hold references; the compiler still emits 1
- * (pointers, kind unknown), SL_ELEM_NOPTR (proved to hold none: numbers,
- * bool, enums and value structs of those) or 0 (unknown) for slots that
- * hold none, and all three mean the same at run time: nothing to retain
- * or drop. SL_ELEM_RC_CYCLIC is SL_ELEM_RC in a list or map that can be
- * part of a reference cycle, and SL_ELEM_RC_TRACED in one that can only be
- * through a channel or a join (sl_container_flags). */
-#define SL_ELEM_NOPTR 2
-#define SL_ELEM_RC    3
-#define SL_ELEM_RC_CYCLIC 4
-#define SL_ELEM_RC_TRACED 5
-/* SL_DEV_DECL_END */
+#ifndef SL_CONTAINERS_H
+#include "sl_containers.h"
+#endif
 
 /* What a container does to one slot's contents under reference counting.
  * SL_ELEM_RC: the slot is one RC pointer (str, bytes, a gc struct, a list,
@@ -263,18 +192,6 @@ static void sl_wl_remove(sl_waiter **head, sl_waiter **tail,
     }
 }
 
-/* The select bookkeeping a waiter points at. Lives on the selecting
- * task's own stack, like the nodes themselves. */
-/* SL_DEV_DECL_BEGIN */
-typedef struct sl_select {
-    pthread_mutex_t mu;
-    int woken;  /* some channel has claimed this select; at most one may */
-    int parked; /* the task has actually switched out, so resuming it is
-                   legal -- see sl_select_run for why this is separate */
-    sl_task *task;
-} sl_select;
-/* SL_DEV_DECL_END */
-
 /* Wake one waiter, under the owning channel's lock.
  *
  * Returns 1 if the task was resumed (or is guaranteed to be), 0 if this
@@ -446,38 +363,6 @@ SL_API void sl_chan_close(sl_chan *c) {
     pthread_mutex_unlock(&c->mu);
 }
 
-/* ---- mutex: task-level mutual exclusion ----------------------------
- *
- * A pthread_mutex_t protects sl_mutex's OWN fields for microseconds at
- * a time; it is not the lock slang code holds. Holding a real pthread
- * lock across user code would block the WORKER THREAD, and with M:N
- * green threads that starves every other task queued behind it -- the
- * same reason chan parks instead of using a condvar. So a contended
- * lock parks the task (sl_task_park) and the unlocker hands the worker
- * back to the run queue.
- *
- * Deliberately NOT recursive. A task that locks a mutex it already
- * holds would otherwise park forever on itself, and a hang is the
- * worst possible diagnosis to be handed; sl_rt_error names it instead.
- * For the same reason unlock checks ownership: unlocking someone
- * else's mutex is always a bug, and it is one that otherwise shows up
- * much later as corruption in unrelated data.
- *
- * `owner` is compared, never dereferenced -- it is a task identity,
- * not a live reference, so it stays correct even if that task has
- * since exited (which is itself the bug of dropping a held lock). The
- * struct holds no counted pointers: its waiters are stack nodes owned
- * by the parked tasks. */
-
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    pthread_mutex_t mu;   /* guards the fields below, never user code */
-    int held;
-    sl_task *owner;       /* identity only; see the note above */
-    sl_waiter *waiters, *waiters_tail;
-} sl_mutex;
-/* SL_DEV_DECL_END */
-
 SL_API void sl_drop_mutex(void *p) {
     pthread_mutex_destroy(&((sl_mutex *)p)->mu);
 }
@@ -590,17 +475,6 @@ SL_API void sl_mutex_unlock(sl_mutex *m) {
  * every time both are ready, and a busy first channel would starve
  * every later arm indefinitely. The counter is deliberately relaxed:
  * it only has to vary, never to be exact. */
-
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    sl_chan *ch;         /* channel (kind 0/1); NULL for timeout/disabled */
-    int kind;            /* 0 = recv, 1 = send, 2 = timeout (after/until) */
-    int enabled;         /* 0 = disabled via `when false` or `until_never()` */
-    long long deadline;  /* absolute mono-ns deadline when kind == 2 */
-    void *val;           /* recv: output slot; send: value ptr; timeout: NULL */
-    int closed;          /* recv result: channel closed & drained -> none */
-} sl_sel_case;
-/* SL_DEV_DECL_END */
 
 typedef struct sl_sel_timer {
     struct sl_sel_timer *next;
@@ -914,10 +788,6 @@ SL_API int sl_select_run(sl_sel_case *cs, sl_waiter *nodes, int n,
 
 /* ---- bytes: length-prefixed, binary-safe sequences ---- */
 
-/* SL_DEV_DECL_BEGIN */
-typedef struct { long long len; unsigned char *ptr; } sl_bytes;
-/* SL_DEV_DECL_END */
-
 /* A bytes and its data in one allocation, ptr pointing just past the
  * header: one object instead of two (runtime/VALUE_REPRESENTATION.md).
  * Every runtime constructor goes through here, and one release frees
@@ -1149,24 +1019,6 @@ SL_API unsigned long long sl_from_be(sl_bytes *b) {
 
 /* ---- growable arrays ---- */
 
-/* buf_kind: SL_ARR_STACK_BUF for a list whose buffer is on its function's
- * stack (a literal escape analysis kept there: codegen builds the header),
- * 0 for a heap buffer. The first growth moves a stack buffer to the heap
- * (sl_arr_reserve); a drop frees only a heap one (sl_drop_arr). */
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    long long len, cap;
-    unsigned char *data; /* elements stored inline */
-    size_t esz;          /* element size in bytes */
-    int elem_is_ptr;
-    int buf_kind;        /* see above */
-} sl_arr;
-
-_Static_assert(sizeof(sl_arr) == 5 * sizeof(long long),
-               "sl_arr: buf_kind must fit in the existing padding");
-#define SL_ARR_STACK_BUF (-2)
-/* SL_DEV_DECL_END */
-
 SL_API void sl_drop_arr(void *p) {
     sl_arr *a = (sl_arr *)p;
     if (a->data && a->buf_kind != SL_ARR_STACK_BUF) {
@@ -1301,29 +1153,6 @@ SL_API sl_arr *sl_arr_concat(sl_arr *a, sl_arr *b) {
 }
 
 /* ---- maps: open-addressing hash tables ---- */
-
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    long long count, cap;
-    size_t ksz, vsz;
-    int kstr;            /* keys are NUL-terminated strings */
-    int key_is_ptr, val_is_ptr;
-    unsigned char *keys; /* cap slots */
-    unsigned char *vals; /* cap slots */
-    unsigned char *state;/* 0 = empty, else a hash tag (sl_map_tag) */
-    /* Slot indices in insertion order, -1 where a key was deleted. A
-     * delete leaves a gap instead of shifting the rest down, which cost
-     * O(count) per delete (23 us on 100,000 keys); gaps are squeezed out
-     * when the array fills (sl_map_compact) and on grow. 32-bit entries,
-     * so order plus pos cost the bytes order alone used to. */
-    int *order;          /* cap entries, [0, olen) in use */
-    int *pos;            /* slot -> its index in order */
-    long long olen;      /* order entries in use, gaps included */
-} sl_map;
-
-_Static_assert(sizeof(sl_map) == 12 * sizeof(long long),
-               "sl_map: its layout is part of the ABI generated code sees");
-/* SL_DEV_DECL_END */
 
 /* Map hashing, eight bytes at a time with a murmur3-style finish. The
  * byte-at-a-time FNV-1a this replaces cost a multiply per byte, and its
@@ -2016,20 +1845,6 @@ SL_API void sl_fault_print(sl_fault f, int newline) {
         fputs(s, stdout);
     sl_release_str(s); /* built to print, nobody else's */
 }
-
-/* SL_DEV_DECL_BEGIN */
-typedef struct {
-    int done;
-    int panicked;
-    int inline_only;
-    char *err;
-    unsigned char *val;
-    size_t valsz;
-    int val_is_ptr;
-    sl_task *waiters; /* the tasks parked in join_wait, linked by `next` */
-    pthread_mutex_t mu;
-} sl_join;
-/* SL_DEV_DECL_END */
 
 /* The join owns the task's result (or its panic message) until the last
  * reference goes: the spawner's handle, and the task's own until it has

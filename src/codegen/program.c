@@ -31,17 +31,33 @@ static void check_declared_lts(char **ok, int n, const char *ty, int line) {
     }
 }
 
+static void splice_text(CG *cg, const char *src) {
+    size_t n = strlen(src);
+    sb_append(cg->out, src);
+    if (n == 0 || src[n - 1] != '\n')
+        sb_nl(cg->out);
+}
+
+/* The runtime file `name`. One that includes a header of its own name
+ * (sl_core.c, sl_core.h) has that spliced in first; the include is guarded,
+ * so it is skipped. The units of a split --dev build take the headers alone
+ * (rt_headers_only): one set of declarations, whichever way a program is
+ * built. */
 void emit_runtime_file(CG *cg, const char *name) {
     if (cg->dry_skip_emit) {
         cg->dry_est_bytes += 150000;
         return;
     }
-    char *path = slang_runtime_file(name);
-    char *src = read_entire_file(path);
-    sb_append(cg->out, src);
-    size_t n = strlen(src);
-    if (n == 0 || src[n - 1] != '\n')
-        sb_nl(cg->out);
+    char *src = read_entire_file(slang_runtime_file(name));
+    size_t n = strlen(name);
+    if (n > 2 && !strcmp(name + n - 2, ".c")) {
+        char *hdr = xasprintf("%.*s.h", (int)n - 2, name);
+        if (strstr(src, xasprintf("#include \"%s\"\n", hdr)))
+            splice_text(cg, read_entire_file(slang_runtime_file(hdr)));
+        if (cg->rt_headers_only)
+            return;
+    }
+    splice_text(cg, src);
 }
 
 static int g_mem_verify = 0;
@@ -115,6 +131,8 @@ void emit_prelude(CG *cg) {
     emit_runtime_file(cg, "sl_sched.c");
     emit_runtime_file(cg, "sl_scc.c"); /* before sl_pool.c, which starts it */
     emit_runtime_file(cg, "sl_pool.c");
+    if (cg->rt_headers_only)
+        return;
     /* The layouts the runtime was compiled with; main() compares its own
        (sl_layout_check below). */
     emit_line(cg, "SL_API const size_t sl_rt_layout[%d] = %s;",
@@ -3318,248 +3336,32 @@ void gen_whole_program(CG *cg, Package *pkgs, int npkgs, int main_index) {
     emit_program_body_and_main(cg, pkgs, npkgs, main_index);
 }
 
-static int line_has_marker(const char *line, size_t len, const char *marker) {
-    size_t mlen = strlen(marker);
-    while (len > 0 && (*line == ' ' || *line == '\t')) {
-        line++;
-        len--;
-    }
-    while (len > 0 &&
-           (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t'))
-        len--;
-    return len == mlen && memcmp(line, marker, mlen) == 0;
+/* The runtime files a split build needs: the code for its runtime unit, the
+ * headers alone for the units of the program. */
+static void emit_split_runtime(CG *cg) {
+    emit_prelude(cg);
+    emit_opt_res_forward_decls_filtered(cg, 1);
+    emit_native_opt_res_defs(cg);
+    emit_native_runtime(cg);
+    emit_json_runtime(cg);
+    emit_pg_rows_runtime(cg);
+    emit_inspect_runtime(cg);
 }
 
-static int line_starts_kw(const char *line, size_t len, const char *kw) {
-    size_t klen = strlen(kw);
-    while (len > 0 && (*line == ' ' || *line == '\t')) {
-        line++;
-        len--;
-    }
-    if (len < klen || memcmp(line, kw, klen) != 0)
-        return 0;
-    return len == klen ||
-           (!isalnum((unsigned char)line[klen]) && line[klen] != '_');
-}
-
-/* Extracts types, macros, and extern declarations for split --dev builds
- * from tagged runtime C source (SL_DEV_DECL_BEGIN..END blocks and
- * column-0 SL_API* definitions, SL_NO_TSAN first or not), skipping `#ifdef SLANG_NET_DNS` decls
- * unless the runtime chunk defines `SLANG_NET_DNS 1`. */
-static void extract_dev_decls(StrBuf *dst, const char *src, size_t len,
-                              int has_dns) {
-    int in_decl_block = 0;
-    int dns_depth = 0;
-    size_t pos = 0;
-    while (pos < len) {
-        const char *ls = src + pos;
-        const char *nl = (const char *)memchr(ls, '\n', len - pos);
-        size_t next_pos = nl ? (size_t)(nl - src) + 1 : len;
-        size_t line_len = nl ? (size_t)(nl - ls) : (len - pos);
-        if (line_len > 0 && ls[line_len - 1] == '\r')
-            line_len--;
-
-        if (!in_decl_block) {
-            if (dns_depth == 0) {
-                if (line_starts_kw(ls, line_len, "#ifdef SLANG_NET_DNS")) {
-                    dns_depth = 1;
-                    pos = next_pos;
-                    continue;
-                }
-            } else {
-                if (line_starts_kw(ls, line_len, "#if") ||
-                    line_starts_kw(ls, line_len, "#ifdef") ||
-                    line_starts_kw(ls, line_len, "#ifndef")) {
-                    dns_depth++;
-                    pos = next_pos;
-                    continue;
-                }
-                if (line_starts_kw(ls, line_len, "#endif")) {
-                    dns_depth--;
-                    pos = next_pos;
-                    continue;
-                }
-            }
-        }
-
-        if (!in_decl_block && line_has_marker(ls, line_len, "/* SL_DEV_DECL_BEGIN */")) {
-            in_decl_block = 1;
-            pos = next_pos;
-            continue;
-        }
-        if (in_decl_block) {
-            if (line_has_marker(ls, line_len, "/* SL_DEV_DECL_END */")) {
-                in_decl_block = 0;
-                pos = next_pos;
-                continue;
-            }
-            if (!(dns_depth > 0 && !has_dns))
-                sb_append_n(dst, src + pos, next_pos - pos);
-            pos = next_pos;
-            continue;
-        }
-
-        if (dns_depth > 0 && !has_dns) {
-            pos = next_pos;
-            continue;
-        }
-
-        /* An SL_NO_TSAN before it is about the definition, not the
-           declaration; stopping at it left sl_rc_flush_tcache undeclared,
-           and no --dev --mem-verify build compiled. */
-        size_t pfx = 0;
-        if (line_len >= 11 && memcmp(ls, "SL_NO_TSAN ", 11) == 0)
-            pfx = 11;
-        const char *kw = ls + pfx;
-        size_t kw_len = line_len - pfx;
-        if (kw_len >= 7 && memcmp(kw, "SL_API ", 7) == 0)
-            pfx += 7;
-        else if (kw_len >= 14 && memcmp(kw, "SL_API_INLINE ", 14) == 0)
-            pfx += 14;
-        else if (kw_len >= 21 && memcmp(kw, "SL_API_ALWAYS_INLINE ", 21) == 0)
-            pfx += 21;
-        else {
-            pos = next_pos;
-            continue;
-        }
-
-        size_t q = pos + pfx;
-        while (q < len && (src[q] == ' ' || src[q] == '\t'))
-            q++;
-        size_t start = q;
-        int paren = 0, in_str = 0, in_chr = 0, in_blk = 0, in_ln = 0;
-        char term = 0;
-        while (q < len) {
-            char c = src[q];
-            if (in_ln) {
-                if (c == '\n')
-                    in_ln = 0;
-                q++;
-                continue;
-            }
-            if (in_blk) {
-                if (c == '*' && q + 1 < len && src[q + 1] == '/') {
-                    in_blk = 0;
-                    q += 2;
-                } else {
-                    q++;
-                }
-                continue;
-            }
-            if (in_str) {
-                if (c == '\\' && q + 1 < len)
-                    q += 2;
-                else {
-                    if (c == '"')
-                        in_str = 0;
-                    q++;
-                }
-                continue;
-            }
-            if (in_chr) {
-                if (c == '\\' && q + 1 < len)
-                    q += 2;
-                else {
-                    if (c == '\'')
-                        in_chr = 0;
-                    q++;
-                }
-                continue;
-            }
-            if (c == '/' && q + 1 < len && src[q + 1] == '/') {
-                in_ln = 1;
-                q += 2;
-                continue;
-            }
-            if (c == '/' && q + 1 < len && src[q + 1] == '*') {
-                in_blk = 1;
-                q += 2;
-                continue;
-            }
-            if (c == '"') {
-                in_str = 1;
-                q++;
-                continue;
-            }
-            if (c == '\'') {
-                in_chr = 1;
-                q++;
-                continue;
-            }
-            if (c == '(')
-                paren++;
-            else if (c == ')' && paren > 0)
-                paren--;
-            else if (paren == 0 && (c == '=' || c == '{' || c == ';')) {
-                term = c;
-                break;
-            }
-            q++;
-        }
-        if (term) {
-            size_t end_decl = q;
-            while (end_decl > start &&
-                   (src[end_decl - 1] == ' ' || src[end_decl - 1] == '\t' ||
-                    src[end_decl - 1] == '\r' || src[end_decl - 1] == '\n'))
-                end_decl--;
-            if (end_decl > start) {
-                sb_append(dst, "extern ");
-                sb_append_n(dst, src + start, end_decl - start);
-                sb_append(dst, ";\n");
-            }
-            if (term == '=') {
-                q++;
-                int s = 0, ch = 0, b = 0, l = 0;
-                while (q < len) {
-                    char c = src[q];
-                    if (l) { if (c == '\n') l = 0; q++; continue; }
-                    if (b) { if (c == '*' && q + 1 < len && src[q + 1] == '/') { b = 0; q += 2; } else q++; continue; }
-                    if (s) { if (c == '\\' && q + 1 < len) q += 2; else { if (c == '"') s = 0; q++; } continue; }
-                    if (ch) { if (c == '\\' && q + 1 < len) q += 2; else { if (c == '\'') ch = 0; q++; } continue; }
-                    if (c == '/' && q + 1 < len && src[q + 1] == '/') { l = 1; q += 2; continue; }
-                    if (c == '/' && q + 1 < len && src[q + 1] == '*') { b = 1; q += 2; continue; }
-                    if (c == '"') { s = 1; q++; continue; }
-                    if (c == '\'') { ch = 1; q++; continue; }
-                    if (c == ';') { q++; break; }
-                    q++;
-                }
-            }
-            const char *after = (const char *)memchr(src + q, '\n', len - q);
-            pos = after ? (size_t)(after - src) + 1 : len;
-        } else {
-            pos = next_pos;
-        }
-    }
-}
-
+/* What every unit of a split --dev build starts with. The runtime's headers
+ * declare its functions as SL_API and friends: extern here, since they are
+ * defined in the runtime unit. A single-file program gets math.h and limits.h
+ * from the runtime files that include them. */
 static void emit_prog_split_headers(CG *cg) {
-    emit_line(cg, "#define _GNU_SOURCE");
-    emit_line(cg, "#define _XOPEN_SOURCE 700");
-    emit_line(cg, "#define _DARWIN_C_SOURCE");
-    emit_line(cg, "#include <stdio.h>");
-    emit_line(cg, "#include <stdarg.h>");
-    emit_line(cg, "#include <stdlib.h>");
-    emit_line(cg, "#include <string.h>");
-    emit_line(cg, "#include <errno.h>");
-    emit_line(cg, "#include <sys/mman.h>");
-    emit_line(cg, "#include <stdbool.h>");
-    emit_line(cg, "#include <stdint.h>");
-    emit_line(cg, "#include <stdatomic.h>");
-    emit_line(cg, "#include <pthread.h>");
-    emit_line(cg, "#include <signal.h>");
-    emit_line(cg, "#include <stddef.h>");
-    emit_line(cg, "#include <ucontext.h>");
-    emit_line(cg, "#include <unistd.h>");
-    emit_line(cg, "#include <sys/socket.h>");
-    emit_line(cg, "#include <time.h>");
+    emit_line(cg, "#define SL_API extern");
+    emit_line(cg, "#define SL_API_DECL extern");
+    emit_line(cg, "#define SL_API_INLINE extern");
+    emit_line(cg, "#define SL_API_ALWAYS_INLINE extern");
+    cg->rt_headers_only = 1;
+    emit_split_runtime(cg);
     emit_line(cg, "#include <limits.h>");
     emit_line(cg, "#include <math.h>");
-    emit_line(cg, "#ifndef SL_NO_TSAN");
-    emit_line(cg, "#define SL_NO_TSAN");
-    emit_line(cg, "#endif");
-    emit_line(cg, "#define SL_API_DECL extern");
-    emit_mem_mode_defines(cg);
-    emit_line(cg, "");
+    cg->rt_headers_only = 0;
 }
 
 static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) {
@@ -3783,24 +3585,13 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     rt_out->data[0] = '\0';
     cg.split_emit_mode = 1;
     cg.out = rt_out;
+    emit_line(&cg, "#define SL_RT_UNIT 1"); /* sl_core.c: thread-locals */
     emit_line(&cg, "#define SL_API");
     emit_line(&cg, "#define SL_API_DECL extern");
     emit_line(&cg, "#define SL_API_INLINE");
     emit_line(&cg, "#define SL_API_ALWAYS_INLINE");
     emit_line(&cg, "");
-    emit_prelude(&cg);
-    size_t rt_core_end = rt_out->len;
-    emit_opt_res_forward_decls_filtered(&cg, 1);
-    emit_native_opt_res_defs(&cg);
-    size_t rt_pkgs_start = rt_out->len;
-    emit_native_runtime(&cg);
-    emit_json_runtime(&cg);
-    emit_pg_rows_runtime(&cg);
-    emit_inspect_runtime(&cg);
-
-    int has_dns = (rt_out->len > rt_pkgs_start &&
-                   strstr(rt_out->data + rt_pkgs_start,
-                          "#define SLANG_NET_DNS 1") != NULL);
+    emit_split_runtime(&cg);
 
     size_t prog_est = est > rt_out->len ? est - rt_out->len : 0;
     size_t unit_target = DEV_UNIT_TARGET;
@@ -3820,15 +3611,6 @@ void codegen_program_dev_units(Package *pkgs, int npkgs, int main_index,
     cg.out = &units_out->common_h;
 
     emit_prog_split_headers(&cg);
-    /* Unconditional, like emit_prelude: the runtime unit is always built
-       tritier, and sl_task's layout needs sl_t2_arena from here. */
-    emit_runtime_file(&cg, "sl_mem.h");
-    extract_dev_decls(&units_out->common_h, rt_out->data, rt_core_end, has_dns);
-    emit_opt_res_forward_decls_filtered(&cg, 1);
-    emit_native_opt_res_defs(&cg);
-    if (rt_out->len > rt_pkgs_start)
-        extract_dev_decls(&units_out->common_h, rt_out->data + rt_pkgs_start,
-                          rt_out->len - rt_pkgs_start, has_dns);
     emit_opt_res_forward_decls_filtered(&cg, 0);
     emit_struct_fwd_decls(&cg);
     emit_enum_fwd_decls(&cg);

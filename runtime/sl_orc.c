@@ -9,16 +9,16 @@
  * It skips objects tasks share: their cycles are sl_scc.c's.
  */
 
+#ifndef SL_ORC_H
+#include "sl_orc.h"
+#endif
+
 #ifndef SL_MEM_H
 #include "sl_mem.h"
 #endif
 
 #include <stdlib.h>
 #include <string.h>
-
-#ifndef SL_API
-#define SL_API static
-#endif
 
 #ifndef SL_ORC_STATE_DEFINED /* defined with sl_task in sl_core.c */
 typedef struct sl_orc_state {

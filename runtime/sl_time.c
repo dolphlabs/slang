@@ -1,3 +1,7 @@
+#ifndef SL_TIME_H
+#include "sl_time.h"
+#endif
+
 #include <time.h>
 #include <errno.h>
 

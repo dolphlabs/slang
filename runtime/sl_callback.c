@@ -3,6 +3,10 @@
  * body; codegen/callback.c and codegen/export.c write the C function each
  * of them gets. */
 
+#ifndef SL_CALLBACK_H
+#include "sl_callback.h"
+#endif
+
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;

@@ -17,6 +17,10 @@
  * and sl_sql.c they need no preempt brackets. sl_strings_split, which
  * builds a list, also takes a checkpoint on entry. */
 
+#ifndef SL_STRINGS_H
+#include "sl_strings.h"
+#endif
+
 static char *sl_strings_dupn(const char *p, size_t n) {
     char *out = (char *)sl_alloc_uninit(n + 1);
     if (n) memcpy(out, p, n);
@@ -499,7 +503,6 @@ SL_API char *sl_strings_from_float(double x) {
     sl_rt_preempt_enable();
     return sl_strdup(buf);
 }
-
 
 /* ---- escaping for HTML and JavaScript --------------------------------
  *

@@ -1,3 +1,7 @@
+#ifndef SL_OS_H
+#include "sl_os.h"
+#endif
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

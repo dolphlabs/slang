@@ -10,6 +10,10 @@
  *   list that is freed on rewind so one large payload never bloats the slab.
  */
 
+#ifndef SL_ARENA_H
+#include "sl_arena.h"
+#endif
+
 #ifndef SL_MEM_H
 #include "sl_mem.h"
 #endif
@@ -18,13 +22,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifndef SL_API
-#define SL_API static
-#endif
-#ifndef SL_API_INLINE
-#define SL_API_INLINE static inline
-#endif
 
 #define SL_T2_ARENA_SLAB_SIZE    (64u * 1024u)
 #define SL_T2_ARENA_SPILL_THRESH (32u * 1024u)
