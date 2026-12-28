@@ -7398,10 +7398,11 @@ main.sl ──loader──> packages ──lexer/parser──> ASTs ──codege
    `native.c` (`NatSig` dispatch). `internal.h` holds the shared `CG` struct.
 
    Native-package *signatures* live under `src/codegen/pkg_<name>/`.
-   Their C runtimes are `runtime/sl_<name>.c`. `json` uses
+   Their C runtimes are `runtime/sl_<name>.c`, each with a header of the
+   same name declaring what the rest of a program may use. `json` uses
    `dispatch.c` because decode/encode are generic over the target
    type. Adding a fixed-signature package is a `pkg_<name>/` directory,
-   a `runtime/sl_<name>.c` file, and one line in `loader.c`.
+   a `runtime/sl_<name>.c` file and its header, and one line in `loader.c`.
 5. **Driver** (`src/main.c`) — glues it together and shells out to
    `cc`. Because GCC/Clang compile the generated C, you get their full
    optimizer for free.
