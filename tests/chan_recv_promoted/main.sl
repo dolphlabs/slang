@@ -1,11 +1,8 @@
-// chan_recv and join_wait allocate their opt/result box before they park
-// and fill it after. A long enough wait lets minors promote the box, and
-// the value stored into it then is young: an old->young edge that needs
-// the write barrier. Without it the next minor freed the received value
-// while the box still held it. Here each waiter parks while another task
-// allocates enough to promote its box, then receives a fresh object and
-// reaches a safepoint while the box is still its only holder. Run under the minor verifier
-// (GC stress lists): it reported the edges as missed before the fix.
+// chan_recv and join_wait make room for their opt/result before they park
+// and fill it after. Here each waiter parks while another task allocates a
+// lot, then receives a fresh object and allocates again while the received
+// opt or result is the object's only holder. The object must stay alive
+// until that holder goes.
 
 gc struct Payload {
     id: int,

@@ -1,11 +1,10 @@
-// A result is held by value (a C struct), never boxed: its pointers are
-// rooted and traced through it. Every place a result can live is
-// exercised here with payloads that hold GC pointers -- a local across
+// A result is held by value (a C struct), never boxed: its references
+// are counted through it. Every place a result can live is
+// exercised here with payloads that hold references -- a local across
 // calls, list/map slots, gc struct fields, opt payloads, nested results,
 // spawn arguments, channel slots and select -- each written, then
-// collected over, then read back. Runs under the GC stress lists and the
-// minor verifier, where a pointer reached only through an untraced or
-// unrooted result shows up as missed or as a wrong value.
+// allocated over, then read back. A reference missed there shows up as a
+// wrong value, or as a leak in tests/leaks.sh.
 
 gc struct Node {
     name: str,

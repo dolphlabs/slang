@@ -1,5 +1,5 @@
-// json.encode of a plain struct. Only gc structs had codecs until
-// fix-gc.md 2.1; this was a compile error saying to declare it 'gc struct'.
+// json.encode of a plain struct. Only gc structs used to have
+// codecs; this was a compile error saying to declare it 'gc struct'.
 import "json";
 
 struct Plain { v: int }

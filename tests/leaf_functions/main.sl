@@ -1,9 +1,7 @@
 // A leaf function -- no allocation, park, loop, or call but to builtins
-// and leaf natives -- is no collection point, so a call to it gets no
-// safepoint bracket (run_tests.sh counts the brackets in the generated C:
-// put_str's calls have none; every other function here keeps its own).
-// Values live across the calls must survive collections elsewhere: under
-// the GC stress lists, the loop below churns while they are held.
+// and leaf natives -- needs no safepoint around a call to it. Values live
+// across the calls must survive the allocation around them: the loop below
+// churns while they are held.
 fn put_str(w: wire, off: int, s: str) -> int {
     wire_put(w, off, s);
     return off + len(s);

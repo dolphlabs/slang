@@ -2,10 +2,9 @@
 // every bracket in it reuses that pointer instead of reading the TLS slot
 // twice. Correctness rests on a function running on one task however
 // often it is preempted, parked and resumed on another worker; these
-// tasks allocate on every iteration and run under the GC stress lists and
-// forced 1 ms preemption, so they are moved mid-function while holding the
-// pointer. run_tests.sh also checks the generated C: no emitted bracket
-// reads the task on its own any more.
+// tasks allocate on every iteration and are preempted and moved
+// mid-function while holding the pointer. run_tests.sh also checks the
+// generated C: no emitted bracket reads the task on its own any more.
 import "time";
 
 fn build(n: int, tag: str) -> [str] {

@@ -16,8 +16,8 @@ pub fn index_html() -> str {
         + "  <h1>&#127918; SLANG ARCADE</h1>\n"
         + "  <p class=\"tagline\">A small server-side app written entirely in "
         + "<a href=\"https://github.com/anthropics\" target=\"_blank\" rel=\"noopener\">slang</a> "
-        + "&mdash; a statically-typed, garbage-collected language that transpiles to C. "
-        + "One process, one binary, no runtime dependencies but libgc.</p>\n"
+        + "&mdash; a statically-typed, reference-counted language that transpiles to C. "
+        + "One process, one binary, no runtime dependencies but OpenSSL.</p>\n"
         + "</header>\n";
 
     let pulse = "<section class=\"panel\" id=\"pulse\">\n"

@@ -1,8 +1,8 @@
-// Lists and maps whose elements hold no GC pointer ([int], [float],
-// enums, value structs of those) are never scanned by the collector
-// (fix-gc.md 1.8). Containers that do hold pointers -- [str], a value
-// struct with a str field, map[str]int -- sit beside them through many
-// collections, and every value is checked at the end.
+// Lists and maps whose elements hold no reference ([int], [float],
+// enums, value structs of those) are marked as such, so nothing visits
+// their elements. Containers that do hold references -- [str], a value
+// struct with a str field, map[str]int -- sit beside them while a lot is
+// allocated, and every value is checked at the end.
 // tests/run_tests.sh also checks the generated C passes the pointer-free
 // flag for the first kind.
 import "strings";

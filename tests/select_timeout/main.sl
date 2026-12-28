@@ -130,7 +130,7 @@ select {
 }
 println(hit_def);
 
-// ---- 8. GC stress with str payloads, when, and after timeouts ----
+// ---- 8. many allocations: str payloads, when, and after timeouts ----
 
 fn alloc_guard(i: int) -> bool {
     let tmp = "guard-" + to_str(i) + "-" + to_str(i * 2);

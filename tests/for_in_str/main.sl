@@ -2,8 +2,8 @@
 // `for b in s` gives each byte as an int, and `for i, b in s` the index
 // first, as `for i, x in xs` now does for lists and bytes too (two names
 // over bytes used to bind the byte to the first name and drop the
-// second). The long string's loop allocates on every pass, so a collection
-// lands mid-loop under the GC stress runs.
+// second). The long string's loop allocates on every pass, so a
+// string released too early would be overwritten mid-loop.
 
 fn fail(msg: str) {
     println("FAIL " + msg);

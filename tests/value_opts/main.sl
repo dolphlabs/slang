@@ -1,10 +1,9 @@
-// An opt is held by value ({ has, v }), never boxed: its pointer is rooted
-// and traced through it. Each place an opt can live is exercised with a
-// payload that holds GC pointers -- locals across calls, list/map slots,
+// An opt is held by value ({ has, v }), never boxed: its reference is
+// counted through it. Each place an opt can live is exercised with a
+// payload that holds references -- locals across calls, list/map slots,
 // gc struct fields (a linked list through opt[Self]), value struct fields,
 // opt[opt[T]], opt[result[...]] and result[opt[...]], spawn arguments,
-// channel receives and select -- written, collected over, then read back.
-// Runs under the GC stress lists and the minor verifier.
+// channel receives and select -- written, allocated over, then read back.
 
 gc struct Item {
     name: str,

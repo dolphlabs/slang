@@ -1285,12 +1285,11 @@ fi
 
 
 
-# ---- pointer-free containers are not scanned ---------------------------------
-# A list or map whose elements provably hold no GC pointer ([int], [float],
-# enums, value structs of those) is built with SL_ELEM_NOPTR, and the
-# collector skips its elements; it used to offer every word to mark, a
-# lookup each, which batch's million-entry [int] tables paid on every
-# major (fix-gc.md 1.8). The flag is the compiler's, so check its output.
+# ---- pointer-free containers are marked as such ------------------------------
+# A list or map whose elements provably hold no reference ([int], [float],
+# enums, value structs of those) is built with SL_ELEM_NOPTR, so dropping,
+# sharing or copying it does not visit them. The flag is the compiler's, so
+# check its output.
 echo "--- pointer-free containers (generated C) ---"
 pfdir=$(mktemp -d)
 cp tests/gc_pointer_free/main.sl "$pfdir/main.sl"
@@ -1315,11 +1314,8 @@ fi
 rm -rf "$pfdir"
 
 # ---- value bodies have no unwritten padding ----------------------------------
-# A value struct, result or opt holding GC pointers is scanned word by word
-# in a container slot, so a byte nothing writes is read as a pointer. The
-# 7 bytes after a result's `bool ok` were never written and carried stale
-# stack bytes into channel slots: the minor verifier reported a "missed"
-# object held by an old channel in tests/value_results about 1 run in 20.
+# The 7 bytes after a result's `bool ok` were never written, and carried
+# stale stack bytes into channel slots, where they were read as a pointer.
 # Every gap is now a named array (emit_value_body). -Wpadded names any
 # padding the C compiler still inserts; none may fall in a slang value body
 # (the __sl_shape structs only measure the layout). gcc's warning does not

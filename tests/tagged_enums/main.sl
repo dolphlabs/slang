@@ -168,7 +168,7 @@ guard let jres = join_wait(jh) else |e| {
 }
 println(jres);
 
-// GC stress across multi-arg ctor, switch stmt/expr bindings, containers, and gc struct
+// Many allocations across multi-arg ctor, switch stmt/expr bindings, containers, and gc struct
 let gc_list: [GcBox] = [];
 let hold_list: [Holder] = [];
 let tok_list: [Token] = [];

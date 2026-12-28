@@ -52,11 +52,9 @@ let a = chan_recv(out) ?? -1;
 let b = chan_recv(out) ?? -1;
 println(a + b);
 
-// A spawned value's args struct holds GC pointers that the collector
-// must still trace -- and a function pointer that it must NOT, because
-// that address names code and was never allocated. Enough concurrent
-// tasks with live str arguments to force real collections while they
-// are in flight.
+// A spawned value's args struct holds references the task must release --
+// and a function pointer that it must NOT, because that address names code
+// and was never allocated. Many concurrent tasks with live str arguments.
 fn tag(s: str, out: chan[int]) {
     chan_send(out, len(s));
 }

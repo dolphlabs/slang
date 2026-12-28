@@ -23,10 +23,11 @@ labels: bug
 
 **If it is a crash, a wrong result that changes between runs, or a hang**
 
-Does it change with a collection on every few allocations?
+What do AddressSanitizer and the allocation checker say?
 
 ```sh
-SLANG_GC_THRESHOLD_KB=16 ./slangc your_program.sl --run
+./slangc --asan your_program.sl --run
+./slangc --mem-verify your_program.sl --run
 ```
 
 And with one worker (`SLANG_WORKERS=1`)?

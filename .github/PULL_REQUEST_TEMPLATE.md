@@ -12,7 +12,7 @@
 
 - [ ] `make test` passes on macOS
 - [ ] `make test` passes on Linux (CI only runs on `main`, so do this yourself)
-- [ ] a memory-safety change is in the `SLANG_GC_THRESHOLD_KB=16` list in `tests/run_tests.sh`
+- [ ] a memory-safety change has a test, and `tests/leaks.sh` passes
 - [ ] `make docs` was run, if the README, a `pub` declaration, a native signature table or `bench/RESULTS.md` changed
 
 ## Not done

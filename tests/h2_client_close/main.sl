@@ -9,7 +9,7 @@ import "time";
 // reader task was still parked on it. A new connection that then got the
 // same fd number shared it with a waiter that was not its own, and its
 // reads -- deadlines included -- stopped waking: tests/h2_client hung about
-// once in sixty runs on linux under the GC stress lists.
+// once in sixty runs on linux.
 //
 // Each round: a client makes a call and closes; its fd must be closed when
 // client_close returns (fstat on it fails), and a connection opened right

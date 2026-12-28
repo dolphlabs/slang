@@ -1,8 +1,8 @@
-// json of plain (value) structs (fix-gc.md 2.1): decoded in place, into a
+// json of plain (value) structs: decoded in place, into a
 // binding or a list's or map's own slot, encoded through `.`; nested in each
 // other and in a gc struct, in lists, map values and opt fields; and a
-// missing field is still an error. GC-stress listed: a [Item] is one
-// buffer whose slots hold the strs and lists the collector must reach.
+// missing field is still an error. A [Item] is one buffer whose slots
+// own the strs and lists in them.
 import "json";
 
 struct Point {

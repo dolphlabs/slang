@@ -1,9 +1,8 @@
 // The receiver of a method call is a value nobody has bound to a name yet:
 // `mk(20).total(mk(30))` allocates the receiver, THEN allocates the
-// argument, and a collection during the second can only spare the first if
-// the receiver was rooted. tests/run_tests.sh runs this under
-// SLANG_GC_THRESHOLD_KB=16, where a collection happens every few
-// allocations, so an unrooted receiver shows up as garbage in the sums.
+// argument. The receiver must be kept until the call is done with it, then
+// released: freed early it shows up as garbage in the sums, and never
+// freed it fails tests/leaks.sh.
 
 gc struct Box {
     items: [int],

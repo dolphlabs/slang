@@ -1,8 +1,8 @@
-// Pass audit, liveness battery: in every case the kept value is used
-// ONLY in the named child position, with an allocating call between
-// its creation and its use. Under SLANG_GC_THRESHOLD_KB=16 any
-// unrooted value is swept and the output below goes wrong (this file
-// is in the suite's gcstress list for exactly that reason).
+// Every place a temporary can be held: in each case the kept value is used
+// ONLY in the named child position, with an allocating call between its
+// creation and its use. If the compiler dropped its reference early, the
+// block would be reused by the churn and the output below would go wrong.
+// tests/leaks.sh checks that nothing is left over either.
 
 fn churn() {
     let i = 0;

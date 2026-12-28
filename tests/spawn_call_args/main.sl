@@ -1,9 +1,7 @@
-// spawn arguments that are calls returning GC values: an earlier one is
-// live across a later one's call (which can allocate and collect), so
-// it must be rooted from its spawn-args field. `spawn f(mk(), mk())`
-// used to die in the compiler with "liveness-pending value has no
-// registered temp". Run under a 16KB nursery and the minor verifier by
-// tests/run_tests.sh, so an unrooted argument is freed and caught.
+// spawn arguments that are calls returning heap values: an earlier one is
+// live across a later one's call, so it must be held from its spawn-args
+// field. `spawn f(mk(), mk())` used to die in the compiler with
+// "liveness-pending value has no registered temp".
 
 gc struct Box {
     label: str,
