@@ -879,6 +879,8 @@ int expr_addressable(Expr *e);
 const char *expr_shared_ref_base(CG *cg, Expr *e);
 int type_is_gc_ptr(CG *cg, const char *t);
 int type_has_gc_roots(CG *cg, const char *t);
+int type_holds_ref(CG *cg, const char *t);
+const char *ref_verb(const char *t);
 int type_is_pointer_free(CG *cg, const char *t);
 int elem_trace_flag(CG *cg, const char *t);
 unsigned elem_hdr_flags(CG *cg, const char *t);

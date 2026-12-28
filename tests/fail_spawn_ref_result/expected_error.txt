@@ -1,0 +1,1 @@
+cannot spawn 'work': its result (opt[&int]) holds a reference

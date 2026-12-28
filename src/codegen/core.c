@@ -1326,6 +1326,64 @@ int type_has_gc_roots(CG *cg, const char *t) {
     return r;
 }
 
+static int type_holds_ref_rec(CG *cg, const char *t, const void **visiting,
+                              int nvisiting) {
+    char *a = NULL, *b = NULL;
+    TypeWrap w = type_wrap(t, &a);
+    if (w == TW_REF || w == TW_REFMUT)
+        return 1;
+    if (w == TW_OWN || w == TW_GC)
+        return type_holds_ref_rec(cg, a, visiting, nvisiting);
+    if (w != TW_NONE || is_fn(t))
+        return 0; /* a raw pointer is `unsafe`'s business; a fn is code */
+    if (is_wire(t))
+        return 1; /* a view of an arena's block */
+    if (is_opt(t))
+        return type_holds_ref_rec(cg, opt_inner(t), visiting, nvisiting);
+    if (is_arr(t))
+        return type_holds_ref_rec(cg, arr_elem(t), visiting, nvisiting);
+    if (is_chan(t))
+        return type_holds_ref_rec(cg, chan_elem(t), visiting, nvisiting);
+    if (is_join(t))
+        return type_holds_ref_rec(cg, join_elem(t), visiting, nvisiting);
+    if (is_result(t) || is_map(t)) {
+        if (is_map(t))
+            map_kv(t, &a, &b);
+        else
+            result_te(t, &a, &b);
+        return type_holds_ref_rec(cg, a, visiting, nvisiting) ||
+               type_holds_ref_rec(cg, b, visiting, nvisiting);
+    }
+    EnumDef *ed = enum_find_canon(cg, t);
+    StructDef *sd = ed ? NULL : struct_find_canon(cg, t);
+    const void *def = ed ? (const void *)ed : (const void *)sd;
+    if (!def)
+        return 0;
+    for (int i = 0; i < nvisiting; i++)
+        if (visiting[i] == def)
+            return 0;
+    if (nvisiting == 64)
+        return 1;
+    visiting[nvisiting++] = def;
+    for (int v = 0; ed && ed->has_payload && v < ed->nvariants; v++)
+        for (int i = 0; i < ed->v_ntypes[v]; i++)
+            if (type_holds_ref_rec(cg, ed->v_types[v][i], visiting, nvisiting))
+                return 1;
+    for (int i = 0; sd && i < sd->nfields; i++)
+        if (type_holds_ref_rec(cg, sd->ftypes[i], visiting, nvisiting))
+            return 1;
+    return 0;
+}
+
+/* Is a reference reachable from a value of this type? The borrow checker
+ * follows a reference inside one task only, so none may reach another: the
+ * variable it points to can be gone, its stack reused, by the time that task
+ * looks (spawn_target, make_chan). */
+int type_holds_ref(CG *cg, const char *t) {
+    const void *visiting[64];
+    return t && type_holds_ref_rec(cg, t, visiting, 0);
+}
+
 /* Can a value of this type hold no pointer, by construction? Numbers,
  * bool, unit enums (an int32 ordinal), tagged enums whose payloads are all
  * pointer-free, and value structs made only of those. A positive list on
@@ -1823,7 +1881,7 @@ SpawnShape *spawn_shape_for_fn(CG *cg, const char *fntype) {
     return s;
 }
 
-FuncSig *spawn_target(CG *cg, Expr *call, int line) {
+static FuncSig *spawn_target_sig(CG *cg, Expr *call, int line) {
     if (call->kind != EX_CALL)
         cg_error(line, "'spawn' requires a function call");
     const char *name = call->as.call.name;
@@ -1880,6 +1938,31 @@ FuncSig *spawn_target(CG *cg, Expr *call, int line) {
     if (call->as.call.nargs != sig->nparams)
         cg_error(line, "function '%s' expects %d argument(s), got %d",
                  name, sig->nparams, call->as.call.nargs);
+    return sig;
+}
+
+/* "is a reference", or for a type with one inside, "holds a reference". */
+const char *ref_verb(const char *t) {
+    char *in;
+    TypeWrap w = type_wrap(t, &in);
+    return w == TW_REF || w == TW_REFMUT ? "is" : "holds";
+}
+
+FuncSig *spawn_target(CG *cg, Expr *call, int line) {
+    FuncSig *sig = spawn_target_sig(cg, call, line);
+    for (int i = 0; i < sig->nparams; i++) {
+        const char *t = sig->param_slang[i];
+        if (type_holds_ref(cg, t))
+            cg_error(line,
+                     "cannot spawn '%s': argument %d (%s) %s a reference, and "
+                     "the task may outlive what it points to; pass the value "
+                     "itself", call->as.call.name, i + 1, t, ref_verb(t));
+    }
+    if (type_holds_ref(cg, sig->ret_slang))
+        cg_error(line,
+                 "cannot spawn '%s': its result (%s) %s a reference, which may "
+                 "outlive what it points to; return the value itself",
+                 call->as.call.name, sig->ret_slang, ref_verb(sig->ret_slang));
     return sig;
 }
 

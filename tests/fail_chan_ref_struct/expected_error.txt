@@ -1,0 +1,1 @@
+its element holds a reference, and the receiver may outlive

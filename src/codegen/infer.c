@@ -341,6 +341,12 @@ const char *infer_call(CG *cg, Expr *e) {
                      "cannot infer the element type of make_chan(); "
                      "annotate the binding, e.g. let c: chan[int] = "
                      "make_chan(10)");
+        if (type_holds_ref(cg, cg->expect))
+            cg_error(e->line,
+                     "cannot make a %s: its element %s a reference, and the "
+                     "receiver may outlive what it points to; send the value "
+                     "itself",
+                     cg->expect, ref_verb(chan_elem(cg->expect)));
         return cg->expect;
     }
     if (!strcmp(name, "chan_send")) {

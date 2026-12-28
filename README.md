@@ -6658,8 +6658,14 @@ chan_recv(results) ?? -1;  // none after close+drain -> -1
   top-level code. `exit(code)` always ends the whole process
   regardless of which task calls it — it means what it always means.
 
+**References stay in one task.** A `&T`, a `&mut T` or a `wire`, or anything
+that holds one, cannot be an argument or the result of a spawned function, or
+go through a channel: the other task may still be using it after what it
+points to is gone. The compiler refuses it. Pass the value itself, or a
+`gc struct`, which every task that has it keeps alive.
+
 **What this does not give you.** The borrow checker covers references
-(`&T`, `&mut T`) inside one task; it does not look at what tasks share.
+inside one task; it does not look at what tasks share.
 slang's answer to "many tasks, no data races" is thread
 isolation plus channels for the values that need to move between
 tasks, not a type system that forbids sharing mutable state. Passing
@@ -7520,10 +7526,10 @@ Makefile       build/test/clean
 - Package-level lists are not supported yet (scalars and bytes are).
 - Map keys are limited to integers, `str`, `bool` and enums.
 - No data-race protection: `spawn` gives you real concurrency and
-  per-task failure isolation, and the borrow checker does not see
-  across tasks. Mutating a shared struct/list/map from more than one task is on
-  you, same as Go or Java — `mutex` is available for it, but nothing
-  makes you reach for one.
+  per-task failure isolation. References cannot leave their task, but
+  nothing checks what tasks share. Mutating a shared struct/list/map from
+  more than one task is on you, same as Go or Java — `mutex` is available
+  for it, but nothing makes you reach for one.
 - Under `--race` a task cannot recurse much past 65,000 frames:
   ThreadSanitizer keeps each thread's call stack in a fixed buffer of
   65,536 entries and overruns it silently. Other builds grow the stack
