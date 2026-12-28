@@ -456,14 +456,16 @@ jobs:
             -CAcreateserial -out server.crt -days 2 -extfile ext.cnf
           chmod 644 server.key
           cd "$GITHUB_WORKSPACE"
-          docker run -d --name n-plain -p 54222:4222 nats:2.10-alpine
-          docker run -d --name n-up -p 54223:4222 nats:2.10-alpine --user alice --pass s3cret
-          docker run -d --name n-tok -p 54224:4222 nats:2.10-alpine --auth tok123
-          docker run -d --name n-nk -p 54225:4222 \
+          # Host ports stay below 32768: from there up Linux gives them to
+          # outgoing connections, and one in use makes docker run fail.
+          docker run -d --name n-plain -p 14222:4222 nats:2.10-alpine
+          docker run -d --name n-up -p 14223:4222 nats:2.10-alpine --user alice --pass s3cret
+          docker run -d --name n-tok -p 14224:4222 nats:2.10-alpine --auth tok123
+          docker run -d --name n-nk -p 14225:4222 \
             -v "$GITHUB_WORKSPACE/tests/live/nats/nkey.conf:/nkey.conf:ro" nats:2.10-alpine -c /nkey.conf
-          docker run -d --name n-tls -p 54226:4222 -v /tmp/natstls:/certs:ro nats:2.10-alpine \
+          docker run -d --name n-tls -p 14226:4222 -v /tmp/natstls:/certs:ro nats:2.10-alpine \
             --tls --tlscert /certs/server.crt --tlskey /certs/server.key
-          for port in 54222 54223 54224 54225 54226; do
+          for port in 14222 14223 14224 14225 14226; do
             ok=0
             for i in $(seq 60); do
               if (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null; then ok=1; break; fi
@@ -474,11 +476,11 @@ jobs:
 
       - name: Live test
         env:
-          NATS_URL: nats://127.0.0.1:54222
-          NATS_USERPASS_URL: nats://alice:s3cret@127.0.0.1:54223
-          NATS_TOKEN_URL: nats://tok123@127.0.0.1:54224
-          NATS_NKEY_URL: nats://127.0.0.1:54225
-          NATS_TLS_URL: tls://localhost:54226
+          NATS_URL: nats://127.0.0.1:14222
+          NATS_USERPASS_URL: nats://alice:s3cret@127.0.0.1:14223
+          NATS_TOKEN_URL: nats://tok123@127.0.0.1:14224
+          NATS_NKEY_URL: nats://127.0.0.1:14225
+          NATS_TLS_URL: tls://localhost:14226
           NATS_TLS_CA: /tmp/natstls/ca.crt
         run: ./slangc tests/live/nats/main.sl --run
 
