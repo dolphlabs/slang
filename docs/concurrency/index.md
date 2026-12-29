@@ -208,7 +208,7 @@ tasks, not a type system that forbids sharing mutable state. Passing
 a struct, list, or map into a spawned task and mutating it from more
 than one task concurrently is exactly as unsafe as it is in Go or
 Java: nothing currently stops you, so don't — `mutex` is there when
-you need it. `join_wait` waits for one spawned task.
+you need it, and `--warn-races` points out the common mistakes. `join_wait` waits for one spawned task.
 `proc.active_tasks()` (see the `proc` section) is the aggregate count
 of everything currently in flight,
 useful for draining on shutdown but not for waiting on one task in

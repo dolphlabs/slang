@@ -2782,7 +2782,7 @@ tasks, not a type system that forbids sharing mutable state. Passing
 a struct, list, or map into a spawned task and mutating it from more
 than one task concurrently is exactly as unsafe as it is in Go or
 Java: nothing currently stops you, so don't — `mutex` is there when
-you need it. `join_wait` waits for one spawned task.
+you need it, and `--warn-races` points out the common mistakes. `join_wait` waits for one spawned task.
 `proc.active_tasks()` (see the `proc` section) is the aggregate count
 of everything currently in flight,
 useful for draining on shutdown but not for waiting on one task in
@@ -2881,7 +2881,7 @@ production binaries without wiring together external toolchains.
 |---|---|---|
 | Compiler, deps & docs | Compile to C/native binary, fetch `pkg` pins, query stdlib signatures, JSON diagnostics | `slangc` (`new`, `get`, `doc`, `--run`, `--dev`, `--json`) |
 | Test runner | Package-level task-isolated tests with filtering and verbose timing | `slangc test` (`-v`, `--run <pat>`, `--keep`) |
-| Data-race detector | ThreadSanitizer across M:N `spawn` tasks and OS workers | `slangc test --race`, `slangc --race`, `SLANG_RACE=1` |
+| Data-race detector | ThreadSanitizer across M:N `spawn` tasks and OS workers | `slangc test --race`, `slangc --race`, `SLANG_RACE=1`; `--warn-races` at compile time |
 | Profiler & task dumps | Live green-task snapshot (`SIGQUIT`), 100 Hz CPU profiler, sampled allocation/heap profiler, `/debug/pprof/` text handler | `import "runtime"`, `kill -QUIT <pid>` |
 | Runtime & memory checks | Leak check at exit, scheduler stats, worker count and time slice | `--mem-verify`, `SLANG_SCHED_STAT`, `SLANG_WORKERS`, `SLANG_PREEMPT_QUANTUM_MS` |
 | Language server & formatter | Diagnostics, hover, goto-definition, completion, inlay hints, semantic tokens, deterministic formatting | [`slanganalyser`](https://github.com/dolphlabs/slang-analyser) (`slang.project`) |
@@ -2946,6 +2946,52 @@ fn test_concurrent_handoff() {
     assert((chan_recv(ch) ?? 0) + (chan_recv(ch) ?? 0) == 2);
 }
 ```
+
+### Race warnings
+
+`--race` finds a race that happens while the program runs. `--warn-races`
+looks at the source instead, and warns where nothing keeps two tasks apart:
+
+```sh
+slangc main.sl --warn-races
+slangc test --warn-races
+```
+
+```slang
+gc struct Store { items: map[str]int, lock: mutex }
+
+fn put(s: Store, k: str, v: int) {
+    mutex_lock(s.lock);
+    defer mutex_unlock(s.lock);
+    s.items[k] = v;
+}
+fn size(s: Store) -> int {
+    return len(s.items);
+}
+```
+
+```text
+store.sl:9: warning: 'items' is read without 'lock', which is held where it is written at line 6; another task may be using it
+```
+
+It warns when:
+
+- a field that is written with its struct's `mutex` held is used without it.
+  Reading a number or a `bool` that way is allowed.
+- a list, map or `gc struct` goes to a task that changes it with no mutex
+  held, and another task, or the function that started the task, uses it
+  too before it waits (`join_wait`, `chan_recv`, `select`).
+
+If a use is meant, say why on its line:
+
+```slang
+return len(s.items);   // unguarded: only the debug page shows it
+```
+
+It is off by default, does not stop the build, and leaves out the standard
+library (`--warn-races=all` includes it). **No warning does not mean no
+race**: it does not follow a value through a channel, a function value or
+another object, so keep testing with `--race`.
 
 ### Profiling & live task dumps (`pprof` & `SIGQUIT`)
 
@@ -9702,7 +9748,8 @@ slang is built and maintained by **Dolphlabs** (Dolph Tech Limited) — https://
   per-task failure isolation. References cannot leave their task, but
   nothing checks what tasks share. Mutating a shared struct/list/map from
   more than one task is on you, same as Go or Java — `mutex` is available
-  for it, but nothing makes you reach for one.
+  for it. `--warn-races` and `--race` find some of the places that need
+  one, not all.
 - Under `--race` a task cannot recurse much past 65,000 frames:
   ThreadSanitizer keeps each thread's call stack in a fixed buffer of
   65,536 entries and overruns it silently. Other builds grow the stack
