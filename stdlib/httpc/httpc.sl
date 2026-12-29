@@ -385,19 +385,24 @@ fn env_first(a: str, b: str) -> str {
 }
 
 fn resolve_proxy(c: Client, u: Url) -> result[ProxySpec, str] {
-    if c.proxy_mode == PROXY_NONE {
+    // set_proxy, set_no_proxy and disable_proxy may run in another task.
+    mutex_lock(c.lock);
+    let mode = c.proxy_mode;
+    let np = c.no_proxy;
+    let explicit = c.proxy_url;
+    mutex_unlock(c.lock);
+    if mode == PROXY_NONE {
         return ok(no_proxy());
     }
-    let np = c.no_proxy;
-    if np == "" && c.proxy_mode == PROXY_ENV {
+    if np == "" && mode == PROXY_ENV {
         np = env_first("no_proxy", "NO_PROXY");
     }
     if np != "" && no_proxy_matches(u.host, u.port, np) {
         return ok(no_proxy());
     }
     let raw = "";
-    if c.proxy_mode == PROXY_EXPLICIT {
-        raw = c.proxy_url;
+    if mode == PROXY_EXPLICIT {
+        raw = explicit;
     } else if u.scheme == "http" {
         raw = env_first("http_proxy", "HTTP_PROXY");
     } else {
