@@ -22,7 +22,7 @@ tests=${RACE_TESTS:-"
     rc_sync_objects rc_join_dropped join_many_waiters rc_orc_cycles rc_orc_list_held rc_traced_stores rc_orc_shared_root rc_leak_paths rc_panic_unwind rc_panic_unwind_slots
     rc_shared_cycle_objects rc_shared_cycle_context rc_shared_cycle_chan
     rc_shared_cycle_join rc_shared_cycle_stress
-    httpc_reverse_proxy httpc_proxy_change http2_unified_tls tls_ctx_free
+    httpc_reverse_proxy httpc_proxy_change pg_shared_conn http2_unified_tls tls_ctx_free
     chan_recv_promoted
     spawn_call_args spawn_churn spawn_fn_values spawn_isolation
     spawn_join_local spawn_join_marking

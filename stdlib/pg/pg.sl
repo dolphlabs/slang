@@ -83,8 +83,9 @@ pub gc struct Config {
     statement_cache: int,
     // The TLS context, created on first use and shared by every
     // connection made from this Config -- loading a trust store per
-    // connection costs milliseconds.
+    // connection costs milliseconds. tls_lock guards it.
     tls_ctx: rawptr,
+    tls_lock: mutex,
 }
 
 gc struct Transport {
@@ -544,7 +545,7 @@ pub fn parse_url(url: str) -> result[Config, str] {
                        password: password, database: database,
                        sslmode: sslmode, ca_path: ca_path,
                        application_name: app, statement_cache: stmt_cache,
-                       tls_ctx: nullptr });
+                       tls_ctx: nullptr, tls_lock: make_mutex() });
 }
 
 // ---- transport -------------------------------------------------------
@@ -569,6 +570,21 @@ fn tr_close(t: Transport) {
         return;
     }
     net.tls_close(t.ssl);
+}
+
+// The TLS context of a Config, made under its lock so that tasks connecting
+// for the first time at once share one. Nothing waits on the network here.
+fn tls_ctx_of(cfg: Config) -> result[rawptr, str] {
+    mutex_lock(cfg.tls_lock);
+    defer mutex_unlock(cfg.tls_lock);
+    if cfg.tls_ctx == nullptr {
+        let cr = net.tls_client_ctx(cfg.ca_path);
+        guard let ctx = cr else let e = err_of(cr) {
+            return err(e);
+        }
+        cfg.tls_ctx = ctx;
+    }
+    return ok(cfg.tls_ctx);
 }
 
 // Dial, and negotiate TLS in-band if the Config asks for it: an 8-byte
@@ -626,15 +642,12 @@ fn open_transport(cfg: Config, deadline: until) -> result[Transport, str] {
         return err("unexpected reply to SSLRequest; is this a Postgres server?");
     }
 
-    if cfg.tls_ctx == nullptr {
-        let cr = net.tls_client_ctx(cfg.ca_path);
-        guard let ctx = cr else let e = err_of(cr) {
-            net.close(fd);
-            return err("tls context: " + e);
-        }
-        cfg.tls_ctx = ctx;
+    let cr = tls_ctx_of(cfg);
+    guard let ctx = cr else let e = err_of(cr) {
+        net.close(fd);
+        return err("tls context: " + e);
     }
-    let ur = net.tls_upgrade_until(fd, cfg.host, cfg.tls_ctx, deadline);
+    let ur = net.tls_upgrade_until(fd, cfg.host, ctx, deadline);
     guard let ssl = ur else let e = err_of(ur) {
         net.close(fd);
         if e == "timeout" {
@@ -1146,10 +1159,13 @@ pub fn in_transaction(c: Conn) -> bool {
 // A server setting reported at startup or after SET: "server_version",
 // "TimeZone", "standard_conforming_strings", ...
 pub fn server_param(c: Conn, name: str) -> opt[str] {
+    let v: opt[str] = none;
+    mutex_lock(c.lock);
     if has(c.params, name) {
-        return some(c.params[name]);
+        v = some(c.params[name]);
     }
-    return none;
+    mutex_unlock(c.lock);
+    return v;
 }
 
 fn check_usable(c: Conn, deadline: until) -> result[bool, str] {
@@ -2052,9 +2068,10 @@ pub fn next_row(c: Conn, rows: Rows, deadline: until) -> result[bool, str] {
     }
     rows.done = true;
     c.mode = 0;
+    let se = c.server_err;
     mutex_unlock(c.lock);
-    if c.server_err != "" {
-        return err(c.server_err);
+    if se != "" {
+        return err(se);
     }
     return ok(false);
 }
@@ -2143,9 +2160,10 @@ fn copy_start(c: Conn, sql: str, want: int, deadline: until)
     }
     if ev == EV_READY {
         // already over: a statement that failed, or ran without COPY
+        let se = c.server_err;
         mutex_unlock(c.lock);
-        if c.server_err != "" {
-            return err(c.server_err);
+        if se != "" {
+            return err(se);
         }
         return err(wrong);
     }
@@ -2287,9 +2305,10 @@ pub fn copy_out_next(c: Conn, deadline: until) -> result[opt[bytes], str] {
         return err(fe);
     }
     c.mode = 0;
+    let se = c.server_err;
     mutex_unlock(c.lock);
-    if c.server_err != "" {
-        return err(c.server_err);
+    if se != "" {
+        return err(se);
     }
     let none_left: opt[bytes] = none;
     return ok(none_left);
