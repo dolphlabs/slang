@@ -177,9 +177,20 @@ pub fn dial_with(url: str, o: Options, deadline: until) -> result[Conn, str] {
     } else {
         let cr = net.tls_client_ctx(o.ca_path);
         guard let ctx = cr else let e = err_of(cr) { return err("websocket: tls context: " + e); }
-        let tr = net.tls_dial_until(u.host, u.port, ctx, deadline);
+        // Dialled and upgraded in two steps to know the socket, which
+        // finish needs to wake a reader.
+        let dr = net.dial_until(u.host, u.port, deadline);
+        guard let fd = dr else let e = err_of(dr) {
+            net.tls_ctx_free(ctx);
+            return err("websocket: tls dial " + u.host + ": " + e);
+        }
+        let tr = net.tls_upgrade_until(fd, u.host, ctx, deadline);
         net.tls_ctx_free(ctx); // the connection holds its own reference
-        guard let ssl = tr else let e = err_of(tr) { return err("websocket: tls dial " + u.host + ": " + e); }
+        guard let ssl = tr else let e = err_of(tr) {
+            net.close(fd);
+            return err("websocket: tls dial " + u.host + ": " + e);
+        }
+        c.fd = fd;
         c.ssl = ssl;
     }
     let hr = handshake(c, u, deadline);
@@ -523,10 +534,17 @@ fn send_raw(c: Conn, b: bytes, deadline: until) -> result[i32, str] {
     return net.send_until(c.fd, b, deadline);
 }
 
+// Frees the socket and its TLS session, once no write is in progress.
+// Called once per connection, never while a task is reading from it: see
+// finish and stop_reading. net.tls_close closes the socket too, so the
+// fd is not closed again.
 fn close_transport(c: Conn) {
+    mutex_lock(c.wlock);
+    defer mutex_unlock(c.wlock);
     if c.ssl != nullptr {
         net.tls_close(c.ssl);
         c.ssl = nullptr;
+        c.fd = -1;
     }
     if c.fd >= 0 {
         net.close(c.fd);
@@ -702,10 +720,21 @@ pub fn recv(c: Conn, deadline: until) -> result[opt[Message], str] {
     c.reading = true;
     mutex_unlock(c.slock);
     let r = read_message(c, deadline);
+    stop_reading(c);
+    return r;
+}
+
+// Ends this task's turn as the reader. If the connection was closed
+// meanwhile, by this task or another, the transport is this task's to
+// free.
+fn stop_reading(c: Conn) {
     mutex_lock(c.slock);
     c.reading = false;
+    let closed = c.state == ST_CLOSED;
     mutex_unlock(c.slock);
-    return r;
+    if closed {
+        close_transport(c);
+    }
 }
 
 // The text of a text message. A str cannot hold a zero byte, so each
@@ -1073,7 +1102,11 @@ fn protocol_error(c: Conn, code: int, what: str) -> result[opt[Frame], str] {
     return err(why);
 }
 
-// Closes the socket and records why; later calls report it.
+// Closes the connection and records why; later calls report it. A task
+// that is reading is woken and frees the transport as it leaves
+// (stop_reading): freeing it here could free the TLS session while that
+// task is inside a read on it. Only the read side is shut, so TLS can
+// still say goodbye.
 fn finish(c: Conn, why: str) {
     mutex_lock(c.slock);
     if c.state == ST_CLOSED {
@@ -1082,10 +1115,15 @@ fn finish(c: Conn, why: str) {
     }
     c.state = ST_CLOSED;
     c.why = why;
+    let reading = c.reading;
+    if reading && c.fd >= 0 {
+        // an error means the server has hung up: the reader is awake
+        let _ = net.shutdown(c.fd, "read");
+    }
     mutex_unlock(c.slock);
-    mutex_lock(c.wlock);
-    close_transport(c);
-    mutex_unlock(c.wlock);
+    if !reading {
+        close_transport(c);
+    }
 }
 
 fn fail_now(c: Conn, why: str) {
@@ -1131,6 +1169,7 @@ pub fn close(c: Conn, code: int, reason: str, deadline: until) -> result[bool, s
     guard let _w = wr else let e = err_of(wr) {
         if !someone_reading {
             finish(c, "websocket: closed");
+            stop_reading(c);
         }
         return err(e);
     }
@@ -1152,10 +1191,8 @@ pub fn close(c: Conn, code: int, reason: str, deadline: until) -> result[bool, s
             break;
         }
     }
-    mutex_lock(c.slock);
-    c.reading = false;
-    mutex_unlock(c.slock);
     finish(c, "websocket: closed");
+    stop_reading(c);
     if result_why != "" && !strings.has_prefix(result_why, "websocket: protocol error") {
         return err("websocket: close: " + result_why);
     }
