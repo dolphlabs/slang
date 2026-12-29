@@ -6309,7 +6309,7 @@
           "sig": "fn header(r: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 842
+          "line": 847
         },
         {
           "name": "Client",
@@ -6317,7 +6317,7 @@
           "sig": "gc struct Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1281
+          "line": 1286
         },
         {
           "name": "new_client",
@@ -6325,7 +6325,7 @@
           "sig": "fn new_client() -> Client",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1307
+          "line": 1312
         },
         {
           "name": "enable_http2",
@@ -6333,7 +6333,7 @@
           "sig": "fn enable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1319
+          "line": 1324
         },
         {
           "name": "disable_http2",
@@ -6341,7 +6341,7 @@
           "sig": "fn disable_http2(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1325
+          "line": 1330
         },
         {
           "name": "set_proxy",
@@ -6349,7 +6349,7 @@
           "sig": "fn set_proxy(c: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1331
+          "line": 1336
         },
         {
           "name": "set_no_proxy",
@@ -6357,7 +6357,7 @@
           "sig": "fn set_no_proxy(c: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1344
+          "line": 1349
         },
         {
           "name": "disable_proxy",
@@ -6365,7 +6365,7 @@
           "sig": "fn disable_proxy(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1350
+          "line": 1355
         },
         {
           "name": "h2_count",
@@ -6373,7 +6373,7 @@
           "sig": "fn h2_count(c: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1357
+          "line": 1362
         },
         {
           "name": "StreamResponse",
@@ -6381,7 +6381,7 @@
           "sig": "gc struct StreamResponse",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1626
+          "line": 1631
         },
         {
           "name": "stream_header",
@@ -6389,7 +6389,7 @@
           "sig": "fn stream_header(sr: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1671
+          "line": 1676
         },
         {
           "name": "stream_close",
@@ -6397,7 +6397,7 @@
           "sig": "fn stream_close(sr: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1679
+          "line": 1684
         },
         {
           "name": "stream_read",
@@ -6405,7 +6405,7 @@
           "sig": "fn stream_read(sr: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1698
+          "line": 1703
         },
         {
           "name": "stream_read_all",
@@ -6413,7 +6413,7 @@
           "sig": "fn stream_read_all(sr: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 1878
+          "line": 1883
         },
         {
           "name": "Cookie",
@@ -6421,7 +6421,7 @@
           "sig": "gc struct Cookie",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2281
+          "line": 2286
         },
         {
           "name": "enable_cookies",
@@ -6429,7 +6429,7 @@
           "sig": "fn enable_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2300
+          "line": 2305
         },
         {
           "name": "clear_cookies",
@@ -6437,7 +6437,7 @@
           "sig": "fn clear_cookies(c: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2306
+          "line": 2311
         },
         {
           "name": "parse_cookie_date",
@@ -6445,7 +6445,7 @@
           "sig": "fn parse_cookie_date(s: str) -> int",
           "doc": "Unix nanoseconds, or -1 when the string is not a cookie date.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2512
+          "line": 2517
         },
         {
           "name": "set_cookie",
@@ -6453,7 +6453,7 @@
           "sig": "fn set_cookie(c: Client, url: str, line: str)",
           "doc": "Record a Set-Cookie line as if `url` had sent it, under exactly the rules a real response gets -- the same function does both. For a program restoring a session it saved, or seeding a jar for a test. Has no effect unless enable_cookies was called, the same as a response would not.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2800
+          "line": 2805
         },
         {
           "name": "cookies",
@@ -6461,7 +6461,7 @@
           "sig": "fn cookies(c: Client, url: str) -> [Cookie]",
           "doc": "What the jar would send to `url` right now. For inspection and tests; a request does this itself.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2875
+          "line": 2880
         },
         {
           "name": "new_request",
@@ -6469,7 +6469,7 @@
           "sig": "fn new_request(method: str, url: str) -> Request",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2900
+          "line": 2905
         },
         {
           "name": "set_body_stream",
@@ -6477,7 +6477,7 @@
           "sig": "fn set_body_stream(req: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 2907
+          "line": 2912
         },
         {
           "name": "client_send",
@@ -6485,7 +6485,7 @@
           "sig": "fn client_send(c: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3105
+          "line": 3110
         },
         {
           "name": "client_get",
@@ -6493,7 +6493,7 @@
           "sig": "fn client_get(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3110
+          "line": 3115
         },
         {
           "name": "client_head",
@@ -6501,7 +6501,7 @@
           "sig": "fn client_head(c: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3115
+          "line": 3120
         },
         {
           "name": "client_open",
@@ -6509,7 +6509,7 @@
           "sig": "fn client_open(c: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3120
+          "line": 3125
         },
         {
           "name": "client_post",
@@ -6517,7 +6517,7 @@
           "sig": "fn client_post(c: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3125
+          "line": 3130
         },
         {
           "name": "idle_count",
@@ -6525,7 +6525,7 @@
           "sig": "fn idle_count(c: Client) -> int",
           "doc": "How many connections are idle in the pool right now. With dials and reuses, the third number that makes the pool's behaviour checkable rather than asserted -- and the only one that shows a reuse DECISION before the server's own close can mask it.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3137
+          "line": 3142
         },
         {
           "name": "close_idle",
@@ -6533,7 +6533,7 @@
           "sig": "fn close_idle(c: Client)",
           "doc": "Close every idle connection now. A long-lived service does not need this -- idle_timeout reaps them -- but a program about to exit, or a test counting connections, does.",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3147
+          "line": 3152
         },
         {
           "name": "open",
@@ -6541,7 +6541,7 @@
           "sig": "fn open(req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3175
+          "line": 3180
         },
         {
           "name": "send",
@@ -6549,7 +6549,7 @@
           "sig": "fn send(req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3179
+          "line": 3184
         },
         {
           "name": "get",
@@ -6557,7 +6557,7 @@
           "sig": "fn get(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3183
+          "line": 3188
         },
         {
           "name": "head",
@@ -6565,7 +6565,7 @@
           "sig": "fn head(url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3187
+          "line": 3192
         },
         {
           "name": "post",
@@ -6573,7 +6573,7 @@
           "sig": "fn post(url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3191
+          "line": 3196
         },
         {
           "name": "Request.set_body_stream",
@@ -6581,7 +6581,7 @@
           "sig": "fn set_body_stream(self: Request, ch: chan[bytes], content_length: int)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3208
+          "line": 3213
         },
         {
           "name": "Client.send",
@@ -6589,7 +6589,7 @@
           "sig": "fn send(self: Client, req: Request, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3214
+          "line": 3219
         },
         {
           "name": "Client.open",
@@ -6597,7 +6597,7 @@
           "sig": "fn open(self: Client, req: Request, deadline: until) -> result[StreamResponse, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3219
+          "line": 3224
         },
         {
           "name": "Client.get",
@@ -6605,7 +6605,7 @@
           "sig": "fn get(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3224
+          "line": 3229
         },
         {
           "name": "Client.head",
@@ -6613,7 +6613,7 @@
           "sig": "fn head(self: Client, url: str, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3229
+          "line": 3234
         },
         {
           "name": "Client.post",
@@ -6621,7 +6621,7 @@
           "sig": "fn post(self: Client, url: str, content_type: str, body: bytes, deadline: until) -> result[Response, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3234
+          "line": 3239
         },
         {
           "name": "Client.idle_count",
@@ -6629,7 +6629,7 @@
           "sig": "fn idle_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3239
+          "line": 3244
         },
         {
           "name": "Client.h2_count",
@@ -6637,7 +6637,7 @@
           "sig": "fn h2_count(self: Client) -> int",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3243
+          "line": 3248
         },
         {
           "name": "Client.enable_http2",
@@ -6645,7 +6645,7 @@
           "sig": "fn enable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3247
+          "line": 3252
         },
         {
           "name": "Client.disable_http2",
@@ -6653,7 +6653,7 @@
           "sig": "fn disable_http2(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3251
+          "line": 3256
         },
         {
           "name": "Client.set_proxy",
@@ -6661,7 +6661,7 @@
           "sig": "fn set_proxy(self: Client, proxy_url: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3255
+          "line": 3260
         },
         {
           "name": "Client.set_no_proxy",
@@ -6669,7 +6669,7 @@
           "sig": "fn set_no_proxy(self: Client, no_proxy_list: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3259
+          "line": 3264
         },
         {
           "name": "Client.disable_proxy",
@@ -6677,7 +6677,7 @@
           "sig": "fn disable_proxy(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3263
+          "line": 3268
         },
         {
           "name": "Client.close_idle",
@@ -6685,7 +6685,7 @@
           "sig": "fn close_idle(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3267
+          "line": 3272
         },
         {
           "name": "Client.enable_cookies",
@@ -6693,7 +6693,7 @@
           "sig": "fn enable_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3271
+          "line": 3276
         },
         {
           "name": "Client.clear_cookies",
@@ -6701,7 +6701,7 @@
           "sig": "fn clear_cookies(self: Client)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3275
+          "line": 3280
         },
         {
           "name": "Client.set_cookie",
@@ -6709,7 +6709,7 @@
           "sig": "fn set_cookie(self: Client, url: str, line: str)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3279
+          "line": 3284
         },
         {
           "name": "Client.cookies",
@@ -6717,7 +6717,7 @@
           "sig": "fn cookies(self: Client, url: str) -> [Cookie]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3283
+          "line": 3288
         },
         {
           "name": "Response.header",
@@ -6725,7 +6725,7 @@
           "sig": "fn header(self: Response, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3289
+          "line": 3294
         },
         {
           "name": "StreamResponse.read",
@@ -6733,7 +6733,7 @@
           "sig": "fn read(self: StreamResponse, deadline: until) -> result[opt[bytes], str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3295
+          "line": 3300
         },
         {
           "name": "StreamResponse.read_all",
@@ -6741,7 +6741,7 @@
           "sig": "fn read_all(self: StreamResponse, max_bytes: int, deadline: until) -> result[bytes, str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3300
+          "line": 3305
         },
         {
           "name": "StreamResponse.close",
@@ -6749,7 +6749,7 @@
           "sig": "fn close(self: StreamResponse)",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3305
+          "line": 3310
         },
         {
           "name": "StreamResponse.header",
@@ -6757,7 +6757,7 @@
           "sig": "fn header(self: StreamResponse, name: str) -> opt[str]",
           "doc": "",
           "file": "stdlib/httpc/httpc.sl",
-          "line": 3309
+          "line": 3314
         },
         {
           "name": "ReverseProxy",
