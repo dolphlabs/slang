@@ -1708,8 +1708,9 @@ SL_API char *sl_str_concat(const char *a, const char *b) {
 }
 
 /* The digits of an integer, written here: snprintf took three times as long
- * as everything else in to_str. */
-static char *sl_str_from_digits(unsigned long long u, int neg) {
+ * as everything else in to_str. Not inlined: every caller's frame would hold
+ * the buffer. */
+static __attribute__((noinline)) char *sl_str_from_digits(unsigned long long u, int neg) {
     char buf[21]; /* a sign and 20 digits */
     size_t at = sizeof(buf);
     do {
