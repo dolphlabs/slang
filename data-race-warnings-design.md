@@ -1,6 +1,6 @@
 # Data race warnings
 
-Status: **proposed**, 2026-12-29. Nothing here is built.
+Status: accepted, 2026-12-29. Nothing here is built yet.
 
 The compiler should warn when two tasks can use the same value and nothing
 keeps them apart. Today it says nothing, and the README tells you to be
@@ -118,12 +118,11 @@ So it is built in this order:
 standard library gives none; the bar in step 2 is met; and compiling the
 largest program takes at most 2% longer.
 
-## To decide
+## Decided
 
-1. **Warning or error?** Proposed: a warning. The compiler cannot be sure, and
-   an error would stop programs that work.
-2. **How to say "this is fine".** Proposed: a comment on the line,
-   `// unguarded: <why>`, so the reason stays in the code. The alternative is
-   only a flag that turns all of these warnings off.
-3. **Whose code?** Proposed: the program and its packages, but not the
-   standard library, which the user cannot change and our CI covers.
+1. **It is a warning, not an error.** The compiler cannot be sure, and an error
+   would stop programs that work.
+2. **A comment on the line, `// unguarded: <why>`, silences it**, so the reason
+   stays in the code.
+3. **The program and its packages are checked**, but not the standard library,
+   which the user cannot change. CI checks that.
