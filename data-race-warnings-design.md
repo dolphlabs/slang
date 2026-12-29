@@ -1,6 +1,7 @@
 # Data race warnings
 
-Status: accepted, 2026-12-29. Nothing here is built yet.
+Status: accepted, 2026-12-29. Step 1 of [the order](#how-we-know-it-is-good-enough)
+is built: `src/codegen/race.c`, behind `--warn-races`.
 
 The compiler should warn when two tasks can use the same value and nothing
 keeps them apart. Today it says nothing, and the README tells you to be
@@ -57,6 +58,10 @@ It does not warn when:
 - the read is of a number or a `bool`. `if c.closed` before taking the lock is
   common, and it cannot corrupt memory
 - the struct has two mutexes, so which one guards the field is not known
+- it is a number or a `bool`, and it is written without the lock more than
+  half as often as with it. A connection that one task uses at a time looks
+  like that: its lock is there to close it
+- the function started the tasks itself and has waited since
 
 ### Rule 2: shared with no lock at all
 
@@ -70,6 +75,9 @@ and one of these is also true:
 ```
 main.sl:7: warning: 'm' goes to several tasks, and 'add' changes it at main.sl:2 without a lock
 ```
+
+It says nothing about a store to a list's element, since tasks often fill one
+part each, or about setting a flag to a constant.
 
 This catches all three programs in the table. Rule 1 catches `set_proxy`.
 
@@ -113,6 +121,35 @@ So it is built in this order:
 2. Turn it on by default only if at least 9 in 10 are real problems. If not,
    narrow the rules first, or leave it behind the flag.
 3. Fix what it finds in the standard library, and make CI fail on new ones.
+
+### What step 1 found
+
+Every package of the standard library, its tests and benchmarks (442
+programs), and 77 programs of the other slang repos gave 23 warnings. I read
+each one:
+
+| | warnings |
+|---|---:|
+| a race, on a `str`, map or other object | 14 |
+| a race on a number or a value set once at the start, with little effect | 6 |
+| a race that a test makes on purpose | 1 |
+| wrong | 2 |
+
+- Real: `httpc` proxy settings; `pg.parameter` and three reads of a
+  connection's last error; `pg` making a TLS context twice; `kafka`'s pending
+  error and transaction error; `mongo` changing a pool's settings as it
+  connects.
+- Little effect: a logger's channel that `start` sets once (4), the size that
+  `Hub.add` returns (both `zokor`), and a stream number in `http3`.
+- Wrong, both in `zokor`: a socket's close reason, read after receiving the
+  message that was sent once it was set, and its end reason, read once
+  nothing can change it any more.
+- Only the `httpc` one was made to fail. The others were judged by reading.
+
+So 21 of 23 are races, and 14 of 23 are ones worth fixing for their own sake.
+Whether that meets step 2 is still to be decided.
+
+The pass adds 1.6% to building the largest program (0.2 s of 12.4 s).
 
 **Done when:** the programs above and the old `httpc` each give a warning; the
 standard library gives none; the bar in step 2 is met; and compiling the

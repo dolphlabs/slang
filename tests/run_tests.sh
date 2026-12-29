@@ -1919,6 +1919,32 @@ fi
 echo "--- thread-local access ---"
 python3 tests/tls_lint.py || fail=1
 
+# --warn-races: every line of the fixture that says "// warns", and no other;
+# nothing without the flag; the standard library only with =all.
+echo "--- race warnings ---"
+rw=tests/race_warnings
+rw_bad=0
+./slangc $rw/main.sl --warn-races -o /tmp/sl_rw.$$ >/dev/null 2>/tmp/sl_rw.$$.err
+diff -u $rw/expected_warnings.txt /tmp/sl_rw.$$.err || rw_bad=1
+rw_want=$(grep -nE '// (warns|unguarded:)$' $rw/main.sl | cut -d: -f1)
+[ "$rw_want" = "$(cut -d: -f2 /tmp/sl_rw.$$.err)" ] || rw_bad=1
+./slangc $rw/main.sl -o /tmp/sl_rw.$$ 2>&1 | grep 'warning:' && rw_bad=1
+./slangc $rw/main.sl --warn-races --json -o /tmp/sl_rw.$$ 2>&1 >/dev/null |
+    python3 -c '
+import json, sys
+got = [json.loads(l) for l in sys.stdin if l.startswith("{")]
+want = open(sys.argv[1]).read().splitlines()
+assert ["%s:%d: %s: %s" % (g["file"], g["line"], g["severity"], g["message"])
+        for g in got] == want
+' $rw/expected_warnings.txt || rw_bad=1
+rm -f /tmp/sl_rw.$$ /tmp/sl_rw.$$.*
+if [ "$rw_bad" -ne 0 ]; then
+    echo "FAIL race warnings"
+    fail=1
+else
+    echo "PASS race warnings"
+fi
+
 echo "--- compiler diagnostics ---"
 dg_bad=0
 dg=tests/fail_diagnostics

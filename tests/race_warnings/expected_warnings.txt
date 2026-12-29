@@ -1,0 +1,12 @@
+tests/race_warnings/main.sl:31: warning: 'items' is read without 'lock', which is held where it is written at line 12; another task may be using it
+tests/race_warnings/main.sl:35: warning: 'title' is read without 'lock', which is held where it is written at line 14; another task may be using it
+tests/race_warnings/main.sl:39: warning: 'names' is written without 'lock', which is held where it is written at line 13; another task may be using it
+tests/race_warnings/main.sl:46: warning: 'names' is read without 'lock', which is held where it is written at line 13; another task may be using it
+tests/race_warnings/main.sl:51: warning: 'items' is read without 'lock', which is held where it is written at line 12; another task may be using it
+tests/race_warnings/main.sl:58: warning: 'items' is read without 'lock', which is held where it is written at line 12; another task may be using it
+tests/race_warnings/main.sl:64: warning: 'n' is written without 'lock', which is held where it is written at line 15; another task may be using it
+tests/race_warnings/main.sl:68: warning: 'items' is read without 'lock', which is held where it is written at line 12; another task may be using it
+tests/race_warnings/main.sl:164: warning: 'm' goes to several tasks, and 'add' changes it at line 152 without a mutex
+tests/race_warnings/main.sl:170: warning: 'c' goes to several tasks, and 'note_deep' changes it at line 153 without a mutex
+tests/race_warnings/main.sl:176: warning: 'm' is used here while the task 'add', started on line 175, may be changing it at line 152 without a mutex
+tests/race_warnings/main.sl:182: warning: 'm' is changed here while the task 'show_n', started on line 181, may be using it; neither holds a mutex

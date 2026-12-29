@@ -25,6 +25,10 @@ void diag_report(const char *file, int line, const char *fmt, ...)
 void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
                   const char *suffix);
 
+/* The same with severity "warning"; not counted as an error. */
+void diag_warn(const char *file, int line, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
 /* How many errors have been reported so far. */
 int diag_count(void);
 

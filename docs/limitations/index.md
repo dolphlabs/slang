@@ -33,7 +33,8 @@
   per-task failure isolation. References cannot leave their task, but
   nothing checks what tasks share. Mutating a shared struct/list/map from
   more than one task is on you, same as Go or Java — `mutex` is available
-  for it, but nothing makes you reach for one.
+  for it. `--warn-races` and `--race` find some of the places that need
+  one, not all.
 - Under `--race` a task cannot recurse much past 65,000 frames:
   ThreadSanitizer keeps each thread's call stack in a fixed buffer of
   65,536 entries and overruns it silently. Other builds grow the stack

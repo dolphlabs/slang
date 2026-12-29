@@ -63,8 +63,8 @@ static void spell_fixed(char *msg) {
     }
 }
 
-void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
-                  const char *suffix) {
+static void report(const char *severity, const char *file, int line,
+                   const char *fmt, va_list ap, const char *suffix) {
     char msg[4096];
     int n = vsnprintf(msg, sizeof(msg), fmt, ap);
     if (n < 0)
@@ -75,23 +75,35 @@ void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
     }
     spell_fixed(msg);
     const char *shown = display_path(file);
-    diag_n++;
     if (diag_json) {
         fputs("{\"file\":", stderr);
         if (shown)
             json_str(stderr, shown);
         else
             fputs("null", stderr);
-        fprintf(stderr, ",\"line\":%d,\"severity\":\"error\",\"message\":",
-                line);
+        fprintf(stderr, ",\"line\":%d,\"severity\":\"%s\",\"message\":",
+                line, severity);
         json_str(stderr, msg);
         fputs("}\n", stderr);
     } else if (shown) {
-        fprintf(stderr, "%s:%d: error: %s\n", shown, line, msg);
+        fprintf(stderr, "%s:%d: %s: %s\n", shown, line, severity, msg);
     } else {
-        fprintf(stderr, "slang: error at line %d: %s\n", line, msg);
+        fprintf(stderr, "slang: %s at line %d: %s\n", severity, line, msg);
     }
     fflush(stderr);
+}
+
+void diag_vreport(const char *file, int line, const char *fmt, va_list ap,
+                  const char *suffix) {
+    diag_n++;
+    report("error", file, line, fmt, ap, suffix);
+}
+
+void diag_warn(const char *file, int line, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    report("warning", file, line, fmt, ap, NULL);
+    va_end(ap);
 }
 
 void diag_report(const char *file, int line, const char *fmt, ...) {

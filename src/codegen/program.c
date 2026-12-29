@@ -3429,6 +3429,7 @@ static size_t codegen_prepare(CG *cg, Package *pkgs, int npkgs, int main_index) 
     compute_moves(cg, pkgs, npkgs, main_index);
     compute_mir(cg, pkgs, npkgs, main_index);
     compute_borrowck(cg, pkgs, npkgs, main_index);
+    compute_races(cg, main_index);
 
     /* Every instance the program needs was discovered by the dry run, and
      * the passes just above have now walked them all. One appearing later

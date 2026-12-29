@@ -68,6 +68,10 @@ void codegen_set_lib(const char *name);
 const char *codegen_lib(void);
 const char *codegen_lib_header(void);
 
+/* --warn-races: 0 off, 1 the program and its packages, 2 the standard
+ * library too. */
+void codegen_set_warn_races(int level);
+
 void codegen_set_mem_verify(int verify);
 int  codegen_get_mem_verify(void);
 
