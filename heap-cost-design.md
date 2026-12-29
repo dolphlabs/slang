@@ -1,6 +1,8 @@
 # Making short-lived strings and maps cheap
 
-Status: proposed. Nothing here is built; the numbers come from prototypes.
+Status: steps 1 and 2 are built and will be in 0.4.8. The stack (step 3) is
+left for a later release: see "Results", at the end. The sections before it
+are the proposal as it was written, with numbers from prototypes.
 
 ## The question
 
@@ -93,3 +95,44 @@ in the rule is a pointer to a dead stack frame.
   x86_64 and arm64.
 - The five programs are in `bench/`, so that the numbers can be repeated.
 - The full suite, the sanitizer and race runs, and the leak checks pass.
+
+## Results
+
+Measured on 29 December 2026, after both steps. The programs are in
+`bench/alloc`; there `api`, `jsonx`, `log` and `tmpl` are called `orders`,
+`reshape`, `logs` and `page`. CPU time on one worker, best of 6 runs on an
+arm64 Mac and best of 8 on arm64 Linux (GCC 15, in Docker):
+
+| program | Mac 0.4.7 | Mac now | Linux 0.4.7 | Linux now |
+|---|---:|---:|---:|---:|
+| `orders` | 128 ms | 93 ms (-27%) | 152 ms | 113 ms (-26%) |
+| `reshape` | 211 ms | 152 ms (-28%) | 223 ms | 163 ms (-27%) |
+| `words` | 765 ms | 479 ms (-37%) | 716 ms | 427 ms (-40%) |
+| `logs` | 405 ms | 240 ms (-41%) | 441 ms | 246 ms (-44%) |
+| `page` | 364 ms | 261 ms (-28%) | 409 ms | 271 ms (-34%) |
+
+x86_64 was not timed. The test suite passes there.
+
+`words`, `logs` and `page` also make 16 to 17% fewer allocations, from the
+one-block map and the single allocation for a chain of `+`. The other two make
+as many as before, and each costs less.
+
+**What the stack could still save.** The probe counted the strings of up to 32
+bytes that are freed by the function that made them, were never shared, and
+were never owned by a list, a map or a struct. That is the most a safe rule
+could reach. Each costs about 12 ns on the heap and 1 ns on the stack:
+
+| program | such strings | of all allocations | most it could save |
+|---|---:|---:|---:|
+| `orders` | 0.2 M | 8% | 2.4% |
+| `reshape` | 0.3 M | 9% | 2.2% |
+| `words` | 3.4 M | 29% | 7.8% |
+| `logs` | 0.2 M | 3% | 0.9% |
+| `page` | 0.2 M | 5% | 0.9% |
+
+**Decision: not now.** Only `words` is over the 5% line, and those are upper
+limits: the compiler would have to prove every case, and the small buffers are
+not free. In `words` they are the results of `strings.to_lower`, which copies
+even when nothing changes. Returning the same string then would remove the
+allocation instead of moving it, without the risk of a pointer to a dead stack
+frame. Look at that first, then measure again.
