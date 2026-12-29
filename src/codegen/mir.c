@@ -925,26 +925,35 @@ static void lower_stmt(Lower *L, Stmt *s) {
          * exactly once, before any of them can block -- so they are
          * lowered in the CURRENT block, not inside the arm. The arms
          * themselves are mutually exclusive successors, like if/else
-         * with n+1 branches. */
+         * with n+1 branches: a chain of two-way branches with no
+         * condition, since nothing is read to choose. */
         int i;
-        int from = L->cur + 1;
         int join = new_bb(L);
         for (i = 0; i < s->as.select_stmt.ncases; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
             if (sc->guard)
-                lower_rvalue(L, sc->guard);
+                emit_eval(L, lower_rvalue(L, sc->guard), sc->line);
             if (sc->ch)
-                lower_rvalue(L, sc->ch);
+                emit_eval(L, lower_rvalue(L, sc->ch), sc->line);
             if (sc->val)
-                lower_rvalue(L, sc->val);
+                emit_eval(L, lower_rvalue(L, sc->val), sc->line);
         }
+        int head = L->cur;
         int base_n = L->ndefers;
         MirDefer *kept = NULL;
         int nkept = 0;
         for (i = 0; i < s->as.select_stmt.ncases; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
             int arm = new_bb(L);
-            L->fn->blocks[arm].from = from;
+            L->cur = head;
+            if (i + 1 < s->as.select_stmt.ncases || s->as.select_stmt.def) {
+                int next = new_bb(L);
+                emit_if(L, NULL, arm, next, sc->line);
+                head = next;
+            } else {
+                emit_goto(L, arm, sc->line);
+            }
+            L->fn->blocks[arm].select_arm = 1;
             L->cur = arm;
             L->ndefers = base_n;
             var_scope_push(L->cg);
@@ -964,9 +973,8 @@ static void lower_stmt(Lower *L, Stmt *s) {
             emit_goto(L, join, sc->line);
         }
         if (s->as.select_stmt.def) {
-            int d = new_bb(L);
-            L->fn->blocks[d].from = from;
-            L->cur = d;
+            L->fn->blocks[head].select_arm = 1;
+            L->cur = head;
             L->ndefers = base_n;
             var_scope_push(L->cg);
             block_in(L);
@@ -1008,6 +1016,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
                 emit_if(L, cond, body, next, s->line);
                 L->cur = next;
             }
+            int tail = L->cur;
             L->cur = body;
             L->ndefers = base_n;
             push_switch(L, join, base_n);
@@ -1038,6 +1047,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
             pop_loop(L);
             mir_collect_branch_defers(L, join, base_n, &kept, &nkept);
             emit_goto(L, join, s->line);
+            L->cur = tail; /* the next case is tried when this one fails */
         }
         if (s->as.switch_stmt.def) {
             int d = new_bb(L);
@@ -1097,6 +1107,7 @@ static MirRvalue *lower_switch_value(Lower *L, Expr *e) {
             emit_if(L, cond, body, next, e->line);
             L->cur = next;
         }
+        int tail = L->cur;
         L->cur = body;
         push_switch(L, join, L->ndefers);
         int pushed = 0;
@@ -1123,6 +1134,7 @@ static MirRvalue *lower_switch_value(Lower *L, Expr *e) {
         }
         pop_loop(L);
         emit_goto(L, join, e->line);
+        L->cur = tail;
     }
     if (e->as.switch_expr.def) {
         int d = new_bb(L);
@@ -1320,8 +1332,9 @@ static void dump_fn(FILE *out, MirFn *fn) {
             fprintf(out, "goto bb%d\n", bb->term.target);
             break;
         case MT_IF:
-            fputs("if ", out);
-            dump_place(out, bb->term.cond);
+            fputs(bb->term.cond ? "if " : "select", out);
+            if (bb->term.cond)
+                dump_place(out, bb->term.cond);
             fprintf(out, " -> bb%d bb%d\n", bb->term.then_bb, bb->term.else_bb);
             break;
         case MT_RETURN:

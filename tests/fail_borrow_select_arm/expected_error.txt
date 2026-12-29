@@ -1,0 +1,1 @@
+main.sl:8: error: cannot assign to 'xs' because it is borrowed
