@@ -137,7 +137,7 @@ even when nothing changes. Returning the same string then would remove the
 allocation instead of moving it, without the risk of a pointer to a dead stack
 frame. Look at that first, then measure again.
 
-**After 0.4.8.** `to_lower`, `to_upper`, `trim`, `trim_start` and `trim_end`
+**In 0.4.9.** `to_lower`, `to_upper`, `trim`, `trim_start` and `trim_end`
 return the string they were given when there is nothing to change. `words` uses
 22% less CPU than in 0.4.8 (476 ms to 371 ms, arm64 Mac). The other four
 hardly use them and did not change.
