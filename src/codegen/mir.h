@@ -93,7 +93,7 @@ struct MirBlock {
     MirStmt **stmts;
     int nstmts;
     int cap;
-    int from; /* a select's arm: the block it is in, plus 1 */
+    int select_arm; /* where an arm of a select starts */
     MirTerm term;
 };
 

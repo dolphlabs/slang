@@ -90,7 +90,6 @@ struct RFn {
     int *same;     /* per local: the one before it of the same name, or -1 */
     int *ht;       /* the last local of each name, by hash */
     int htmask;
-    int selects;   /* has a select */
     State *in;     /* per block */
     unsigned char *dirty; /* per block: `in` changed since it was walked */
     Evs *evs;      /* per block */
@@ -971,7 +970,6 @@ static void find_aliases(RC *rc, RFn *f) {
         count[i] = 1;
     for (int b = 0; b < fn->nblocks; b++) {
         MirTerm *t = &fn->blocks[b].term;
-        f->selects |= fn->blocks[b].from != 0;
         for (int i = 0; i < fn->blocks[b].nstmts; i++) {
             MirStmt *s = fn->blocks[b].stmts[i];
             if (s->kind != MS_ASSIGN || !s->dest || s->dest->kind != MP_LOCAL)
@@ -1098,7 +1096,9 @@ static void walk_fn(RC *rc, RFn *f) {
             int ns = succs_of(&bb->term, succ);
             for (int k = 0; k < ns; k++) {
                 State out = rc->cur;
-                if (rc->try_tmp && rc->try_lock && bb->term.kind == MT_IF) {
+                if (fn->blocks[succ[k]].select_arm)
+                    out.waited = 1;
+                if (rc->try_tmp && rc->try_lock && bb->term.cond) {
                     char *c = path_of(rc, bb->term.cond);
                     if (c && !strcmp(c, rc->try_tmp) && (k == 0) != rc->try_not) {
                         out = state_copy(&rc->cur);
@@ -1107,15 +1107,6 @@ static void walk_fn(RC *rc, RFn *f) {
                 }
                 if (state_meet(&f->in[succ[k]], &out))
                     more = f->dirty[succ[k]] = 1;
-            }
-            /* a select's arms start from where it was reached */
-            for (int k = b + 1; f->selects && k < fn->nblocks; k++) {
-                if (fn->blocks[k].from != b + 1)
-                    continue;
-                State out = state_copy(&rc->cur);
-                out.waited = 1;
-                if (state_meet(&f->in[k], &out))
-                    more = f->dirty[k] = 1;
             }
         }
         if (pass > 50)
@@ -1126,7 +1117,7 @@ static void walk_fn(RC *rc, RFn *f) {
     for (int b = 0; b < fn->nblocks; b++) {
         if (f->in[b].top)
             continue;
-        if (rc->record && fn->blocks[b].from) {
+        if (rc->record && fn->blocks[b].select_arm) {
             rc->f = f;
             rc->block = b;
             event(rc, EV_WAIT, fn->blocks[b].term.line);
