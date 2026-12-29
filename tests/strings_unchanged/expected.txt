@@ -1,0 +1,19 @@
+[||||]
+[ | |||]
+[ 	
+| 	
+|||]
+[a|A|a|a|a]
+[a|A|A|A|A]
+[ a| A|a|a| a]
+[a |A |a|a |a]
+[ a b | A B |a b|a b | a b]
+[az|AZ|aZ|aZ|aZ]
+[@[`{|@[`{|@[`{|@[`{|@[`{]
+[é À|é À|é À|é À|é À]
+[mixed 123|MIXED 123|MiXeD 123|MiXeD 123|MiXeD 123]
+["word0", "word0", "word1", "word1", "word2", "word2"] 3 word2
+word7
+literalliteralLITERAL
+word42 word42 word42 word42
+bad: 0
