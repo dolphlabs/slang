@@ -124,8 +124,8 @@ So it is built in this order:
 
 ### What step 1 found
 
-Every package of the standard library, its tests and benchmarks (445
-programs), and 84 programs of the other slang repos gave 23 warnings. I read
+Every package of the standard library, its tests and benchmarks (442
+programs), and 77 programs of the other slang repos gave 23 warnings. I read
 each one:
 
 | | warnings |
