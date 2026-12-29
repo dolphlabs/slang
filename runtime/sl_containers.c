@@ -1706,33 +1706,45 @@ SL_API char *sl_str_concat(const char *a, const char *b) {
     return p;
 }
 
-/* sl_str_from_int/_uint/_float's own snprintf
+/* The digits of an integer, written here: snprintf took three times as long
+ * as everything else in to_str. Not inlined: every caller's frame would hold
+ * the buffer. */
+static __attribute__((noinline)) char *sl_str_from_digits(unsigned long long u, int neg) {
+    char buf[21]; /* a sign and 20 digits */
+    size_t at = sizeof(buf);
+    do {
+        buf[--at] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    if (neg)
+        buf[--at] = '-';
+    size_t n = sizeof(buf) - at;
+    char *s = (char *)sl_rc_alloc_uninit(n + 1, SL_TID_RAW, 0);
+    memcpy(s, buf + at, n);
+    s[n] = 0;
+    return s;
+}
+
+SL_API char *sl_str_from_int(long long v) {
+    unsigned long long u = (unsigned long long)v;
+    return sl_str_from_digits(v < 0 ? 0 - u : u, v < 0);
+}
+
+SL_API char *sl_str_from_uint(unsigned long long v) {
+    return sl_str_from_digits(v, 0);
+}
+
+/* sl_str_from_float's own snprintf
  * call (BEFORE sl_strdup, unlike sl_strdup's own internal calls,
  * which sl_alloc's own bracket already covers) is bracketed
  * directly -- snprintf's libc implementation touches locale state
  * behind its own internal, thread-affine os_unfair_lock, exactly
  * the same vulnerability class as malloc/free (found the same way:
- * sl_str_from_int specifically crashed cc_real_preempt under real
+ * sl_str_from_int, when it used snprintf, crashed cc_real_preempt under real
  * load, os_unfair_lock's own 'recursive lock' abort surfacing on a
  * LATER, unrelated snprintf call on the same OS thread after an
  * earlier one was interrupted mid-call and abandoned by a task
  * migrating to a different worker). */
-SL_API char *sl_str_from_int(long long v) {
-    sl_rt_preempt_disable();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%lld", v);
-    sl_rt_preempt_enable();
-    return sl_strdup(buf);
-}
-
-SL_API char *sl_str_from_uint(unsigned long long v) {
-    sl_rt_preempt_disable();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%llu", v);
-    sl_rt_preempt_enable();
-    return sl_strdup(buf);
-}
-
 /* The shortest text that reads back as exactly `v`, in %g's style ("1" for
  * 1.0, "1e+21", "inf", "nan"). Every float to_str, println, inspect and
  * json.encode goes through this or sl_fmt_f32. They used "%g" -- six
