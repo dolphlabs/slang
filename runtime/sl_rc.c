@@ -921,9 +921,10 @@ SL_API_INLINE void sl_release_str(const void *s) {
     /* The last owner of a str no other task has: nothing in it to drop and
      * no cycle it can be in, so its block goes straight back. The type is
      * asked because this is also how a slot that may hold a literal is let
-     * go (sl_slot_op), and that may be any object. */
+     * go (sl_slot_op), and that may be any object. The count is read last:
+     * another task may be changing that of a shared one. */
     const sl_hdr *h = (const sl_hdr *)s - 1;
-    if (__builtin_expect(h->rc == 1 && h->type_id == SL_TID_RAW && !h->flags,
+    if (__builtin_expect(h->type_id == SL_TID_RAW && !h->flags && h->rc == 1,
                          1))
         sl_rc_free_block((void *)s);
     else
