@@ -1734,9 +1734,10 @@ the session, one OpenSSL call at a time. A link splits once.
 
 #### `builder`
 
-Assembling a result one piece at a time with `+` is **quadratic**: `a + b`
-allocates and copies both sides, so the cost is the sum of every
-intermediate length. Building 80 KB one byte at a time takes about 160 ms
+Assembling a result one piece at a time with `+` in a loop is
+**quadratic**: `s = s + piece` allocates and copies both sides, so the cost is
+the sum of every intermediate length. (One expression, `a + b + c + d`, is
+joined in one go.) Building 80 KB one byte at a time takes about 160 ms
 (each doubling of the length quadruples it), and a megabyte would take
 about half a minute. `builder` collects the pieces
 and copies each once, at the end.
@@ -7643,10 +7644,15 @@ Everything else that needs memory gets it from one of three places:
 
 **Expect the heap.** In December 2026, the compiler put 38% of the 396
 eligible places in the standard library and tests on the stack, and 2 of
-them in the arena. Counted at run time over 72 test programs, 0.4% of
-allocations were on the stack and none in the arena, because strings, maps
-and temporaries are not eligible. To avoid allocating in a hot path, use
-plain structs, or an `arena_new` you reset between rounds.
+them in the arena. Counted at run time over 78 test programs, less than 1%
+of allocations were on the stack and none in the arena, because strings, maps
+and temporaries are not eligible.
+
+A heap allocation is cheap. On an arm64 Mac, making and freeing a short string
+takes about 12 ns, and an empty map about 70 ns. `a + b + c` on strings makes
+one string, not two. To avoid allocating in a hot path, use plain structs, or
+an `arena_new` you reset between rounds. `heap-cost-design.md` has the
+measurements.
 
 Also:
 
