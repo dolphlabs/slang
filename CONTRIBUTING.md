@@ -107,9 +107,11 @@ the rest.
 
 The workflow refuses a lightweight tag, a tag not on `main`, or a version
 that does not match the tag. It runs the full suite on Linux x86_64 and
-arm64 and on macOS arm64 and x86_64, builds a tarball on each, installs it
-outside the source tree and builds a new project with it, and only then
-publishes the release with the tarballs and a `SHA256SUMS`. If any
+arm64, builds a tarball on each, installs it outside the source tree and
+builds a new project with it, and only then publishes the release with the
+tarballs and a `SHA256SUMS`. macOS is switched off in this workflow and in
+CI, because GitHub's macOS runners were not picking up jobs, so run
+`make test` on a Mac before you tag. If any
 platform fails, nothing is published: fix it, delete and re-push the tag,
 or re-run the workflow.
 
