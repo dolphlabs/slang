@@ -1,5 +1,5 @@
 CC     = cc
-VERSION = 0.4.7
+VERSION = 0.4.8
 PREFIX ?= /usr/local
 DESTDIR ?=
 RUNTIME_DIR = $(abspath runtime)
