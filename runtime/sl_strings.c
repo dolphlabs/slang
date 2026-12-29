@@ -116,43 +116,69 @@ static int sl_strings_is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
+/* s itself, for a function that found nothing to change: a str is never
+ * written to, so the result can be the argument with one more reference. */
+static char *sl_strings_same(const char *s) {
+    sl_retain_str(s);
+    return (char *)s;
+}
+
+/* s without its first `from` bytes, ending at `to`; n is its length. */
+static char *sl_strings_cut(const char *s, size_t from, size_t to, size_t n) {
+    if (from == 0 && to == n) return sl_strings_same(s);
+    return sl_strings_dupn(s + from, to - from);
+}
+
 SL_API char *sl_strings_trim_start(const char *s) {
     if (!s) return sl_strings_dupn("", 0);
-    while (*s && sl_strings_is_space(*s)) s++;
-    return sl_strings_dupn(s, strlen(s));
+    size_t from = 0, n = strlen(s);
+    while (from < n && sl_strings_is_space(s[from])) from++;
+    return sl_strings_cut(s, from, n, n);
 }
 
 SL_API char *sl_strings_trim_end(const char *s) {
     if (!s) return sl_strings_dupn("", 0);
-    size_t n = strlen(s);
-    while (n && sl_strings_is_space(s[n - 1])) n--;
-    return sl_strings_dupn(s, n);
+    size_t n = strlen(s), to = n;
+    while (to && sl_strings_is_space(s[to - 1])) to--;
+    return sl_strings_cut(s, 0, to, n);
 }
 
 SL_API char *sl_strings_trim(const char *s) {
     if (!s) return sl_strings_dupn("", 0);
-    while (*s && sl_strings_is_space(*s)) s++;
-    size_t n = strlen(s);
-    while (n && sl_strings_is_space(s[n - 1])) n--;
-    return sl_strings_dupn(s, n);
+    size_t from = 0, n = strlen(s), to = n;
+    while (from < n && sl_strings_is_space(s[from])) from++;
+    while (to > from && sl_strings_is_space(s[to - 1])) to--;
+    return sl_strings_cut(s, from, to, n);
+}
+
+/* s with the letters lo..lo+25 moved by `by`. Looks for one 64 bytes at a
+ * time, with no branch inside a block, so the C compiler can use vector
+ * instructions: a long str with nothing to change is read once and not
+ * copied. */
+static char *sl_strings_recase(const char *s, char lo, int by) {
+    if (!s) return sl_strings_dupn("", 0);
+    size_t n = strlen(s), i = 0;
+    for (;;) {
+        size_t end = n - i > 64 ? i + 64 : n;
+        unsigned hit = 0;
+        for (size_t k = i; k < end; k++)
+            hit |= (unsigned char)(s[k] - lo) < 26;
+        if (hit) break;
+        if (end == n) return sl_strings_same(s);
+        i = end;
+    }
+    char *out = sl_strings_dupn(s, n);
+    for (; i < n; i++)
+        if ((unsigned char)(out[i] - lo) < 26) out[i] = (char)(out[i] + by);
+    return out;
 }
 
 SL_API char *sl_strings_to_upper(const char *s) {
-    if (!s) return sl_strings_dupn("", 0);
-    size_t n = strlen(s);
-    char *out = sl_strings_dupn(s, n);
-    for (size_t i = 0; i < n; i++)
-        if (out[i] >= 'a' && out[i] <= 'z') out[i] = (char)(out[i] - 32);
-    return out;
+    return sl_strings_recase(s, 'a', 'A' - 'a');
 }
 
 SL_API char *sl_strings_to_lower(const char *s) {
-    if (!s) return sl_strings_dupn("", 0);
-    size_t n = strlen(s);
-    char *out = sl_strings_dupn(s, n);
-    for (size_t i = 0; i < n; i++)
-        if (out[i] >= 'A' && out[i] <= 'Z') out[i] = (char)(out[i] + 32);
-    return out;
+    return sl_strings_recase(s, 'A', 'a' - 'A');
 }
 
 /* Bytes [start, end). Out-of-range indices CLAMP rather than panic:
