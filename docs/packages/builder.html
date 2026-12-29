@@ -95,7 +95,7 @@ try { var t = localStorage.getItem("slang-theme");
           <a href="../packages/builder.md">Markdown</a><span aria-hidden="true">·</span><a href="../llms.txt">llms.txt</a><span aria-hidden="true">·</span><a href="../api.json">api.json</a>
         </p>
       </header>
-<p>Assembling a result one piece at a time with <code>+</code> is <strong>quadratic</strong>: <code>a + b</code> allocates and copies both sides, so the cost is the sum of every intermediate length. Building 80 KB one byte at a time takes about 160 ms (each doubling of the length quadruples it), and a megabyte would take about half a minute. <code>builder</code> collects the pieces and copies each once, at the end.</p>
+<p>Assembling a result one piece at a time with <code>+</code> in a loop is <strong>quadratic</strong>: <code>s = s + piece</code> allocates and copies both sides, so the cost is the sum of every intermediate length. (One expression, <code>a + b + c + d</code>, is joined in one go.) Building 80 KB one byte at a time takes about 160 ms (each doubling of the length quadruples it), and a megabyte would take about half a minute. <code>builder</code> collects the pieces and copies each once, at the end.</p>
 <div class="code"><div class="code-bar"><span class="code-lang">slang</span><button class="copy" type="button" aria-label="Copy code">Copy</button></div><pre><code><span class="k">import</span> <span class="s">&quot;builder&quot;</span>;
 
 <span class="k">let</span> b = builder.<span class="f">new_str</span>();

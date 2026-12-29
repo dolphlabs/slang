@@ -2,9 +2,10 @@
 
 > Package builder.
 
-Assembling a result one piece at a time with `+` is **quadratic**: `a + b`
-allocates and copies both sides, so the cost is the sum of every
-intermediate length. Building 80 KB one byte at a time takes about 160 ms
+Assembling a result one piece at a time with `+` in a loop is
+**quadratic**: `s = s + piece` allocates and copies both sides, so the cost is
+the sum of every intermediate length. (One expression, `a + b + c + d`, is
+joined in one go.) Building 80 KB one byte at a time takes about 160 ms
 (each doubling of the length quadruples it), and a megabyte would take
 about half a minute. `builder` collects the pieces
 and copies each once, at the end.
