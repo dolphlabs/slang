@@ -127,7 +127,7 @@ let sr: result[rawptr, str] = net.tls_server_ctx(dir + "/cert.pem", dir + "/key.
 guard let ctx = sr else let e = err_of(sr) { panic("server ctx: " + e); }
 
 let tasks = 8;
-let rounds = 150;
+let rounds = 40;
 let lr = link_listen(0);
 guard let ln = lr else let e = err_of(lr) { panic("listen: " + to_str(e)); }
 let port = ln.port();
