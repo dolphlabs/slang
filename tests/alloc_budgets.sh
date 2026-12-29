@@ -50,6 +50,8 @@
 #                        slack covers a reply split across two recvs.
 #   map_new_budget       a map of one entry. Was 6 (the map and five buffers);
 #                        2 now, with the buffers in one block.
+#   concat_chain         "[" + a + "] " + b + " #" + to_str(n). Was 6, a str
+#                        per +; 2 now, the to_str and the result.
 set -u
 
 specs=${BUDGET_TESTS:-"
@@ -57,6 +59,7 @@ specs=${BUDGET_TESTS:-"
     json_decode_budget:1000:46:0 http_write_extra_budget:10000:0:0
     builder_bytes_lazy:10000:5:0 redis_read_budget:1000:36:20
     map_new_budget:10000:2:0
+    concat_chain:10000:2:0
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_budgets.XXXXXX")
 trap 'rm -rf "$work"' EXIT

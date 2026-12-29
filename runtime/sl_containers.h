@@ -234,6 +234,7 @@ SL_API int sl_enum_from_str(const char *s, const char **names, int n,
 SL_API int sl_str_parse_int(const char *s, long long *out, const char **err);
 SL_API int sl_str_parse_f64(const char *s, double *out, const char **err);
 SL_API char *sl_str_concat(const char *a, const char *b);
+SL_API char *sl_str_join(const char *const *parts, int n);
 SL_API char *sl_str_from_int(long long v);
 SL_API char *sl_str_from_uint(unsigned long long v);
 SL_API char *sl_str_from_float(double v);

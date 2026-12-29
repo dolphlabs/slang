@@ -128,33 +128,77 @@ static void hold_operands(CG *cg, Expr *e) {
     hold_expr(cg, e->as.binary.lhs, hold_expr_eff(cg, e->as.binary.rhs));
 }
 
-char *gen_string_concat(CG *cg, Expr *e, const char *lt,
-                               const char *rt) {
-    /* lhs/rhs would otherwise be embedded directly as sl_str_concat's
-     * two arguments, whose relative evaluation order C leaves
-     * unspecified: sequence them into named temps, left to right, one at
-     * a time, so lhs's temp exists before rhs is generated. */
+/* Whether `e` is a `+` that makes a str. */
+static int is_str_concat(CG *cg, Expr *e) {
+    if (e->kind != EX_BINARY || strcmp(e->as.binary.op, "+"))
+        return 0;
+    const char *lt = infer_type(cg, e->as.binary.lhs);
+    const char *rt = infer_type(cg, e->as.binary.rhs);
+    return is_str(lt) || is_str(rt) || is_fault(lt) || is_fault(rt) ||
+           (is_enum(cg, lt) && !is_tagged_enum(cg, lt)) ||
+           (is_enum(cg, rt) && !is_tagged_enum(cg, rt));
+}
+
+/* The most operands joined at once: sl_str_join keeps their lengths in an
+ * array of this size. */
+#define CONCAT_MAX 16
+
+/* The operands of a chain of str `+`, last first: a + b + c, and
+ * a + (b + c), are three. A chain with more than `room` keeps its beginning
+ * as one operand, a concatenation of its own. */
+static int concat_parts(CG *cg, Expr *e, Expr **out, int room) {
+    if (room < 2 || e->hold || !is_str_concat(cg, e)) {
+        out[0] = e;
+        return 1;
+    }
+    int n = concat_parts(cg, e->as.binary.rhs, out, room - 1);
+    return n + concat_parts(cg, e->as.binary.lhs, out + n, room - n);
+}
+
+static char *gen_string_concat(CG *cg, Expr *e) {
+    Expr *parts[CONCAT_MAX];
+    int n = concat_parts(cg, e, parts, CONCAT_MAX);
+    for (int i = 0; i < n / 2; i++) {
+        Expr *t = parts[i];
+        parts[i] = parts[n - 1 - i];
+        parts[n - 1 - i] = t;
+    }
+    /* Nothing is copied until every operand has run, so a str is held while
+     * those after it do. Any other operand is made a str at once. */
+    int eff = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        if (is_str(infer_type(cg, parts[i])))
+            hold_expr(cg, parts[i], eff);
+        eff |= hold_expr_eff(cg, parts[i]);
+    }
+    /* The operands would otherwise be embedded directly as arguments, whose
+     * relative evaluation order C leaves unspecified: sequence them into
+     * named temps, left to right, one at a time, so each temp exists before
+     * the next operand is generated. */
     const char *sc = ctype_of(cg, "str");
-    StrBuf prelude;
+    StrBuf prelude, args, rel;
     sb_init(&prelude);
+    sb_init(&args);
+    sb_init(&rel);
     int seq_id = cg->tmp_id++;
-    hold_operands(cg, e);
-    char *a = conv_to_str(cg, lt, gen_expr(cg, e->as.binary.lhs));
-    a = sequence_one(seq_id, 0, sc, a, &prelude);
-    char *b = conv_to_str(cg, rt, gen_expr(cg, e->as.binary.rhs));
-    b = sequence_one(seq_id, 1, sc, b, &prelude);
-    /* A string literal is a C literal in .rodata, never an RC block:
-       releasing it is a runtime no-op, but under -O2 GCC inlines the
-       header write and warns (-Wstringop-overflow) about rc at -8. */
-    Expr *le = e->as.binary.lhs, *re = e->as.binary.rhs;
-    int rel_a = strcmp(lt, "str") != 0 ||
-                (expr_is_rc_fresh(cg, le) && le->kind != EX_STRING);
-    int rel_b = strcmp(rt, "str") != 0 ||
-                (expr_is_rc_fresh(cg, re) && re->kind != EX_STRING);
-    return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s, %s); %s%s_sl_sc; })",
-                     prelude.data, a, b,
-                     rel_a ? xasprintf("sl_release_str((void *)%s); ", a) : "",
-                     rel_b ? xasprintf("sl_release_str((void *)%s); ", b) : "");
+    for (int i = 0; i < n; i++) {
+        const char *t = infer_type(cg, parts[i]);
+        char *v = conv_to_str(cg, t, gen_expr(cg, parts[i]));
+        v = sequence_one(seq_id, i, sc, v, &prelude);
+        sb_append(&args, xasprintf("%s%s", i ? ", " : "", v));
+        /* A string literal is a C literal in .rodata, never an RC block:
+           releasing it is a runtime no-op, but under -O2 GCC inlines the
+           header write and warns (-Wstringop-overflow) about rc at -8. */
+        if (strcmp(t, "str") != 0 || (expr_is_rc_fresh(cg, parts[i]) &&
+                                      parts[i]->kind != EX_STRING))
+            sb_append(&rel, xasprintf("sl_release_str((void *)%s); ", v));
+    }
+    if (n == 2)
+        return xasprintf("({ %sconst char *_sl_sc = sl_str_concat(%s); %s_sl_sc; })",
+                         prelude.data, args.data, rel.len ? rel.data : "");
+    return xasprintf("({ %sconst char *_sl_sc = sl_str_join("
+                     "(const char *const[]){ %s }, %d); %s_sl_sc; })",
+                     prelude.data, args.data, n, rel.len ? rel.data : "");
 }
 
 static int expr_is_flat(CG *cg, Expr *e) {
@@ -2484,11 +2528,8 @@ char *gen_expr(CG *cg, Expr *e) {
         if (!strcmp(op, "==") || !strcmp(op, "!=") || !strcmp(op, "<") ||
             !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">="))
             return gen_comparison(cg, e, lt, rt);
-        if (!strcmp(op, "+") && (is_str(lt) || is_str(rt) || is_fault(lt) ||
-                                 is_fault(rt) ||
-                                 (is_enum(cg, lt) && !is_tagged_enum(cg, lt)) ||
-                                 (is_enum(cg, rt) && !is_tagged_enum(cg, rt))))
-            return gen_string_concat(cg, e, lt, rt);
+        if (is_str_concat(cg, e))
+            return gen_string_concat(cg, e);
         /* bytes and list concatenation sequence their operands as
          * gen_string_concat above does: embedded directly as sibling
          * arguments, C leaves their relative evaluation order
