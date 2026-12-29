@@ -1926,7 +1926,7 @@ rw=tests/race_warnings
 rw_bad=0
 ./slangc $rw/main.sl --warn-races -o /tmp/sl_rw.$$ >/dev/null 2>/tmp/sl_rw.$$.err
 diff -u $rw/expected_warnings.txt /tmp/sl_rw.$$.err || rw_bad=1
-rw_want=$(grep -n '// warns$\|// unguarded:$' $rw/main.sl | cut -d: -f1)
+rw_want=$(grep -nE '// (warns|unguarded:)$' $rw/main.sl | cut -d: -f1)
 [ "$rw_want" = "$(cut -d: -f2 /tmp/sl_rw.$$.err)" ] || rw_bad=1
 ./slangc $rw/main.sl -o /tmp/sl_rw.$$ 2>&1 | grep 'warning:' && rw_bad=1
 ./slangc $rw/main.sl --warn-races --json -o /tmp/sl_rw.$$ 2>&1 >/dev/null |
