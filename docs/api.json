@@ -22063,8 +22063,8 @@
       "name": "kafka",
       "kind": "package",
       "category": "Messaging",
-      "version": "0.1.1",
-      "tag": "v0.1.1",
+      "version": "0.1.2",
+      "tag": "v0.1.2",
       "repo": "https://github.com/dolphlabs/kafka",
       "dir": "src/kafka",
       "summary": "Apache Kafka client with producers, consumers, consumer groups, transactions, SASL, and TLS over stdlib net.",
@@ -22076,7 +22076,7 @@
         "messaging",
         "sasl"
       ],
-      "pkg_line": "pkg kafka git https://github.com/dolphlabs/kafka.git tag v0.1.1 dir src/kafka"
+      "pkg_line": "pkg kafka git https://github.com/dolphlabs/kafka.git tag v0.1.2 dir src/kafka"
     },
     {
       "name": "mongo",
