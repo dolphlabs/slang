@@ -919,10 +919,12 @@ SL_API_INLINE void sl_release_str(const void *s) {
     if (!sl_str_is_rc(s))
         return;
     /* The last owner of a str no other task has: nothing in it to drop and
-     * no cycle it can be in, so its block goes straight back. */
+     * no cycle it can be in, so its block goes straight back. The type is
+     * asked because this is also how a slot that may hold a literal is let
+     * go (sl_slot_op), and that may be any object. */
     const sl_hdr *h = (const sl_hdr *)s - 1;
-    if (__builtin_expect(h->rc == 1 && !(h->flags & (SL_HDR_SHARED |
-                                                     SL_HDR_ARENA)), 1))
+    if (__builtin_expect(h->rc == 1 && h->type_id == SL_TID_RAW && !h->flags,
+                         1))
         sl_rc_free_block((void *)s);
     else
         sl_release((void *)s);
