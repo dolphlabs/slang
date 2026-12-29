@@ -48,12 +48,15 @@
 #                        reply growing toward 1MB (the client appended every
 #                        recv to its whole buffer); 36 now and flat. The
 #                        slack covers a reply split across two recvs.
+#   map_new_budget       a map of one entry. Was 6 (the map and five buffers);
+#                        2 now, with the buffers in one block.
 set -u
 
 specs=${BUDGET_TESTS:-"
     http_read_wire:2000:5:40 bytes_empty_literal:100000:0:0
     json_decode_budget:1000:46:0 http_write_extra_budget:10000:0:0
     builder_bytes_lazy:10000:5:0 redis_read_budget:1000:36:20
+    map_new_budget:10000:2:0
 "}
 work=$(mktemp -d "${TMPDIR:-/tmp}/slang_budgets.XXXXXX")
 trap 'rm -rf "$work"' EXIT
