@@ -1,6 +1,6 @@
 # Making short-lived strings and maps cheap
 
-Status: steps 1 and 2 are built and will be in 0.4.8. The stack (step 3) is
+Status: steps 1 and 2 are built and are in 0.4.8. The stack (step 3) is
 left for a later release: see "Results", at the end. The sections before it
 are the proposal as it was written, with numbers from prototypes.
 

@@ -172,25 +172,25 @@
       "name": "kafka",
       "kind": "package",
       "category": "Messaging",
-      "version": "0.1.0",
-      "tag": "v0.1.0",
+      "version": "0.1.1",
+      "tag": "v0.1.1",
       "repo": "https://github.com/dolphlabs/kafka",
       "dir": "src/kafka",
       "summary": "Apache Kafka client with producers, consumers, consumer groups, transactions, SASL, and TLS over stdlib net.",
       "keywords": ["kafka", "producer", "consumer", "broker", "messaging", "sasl"],
-      "pkg_line": "pkg kafka git https://github.com/dolphlabs/kafka.git tag v0.1.0 dir src/kafka"
+      "pkg_line": "pkg kafka git https://github.com/dolphlabs/kafka.git tag v0.1.1 dir src/kafka"
     },
     {
       "name": "mongo",
       "kind": "package",
       "category": "Databases",
-      "version": "0.1.0",
-      "tag": "v0.1.0",
+      "version": "0.1.1",
+      "tag": "v0.1.1",
       "repo": "https://github.com/dolphlabs/mongo",
       "dir": "src/mongo",
       "summary": "MongoDB driver with ordered BSON codecs, Atlas SRV discovery, and non-blocking net I/O.",
       "keywords": ["mongodb", "mongo", "bson", "database", "nosql", "atlas"],
-      "pkg_line": "pkg mongo git https://github.com/dolphlabs/mongo.git tag v0.1.0 dir src/mongo"
+      "pkg_line": "pkg mongo git https://github.com/dolphlabs/mongo.git tag v0.1.1 dir src/mongo"
     },
     {
       "name": "opensearch",
