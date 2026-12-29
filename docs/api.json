@@ -21241,7 +21241,7 @@
           "sig": "fn send_text(c: Conn, text: str, deadline: until) -> result[bool, str]",
           "doc": "Send a text message.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 648
+          "line": 666
         },
         {
           "name": "send_text_bytes",
@@ -21249,7 +21249,7 @@
           "sig": "fn send_text_bytes(c: Conn, data: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a text message given as bytes, checked to be UTF-8 first: for text holding U+0000, which a str cannot (to_str writes it as U+FFFD), and for text already in a byte buffer.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 655
+          "line": 673
         },
         {
           "name": "send_binary",
@@ -21257,7 +21257,7 @@
           "sig": "fn send_binary(c: Conn, data: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a binary message.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 663
+          "line": 681
         },
         {
           "name": "ping",
@@ -21265,7 +21265,7 @@
           "sig": "fn ping(c: Conn, payload: bytes, deadline: until) -> result[bool, str]",
           "doc": "Send a ping (payload up to 125 bytes); the server's pong is consumed by recv. options().ping_every sends them on a schedule instead.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 669
+          "line": 687
         },
         {
           "name": "recv",
@@ -21273,7 +21273,7 @@
           "sig": "fn recv(c: Conn, deadline: until) -> result[opt[Message], str]",
           "doc": "The next message, or none when the deadline passes first (nothing is lost: a later call carries on). Pings are answered and pongs consumed on the way. A Close message means the server ended the connection; the handshake is answered and the next call is an error.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 691
+          "line": 709
         },
         {
           "name": "text",
@@ -21281,7 +21281,7 @@
           "sig": "fn text(m: Message) -> str",
           "doc": "The text of a text message. A str cannot hold a zero byte, so each U+0000 comes back as U+FFFD: m.data has every byte.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 713
+          "line": 742
         },
         {
           "name": "close",
@@ -21289,7 +21289,7 @@
           "sig": "fn close(c: Conn, code: int, reason: str, deadline: until) -> result[bool, str]",
           "doc": "The close handshake: send a close frame with code (1000 normal, or 3000-4999 for applications) and a reason of at most 123 bytes, then wait for the server's close (until deadline) and close the socket. If another task is in recv, that task sees the server's answer as a Close message and this call returns once the frame is sent.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1102
+          "line": 1140
         },
         {
           "name": "close_now",
@@ -21297,7 +21297,7 @@
           "sig": "fn close_now(c: Conn)",
           "doc": "Close the socket now, with no close handshake: for a connection that is already broken or must stop at once.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1167
+          "line": 1204
         },
         {
           "name": "is_open",
@@ -21305,7 +21305,7 @@
           "sig": "fn is_open(c: Conn) -> bool",
           "doc": "Whether the connection is open (not closing or closed).",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1172
+          "line": 1209
         },
         {
           "name": "reason",
@@ -21313,7 +21313,7 @@
           "sig": "fn reason(c: Conn) -> str",
           "doc": "Why the connection ended, or \"\" while it is open.",
           "file": "stdlib/websocket/websocket.sl",
-          "line": 1180
+          "line": 1217
         }
       ]
     },
