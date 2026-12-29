@@ -47,6 +47,7 @@ static void print_usage(void) {
     fputs("usage: slangc <file.sl> [-o <name>] [--target <triple>] [--static]\n"
           "              [--cc <cmd>] [--sysroot <dir>] [--emit-c] [--keep-c]\n"
           "              [--run] [--dev] [--race] [--asan] [--mem-verify]\n"
+          "              [--warn-races]\n"
           "              [--json] [--dump-mir] [--lib shared|static]\n"
           "       --lib <kind>: a C library of its 'extern fn .. { }' functions,\n"
           "                     and a header; -o libfoo names it foo\n"
@@ -61,6 +62,9 @@ static void print_usage(void) {
           "       --asan: compile/run with AddressSanitizer, every RC block through malloc/free\n"
           "               so use-after-free and double free are reported; also SLANG_ASAN=1;\n"
           "               with --dev, the split cached build at -O0\n"
+          "       --warn-races: warn where two tasks may use a value at once with no mutex;\n"
+          "               `// unguarded: <why>` on the line silences one, --warn-races=all\n"
+          "               covers the standard library too\n"
           "       --mem-verify: track live allocations and verify zero leaks at exit; also SLANG_MEM_VERIFY=1\n"
           "       --json: compile errors as JSON lines on stderr, one per error\n"
           "       slangc new <name>|.        scaffold a project here or in <name>\n"
@@ -725,6 +729,10 @@ static int cmd_test(int argc, char **argv) {
                 return 1;
             }
             codegen_set_mem_verify(mem_verify);
+        } else if (!strcmp(argv[i], "--warn-races")) {
+            codegen_set_warn_races(1);
+        } else if (!strcmp(argv[i], "--warn-races=all")) {
+            codegen_set_warn_races(2);
         } else if (!strcmp(argv[i], "--mem-verify")) {
             mem_verify = 1;
             codegen_set_mem_verify(mem_verify); /* compile/run test runner with ThreadSanitizer */
@@ -2812,6 +2820,10 @@ int main(int argc, char **argv) {
                 return 1;
             }
             codegen_set_mem_verify(mem_verify);
+        } else if (!strcmp(argv[i], "--warn-races")) {
+            codegen_set_warn_races(1);
+        } else if (!strcmp(argv[i], "--warn-races=all")) {
+            codegen_set_warn_races(2);
         } else if (!strcmp(argv[i], "--mem-verify")) {
             mem_verify = 1;
             codegen_set_mem_verify(mem_verify);

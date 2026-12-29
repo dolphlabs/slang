@@ -60,6 +60,8 @@ struct MirStmt {
     MirStmtKind kind;
     int line;
     int scope;
+    int spawn;        /* a call made in a task of its own */
+    const char *file;
     MirPlace *dest;
     MirRvalue *src;
 };
@@ -91,6 +93,7 @@ struct MirBlock {
     MirStmt **stmts;
     int nstmts;
     int cap;
+    int from; /* a select's arm: the block it is in, plus 1 */
     MirTerm term;
 };
 

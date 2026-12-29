@@ -1011,6 +1011,9 @@ int type_is_copy(CG *cg, const char *t);
 int type_needs_drop(CG *cg, const char *t);
 void compute_moves(CG *cg, Package *pkgs, int npkgs, int main_index);
 void compute_borrowck(CG *cg, Package *pkgs, int npkgs, int main_index);
+MirPlace *mir_as_place(CG *cg, Expr *e);
+/* --warn-races (race.c); does nothing unless asked for. */
+void compute_races(CG *cg, int main_index);
 void move_consume(CG *cg, Expr *e);
 void move_reinit(CG *cg, const char *name);
 void emit_drop_flag(CG *cg, const char *name);

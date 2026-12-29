@@ -24,7 +24,7 @@ CODEGEN_SRCS = src/codegen/core.c src/codegen/infer.c src/codegen/expr.c \
               src/codegen/move.c \
               src/codegen/hold.c src/codegen/callback.c src/codegen/export.c src/codegen/include.c src/cheader.c src/cbind.c \
               src/codegen/mir.c \
-              src/codegen/borrow.c \
+              src/codegen/borrow.c src/codegen/race.c \
               src/codegen/enum.c \
               src/codegen/funcs.c src/codegen/generics.c \
               src/codegen/inspect.c

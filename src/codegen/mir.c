@@ -191,6 +191,7 @@ static void push_stmt(Lower *L, MirStmt *s) {
     if (sealed(L))
         return;
     s->scope = L->scope;
+    s->file = diag_file;
     MirBlock *b = &L->fn->blocks[L->cur];
     if (b->nstmts == b->cap) {
         b->cap = b->cap ? b->cap * 2 : 8;
@@ -253,7 +254,7 @@ static void pop_loop(Lower *L) { L->nloops--; }
 
 static MirRvalue *lower_switch_value(Lower *L, Expr *e);
 
-static MirPlace *as_place(CG *cg, Expr *e) {
+MirPlace *mir_as_place(CG *cg, Expr *e) {
     if (!e)
         return NULL;
     switch (e->kind) {
@@ -265,17 +266,17 @@ static MirPlace *as_place(CG *cg, Expr *e) {
         return pl_local(e->as.ident.name);
     }
     case EX_FIELD: {
-        MirPlace *b = as_place(cg, e->as.field.base);
+        MirPlace *b = mir_as_place(cg, e->as.field.base);
         return b ? pl_field(b, e->as.field.name) : NULL;
     }
     case EX_UNARY:
         if (!strcmp(e->as.unary.op, "*")) {
-            MirPlace *b = as_place(cg, e->as.unary.operand);
+            MirPlace *b = mir_as_place(cg, e->as.unary.operand);
             return b ? pl_deref(b) : NULL;
         }
         return NULL;
     case EX_INDEX: {
-        MirPlace *b = as_place(cg, e->as.index.base);
+        MirPlace *b = mir_as_place(cg, e->as.index.base);
         return b ? pl_index(b, e->as.index.index) : NULL;
     }
     default:
@@ -286,13 +287,13 @@ static MirPlace *as_place(CG *cg, Expr *e) {
 static MirRvalue *lower_rvalue(Lower *L, Expr *e) {
     if (e->kind == EX_UNARY &&
         (!strcmp(e->as.unary.op, "&") || !strcmp(e->as.unary.op, "&mut"))) {
-        MirPlace *pl = as_place(L->cg, e->as.unary.operand);
+        MirPlace *pl = mir_as_place(L->cg, e->as.unary.operand);
         if (pl)
             return rv_ref(pl, !strcmp(e->as.unary.op, "&mut"), e->line);
     }
     if (e->kind == EX_SWITCH)
         return lower_switch_value(L, e);
-    MirPlace *pl = as_place(L->cg, e);
+    MirPlace *pl = mir_as_place(L->cg, e);
     if (pl)
         return rv_use(pl, e->line);
     return rv_expr(e);
@@ -452,7 +453,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         return;
     }
     case ST_ASSIGN: {
-        MirPlace *dest = as_place(L->cg, s->as.assign.target);
+        MirPlace *dest = mir_as_place(L->cg, s->as.assign.target);
         if (!dest)
             dest = pl_local("_");
         emit_assign(L, dest, lower_rvalue(L, s->as.assign.value), s->line);
@@ -670,6 +671,10 @@ static void lower_stmt(Lower *L, Stmt *s) {
         return;
     case ST_SPAWN:
         emit_eval(L, lower_rvalue(L, s->as.spawn.call), s->line);
+        if (!sealed(L)) {
+            MirBlock *b = &L->fn->blocks[L->cur];
+            b->stmts[b->nstmts - 1]->spawn = 1;
+        }
         return;
     case ST_GUARD_LET: {
         const char *et = infer_type(L->cg, s->as.guard_let.expr);
@@ -826,7 +831,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
             free(ri);
             if (d->is_method_expr) {
                 if (recv_is_ref && expr_lvalue_for_borrow(call->as.method.recv)) {
-                    MirPlace *rp = as_place(L->cg, call->as.method.recv);
+                    MirPlace *rp = mir_as_place(L->cg, call->as.method.recv);
                     if (rp) {
                         const char *base_ty = infer_type(L->cg, call->as.method.recv);
                         char *bi = NULL;
@@ -922,6 +927,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
          * themselves are mutually exclusive successors, like if/else
          * with n+1 branches. */
         int i;
+        int from = L->cur + 1;
         int join = new_bb(L);
         for (i = 0; i < s->as.select_stmt.ncases; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
@@ -938,6 +944,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         for (i = 0; i < s->as.select_stmt.ncases; i++) {
             SelectCase *sc = &s->as.select_stmt.cases[i];
             int arm = new_bb(L);
+            L->fn->blocks[arm].from = from;
             L->cur = arm;
             L->ndefers = base_n;
             var_scope_push(L->cg);
@@ -958,6 +965,7 @@ static void lower_stmt(Lower *L, Stmt *s) {
         }
         if (s->as.select_stmt.def) {
             int d = new_bb(L);
+            L->fn->blocks[d].from = from;
             L->cur = d;
             L->ndefers = base_n;
             var_scope_push(L->cg);
