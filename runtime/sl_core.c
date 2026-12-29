@@ -566,15 +566,29 @@ SL_API_INLINE void sl_rt_preempt_disable(void) {
      * other task entirely. See sl_rt_async_epoch's own comment above
      * for the full mechanism and the two crashes it produced. */
     sl_task *t = sl_rt_cur();
-    if (t)
-        atomic_fetch_add_explicit(&t->preempt_disable_depth,
-                                   1, memory_order_acq_rel);
+    /* A load and a store, not an atomic add: only the thread running t
+     * changes its depth. The preemption handler does so on that same thread,
+     * and only when it reads 0; its add is taken back before t runs on, so a
+     * store it lands in front of still writes the right value. The fence
+     * keeps the compiler from moving the bracket's contents out of it; the
+     * ticker's read from another thread is a hint the handler repeats. */
+    if (t) {
+        int d = atomic_load_explicit(&t->preempt_disable_depth,
+                                     memory_order_relaxed);
+        atomic_store_explicit(&t->preempt_disable_depth, d + 1,
+                              memory_order_relaxed);
+        atomic_signal_fence(memory_order_seq_cst);
+    }
 }
 SL_API_INLINE void sl_rt_preempt_enable(void) {
     sl_task *t = sl_rt_cur();
-    if (t)
-        atomic_fetch_sub_explicit(&t->preempt_disable_depth,
-                                   1, memory_order_acq_rel);
+    if (t) {
+        atomic_signal_fence(memory_order_seq_cst);
+        int d = atomic_load_explicit(&t->preempt_disable_depth,
+                                     memory_order_relaxed);
+        atomic_store_explicit(&t->preempt_disable_depth, d - 1,
+                              memory_order_release);
+    }
 }
 
 /* The process environment. libc does not let one thread read it while
