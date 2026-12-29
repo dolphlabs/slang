@@ -1235,11 +1235,11 @@ static void sl_map_entries_op(sl_map *m, int op) {
 SL_API void sl_drop_map(void *p) {
     sl_map *m = (sl_map *)p;
     sl_map_entries_op(m, SL_SLOT_DROP);
-    if (m->keys)  { sl_rc_free_block(m->keys);  m->keys = NULL; }
-    if (m->vals)  { sl_rc_free_block(m->vals);  m->vals = NULL; }
-    if (m->state) { sl_rc_free_block(m->state); m->state = NULL; }
-    if (m->order) { sl_rc_free_block(m->order); m->order = NULL; }
-    if (m->pos)   { sl_rc_free_block(m->pos);   m->pos = NULL; }
+    if (m->keys) {
+        sl_rc_free_block(m->keys); /* the rest are in it */
+        m->keys = m->vals = m->state = NULL;
+        m->order = m->pos = NULL;
+    }
 }
 
 SL_API void sl_visit_map(void *p, void (*cb)(void *, void *), void *ctx) {
@@ -1265,6 +1265,21 @@ SL_API void sl_share_map(void *p) {
     sl_map_entries_op((sl_map *)p, SL_SLOT_SHARE);
 }
 
+/* Zeroed room for m->cap slots: one block, which keys names and which is
+ * freed through it. vals, order, pos and state point into it, the first two
+ * parts padded so that each is as aligned as a block of its own. */
+static void sl_map_alloc_slots(sl_map *m) {
+    size_t cap = (size_t)m->cap;
+    size_t keys = (cap * m->ksz + 15) & ~(size_t)15;
+    size_t vals = (cap * m->vsz + 15) & ~(size_t)15;
+    m->keys = (unsigned char *)sl_alloc(keys + vals +
+                                        cap * (2 * sizeof(int) + 1));
+    m->vals = m->keys + keys;
+    m->order = (int *)(void *)(m->vals + vals);
+    m->pos = m->order + cap;
+    m->state = (unsigned char *)(m->pos + cap);
+}
+
 SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
                            int key_is_ptr, int val_is_ptr) {
     sl_map *m = (sl_map *)sl_rc_alloc(
@@ -1278,11 +1293,7 @@ SL_API sl_map *sl_map_new(size_t ksz, size_t vsz, int kstr,
     m->kstr = kstr;
     m->key_is_ptr = key_is_ptr;
     m->val_is_ptr = val_is_ptr;
-    m->keys = (unsigned char *)sl_alloc(8 * ksz);
-    m->vals = (unsigned char *)sl_alloc(8 * vsz);
-    m->state = (unsigned char *)sl_alloc(8);
-    m->order = (int *)sl_alloc(8 * sizeof(int));
-    m->pos = (int *)sl_alloc(8 * sizeof(int));
+    sl_map_alloc_slots(m);
     m->olen = 0;
     return m;
 }
@@ -1311,7 +1322,7 @@ static long long sl_map_probe(sl_map *m, const void *k,
 }
 
 static void sl_map_grow(sl_map *map) {
-    /* Bracketed entry-to-return: the four buffer allocations below go
+    /* Bracketed entry-to-return: the allocation below goes
      * through malloc (AGENTS.md: libc calls under async preemption), and
      * between the first and the rehash ok/ov/oorder hold the only copies
      * of every inserted entry -- m itself names the new, empty buffers.
@@ -1325,11 +1336,8 @@ static void sl_map_grow(sl_map *map) {
     if (old_cap * 2 > 2147483647LL)
         sl_rt_error("map too large: slots", old_cap * 2, 2147483647LL);
     unsigned char *ok = m->keys, *ov = m->vals;
-    unsigned char *ost = m->state;
     long long oolen = m->olen;
     int *oorder = m->order;
-    int *opos = m->pos;
-    (void)opos;
     if (oolen != m->count) {
         long long first_gap = 0;
         while (first_gap < oolen && oorder[first_gap] >= 0)
@@ -1338,12 +1346,7 @@ static void sl_map_grow(sl_map *map) {
     m->cap = old_cap * 2;
     m->count = 0;
     /* Owned: m may already be old (see sl_alloc_owned). */
-    m->keys = (unsigned char *)sl_alloc((size_t)m->cap * m->ksz);
-    m->vals = (unsigned char *)sl_alloc((size_t)m->cap * m->vsz);
-    m->state = (unsigned char *)sl_alloc((size_t)m->cap);
-    m->order = (int *)sl_alloc((size_t)m->cap * sizeof(int));
-    m->pos = (int *)sl_alloc((size_t)m->cap * sizeof(int));
-    (void)ost;
+    sl_map_alloc_slots(m);
     /* reinsert in insertion order so iteration stays deterministic */
     for (long long i = 0; i < oolen; i++) {
         long long slot = oorder[i];
@@ -1368,11 +1371,7 @@ static void sl_map_grow(sl_map *map) {
     } else {
         *map = bigger;
     }
-    if (ok)     sl_rc_free_block(ok);
-    if (ov)     sl_rc_free_block(ov);
-    if (ost)    sl_rc_free_block(ost);
-    if (oorder) sl_rc_free_block(oorder);
-    if (opos)   sl_rc_free_block(opos);
+    sl_rc_free_block(ok);
     sl_rt_preempt_enable();
 }
 
