@@ -916,7 +916,15 @@ SL_API_INLINE void sl_retain_str(const void *s) {
 }
 
 SL_API_INLINE void sl_release_str(const void *s) {
-    if (sl_str_is_rc(s))
+    if (!sl_str_is_rc(s))
+        return;
+    /* The last owner of a str no other task has: nothing in it to drop and
+     * no cycle it can be in, so its block goes straight back. */
+    const sl_hdr *h = (const sl_hdr *)s - 1;
+    if (__builtin_expect(h->rc == 1 && !(h->flags & (SL_HDR_SHARED |
+                                                     SL_HDR_ARENA)), 1))
+        sl_rc_free_block((void *)s);
+    else
         sl_release((void *)s);
 }
 
