@@ -1706,6 +1706,23 @@ SL_API char *sl_str_concat(const char *a, const char *b) {
     return p;
 }
 
+/* The n strs of a + b + c + ..., at most 16 (CONCAT_MAX, expr.c), in one
+ * allocation. Not inlined: every caller's frame would hold the lengths. */
+SL_API __attribute__((noinline)) char *sl_str_join(const char *const *parts, int n) {
+    size_t len[16], total = 0;
+    for (int i = 0; i < n; i++) {
+        len[i] = strlen(parts[i]);
+        total += len[i];
+    }
+    char *out = (char *)sl_rc_alloc_uninit(total + 1, SL_TID_RAW, 0), *p = out;
+    for (int i = 0; i < n; i++) {
+        memcpy(p, parts[i], len[i]);
+        p += len[i];
+    }
+    *p = 0;
+    return out;
+}
+
 /* The digits of an integer, written here: snprintf took three times as long
  * as everything else in to_str. Not inlined: every caller's frame would hold
  * the buffer. */
