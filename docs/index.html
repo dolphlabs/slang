@@ -175,13 +175,9 @@ slangc new hello
 cd hello
 slangc main.sl --run         # hello from hello</code></pre></div>
 <p><code>make install</code> puts <code>slangc</code> in <code>$(PREFIX)/bin</code> and the runtime and standard library in <code>$(PREFIX)/lib/slang</code> — both are needed, because <code>slangc</code> splices its runtime C into every program it compiles. Remove it all with <code>make uninstall</code>. <code>make dist</code> builds a relocatable tarball with the same layout, which can be unpacked anywhere and run in place. Every <a href="https://github.com/dolphlabs/slang/releases">release</a> has one for Linux x86_64 and arm64, with their SHA-256 sums. On macOS, build from source.</p>
-<p><strong>Platforms.</strong> CI builds and runs the full test suite on every merge to <code>main</code> on Linux x86_64 and arm64 (GCC). It is developed on macOS, where the suite is run by hand. Building needs a C compiler; <code>net</code> over TLS, <code>crypto</code> and <code>httpc</code> over https also need OpenSSL (macOS: <code>brew install openssl</code>; Debian/Ubuntu: <code>apt install libssl-dev</code>).</p>
-<p>slangc finds OpenSSL itself: <code>OPENSSL_DIR</code> if set, then <code>pkg-config</code>, then the standard Homebrew and MacPorts locations, then <code>brew --prefix</code>, then the system headers. If none of those finds it and compilation fails, slangc says so and suggests the fix, rather than leaving only the compiler&#x27;s &quot;openssl/… file not found&quot;.</p>
-<p>Working on the compiler itself:</p>
-<div class="code"><div class="code-bar"><span class="code-lang">shell</span><button class="copy" type="button" aria-label="Copy code">Copy</button></div><pre><code>make                 # build ./slangc against this working tree
-make test            # compile &amp; run the example programs
-make docs            # rebuild the documentation site</code></pre></div>
-<p>Tests live in <code>*_test.sl</code> files and run with <code>slangc test</code> — covered in the Testing section.</p>
+<p><strong>Platforms.</strong> CI builds and runs the full test suite on every merge to <code>main</code> on Linux x86_64 and arm64 (GCC). It is developed on macOS, where the suite is run by hand.</p>
+<p><strong>What to install first.</strong> Building slangc needs <code>git</code>, <code>make</code> and a C compiler, and every program you compile needs the C compiler too. <code>net</code> over TLS and <code>crypto</code> also need OpenSSL. <code>httpc</code> needs OpenSSL, zlib, zstd and Brotli; <code>sql</code> needs SQLite; the lz4 functions in <code>compress</code> need lz4. All of it at once:</p>
+<div class="code"><div class="code-bar"><span class="code-lang">shell</span><button class="copy" type="button" aria-label="Copy code">Copy</button></div><pre><code></code></pre></div>
 <nav class="pager" aria-label="Previous and next"><a class="next" href="./guide/"><span class="dir">Next</span><span class="name">Guide</span></a></nav>
     </article>
   </main>
