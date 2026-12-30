@@ -155,11 +155,11 @@
         <dd>{{stats.tokens_desc}}</dd>
       </div>
       <div class="stat">
-        <dt><span class="stat-num">{{n:8}}</span> MB</dt>
+        <dt><span class="stat-num">{{n:6}}</span> MB</dt>
         <dd>{{stats.mem_desc}}</dd>
       </div>
       <div class="stat">
-        <dt><span class="stat-num">{{n:1.39}}</span> ms</dt>
+        <dt><span class="stat-num">{{n:1.09}}</span> ms</dt>
         <dd>{{stats.cpu_desc}}</dd>
       </div>
     </dl>
@@ -195,12 +195,11 @@
           <span class="card-sub">{{perf.mem_sub}}</span>
         </figcaption>
         <ol class="bars" data-bars>
-          <li class="is-slang" style="--v:3"><span class="bar-name">slang</span><span class="bar"><i></i></span><span class="bar-val">{{n:3.0}} MB</span></li>
-          <li style="--v:3.6"><span class="bar-name">Rust</span><span class="bar"><i></i></span><span class="bar-val">{{n:3.6}} MB</span></li>
-          <li style="--v:9.8"><span class="bar-name">Go</span><span class="bar"><i></i></span><span class="bar-val">{{n:9.8}} MB</span></li>
-          <li style="--v:114.4"><span class="bar-name">Java</span><span class="bar"><i></i></span><span class="bar-val">{{n:114.4}} MB</span></li>
-          <li style="--v:142.2"><span class="bar-name">Bun</span><span class="bar"><i></i></span><span class="bar-val">{{n:142.2}} MB</span></li>
-          <li style="--v:178.4"><span class="bar-name">Node.js</span><span class="bar"><i></i></span><span class="bar-val">{{n:178.4}} MB</span></li>
+          <li class="is-slang" style="--v:3"><span class="bar-name">slang</span><span class="bar"><i></i></span><span class="bar-val">{{n:3}} MB</span></li>
+          <li style="--v:5"><span class="bar-name">Rust Axum</span><span class="bar"><i></i></span><span class="bar-val">{{n:5}} MB</span></li>
+          <li class="is-slang" style="--v:8"><span class="bar-name">zokor</span><span class="bar"><i></i></span><span class="bar-val">{{n:8}} MB</span></li>
+          <li style="--v:14"><span class="bar-name">Go Fiber</span><span class="bar"><i></i></span><span class="bar-val">{{n:14}} MB</span></li>
+          <li style="--v:14"><span class="bar-name">Go net/http</span><span class="bar"><i></i></span><span class="bar-val">{{n:14}} MB</span></li>
         </ol>
       </figure>
 
@@ -212,26 +211,26 @@
         <table class="mini-table">
           <thead><tr><th scope="col">{{perf.th_language}}</th><th scope="col">req/s</th><th scope="col">p99</th><th scope="col">RSS</th></tr></thead>
           <tbody>
-            <tr><td>Rust Axum</td><td>{{n:303354}}</td><td>{{n:1.68}} ms</td><td>{{n:11}} MB</td></tr>
-            <tr class="is-slang"><td>plain slang</td><td>{{n:287197}}</td><td>{{n:1.41}} ms</td><td>{{n:8}} MB</td></tr>
-            <tr><td>Go Fiber</td><td>{{n:267550}}</td><td>{{n:3.60}} ms</td><td>{{n:19}} MB</td></tr>
-            <tr class="is-slang"><td>zokor-min</td><td>{{n:235525}}</td><td>{{n:1.85}} ms</td><td>{{n:13}} MB</td></tr>
-            <tr class="is-slang"><td>zokor</td><td>{{n:223698}}</td><td>{{n:1.79}} ms</td><td>{{n:13}} MB</td></tr>
-            <tr><td>Go net/http</td><td>{{n:197033}}</td><td>{{n:4.76}} ms</td><td>{{n:19}} MB</td></tr>
+            <tr class="is-slang"><td>plain slang</td><td>{{n:415066}}</td><td>{{n:1.09}} ms</td><td>{{n:6}} MB</td></tr>
+            <tr><td>Rust Axum</td><td>{{n:389929}}</td><td>{{n:1.13}} ms</td><td>{{n:8}} MB</td></tr>
+            <tr class="is-slang"><td>zokor-min</td><td>{{n:381757}}</td><td>{{n:1.23}} ms</td><td>{{n:12}} MB</td></tr>
+            <tr><td>Go Fiber</td><td>{{n:368489}}</td><td>{{n:1.84}} ms</td><td>{{n:18}} MB</td></tr>
+            <tr class="is-slang"><td>zokor</td><td>{{n:364528}}</td><td>{{n:1.36}} ms</td><td>{{n:12}} MB</td></tr>
+            <tr><td>Go net/http</td><td>{{n:259990}}</td><td>{{n:3.98}} ms</td><td>{{n:18}} MB</td></tr>
           </tbody>
         </table>
       </figure>
 
       <div class="card perf-rps">
         <span class="card-kicker">{{perf.rps_kicker}}</span>
-        <p class="big-num">{{n:319133}} <small>req/s</small></p>
+        <p class="big-num">{{n:429850}} <small>req/s</small></p>
         <p class="card-text">{{perf.rps_text}}</p>
       </div>
 
       <ul class="card perf-facts">
-        <li><b>3M</b><span>{{perf.fact_rows}}</span></li>
+        <li><b>100M</b><span>{{perf.fact_rows}}</span></li>
         <li><b>0&nbsp;ms</b><span>{{perf.fact_gc}}</span></li>
-        <li><b>{{n:0.53}}&nbsp;s</b><span>{{perf.fact_h2}}</span></li>
+        <li><b>{{n:0.51}}&nbsp;s</b><span>{{perf.fact_h2}}</span></li>
       </ul>
     </div>
     <p class="fine">{{perf.fine}}</p>
@@ -294,13 +293,13 @@
         <p>{{mem.t1_text}}</p>
         <div class="term">
           <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>{{mem.t1_bar}}</span></div>
-          <pre><code data-lang="slang">fn score(p: Point) -> int { return p.x + p.y; }
+          <pre><code data-lang="slang">gc struct User { name: str }
 
-for i in 0..1000000 {
-    let p = Point { x: i, y: i + 1 }; // C stack
-    let xs = [i, i + 1, i + 2];       // C stack
-    total = total + score(p) + xs[2];
-}</code></pre>
+let users: map[str]User = {};
+let ann = User { name: "Ann" };
+users["ann"] = ann;
+let u = users["ann"]; // shared
+println(u.name);</code></pre>
         </div>
       </article>
 
@@ -309,12 +308,12 @@ for i in 0..1000000 {
         <p>{{mem.t2_text}}</p>
         <div class="term">
           <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>{{mem.t2_bar}}</span></div>
-          <pre><code data-lang="slang">import "runtime";
+          <pre><code data-lang="slang">gc struct Node { next: opt[Node] }
 
-// Automatic O(1) rewind per loop &amp; function,
-// plus explicit request/actor boundaries:
-runtime.arena_scope(handle_request);
-assert(runtime.arena_live_bytes() == 0);</code></pre>
+let a = Node { next: none };
+let b = Node { next: some(a) };
+a.next = some(b); // a loop
+println("done");</code></pre>
         </div>
       </article>
 
@@ -323,8 +322,13 @@ assert(runtime.arena_live_bytes() == 0);</code></pre>
         <p>{{mem.t3_text}}</p>
         <div class="term">
           <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>{{mem.t3_bar}}</span></div>
-          <pre><code data-lang="shell">~/api$ slangc --mem-verify main.sl --run
-+PASS (1M arena iters, live=0B, 0 leaks)</code></pre>
+          <pre><code data-lang="slang">fn score(p: Point) -> int { return p.x + p.y; }
+
+for i in 0..1000000 {
+    let p = Point { x: i, y: i + 1 }; // C stack
+    let xs = [i, i + 1, i + 2];       // C stack
+    total = total + score(p) + xs[2];
+}</code></pre>
         </div>
       </article>
     </div>
@@ -725,7 +729,7 @@ println(sqlite3_libversion());</code></pre>
           <tr><th scope="row">{{install.req_any_th}}</th><td>{{install.req_any_td}}</td></tr>
           <tr><th scope="row">{{install.req_tls_th}}</th><td>{{install.req_tls_td}}</td></tr>
           <tr><th scope="row"><code>sql</code></th><td>SQLite</td></tr>
-          <tr><th scope="row"><code>compress</code>, <code>httpc</code></th><td>zlib</td></tr>
+          <tr><th scope="row"><code>compress</code>, <code>httpc</code></th><td>zlib, zstd, Brotli</td></tr>
         </tbody>
       </table>
       <p class="fine">{{install.ci}}</p>

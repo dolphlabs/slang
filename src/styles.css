@@ -778,7 +778,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .bar i {
   display: block;
   height: 100%;
-  width: max(4px, calc(var(--v) / 184.6 * 100%));
+  width: max(4px, calc(var(--v) / 14.5 * 100%));
   border-radius: inherit;
   background: #4a5058;
   transform-origin: left;
@@ -834,7 +834,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   .perf-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 480px) {
-  .bars li { grid-template-columns: 58px minmax(0, 1fr) 72px; gap: 10px; font-size: 13px; }
+  .bars li { grid-template-columns: 82px minmax(0, 1fr) 72px; gap: 10px; font-size: 13px; }
   .perf-facts li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 
