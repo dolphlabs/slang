@@ -143,13 +143,12 @@ Every number on the page comes from somewhere you can check:
 
 | On the page | Source |
 |---|---|
-| 2.9 MB, 39,857 req/s, the memory bars, the CPU table | `bench/RESULTS.md` in the slang repo, light tier, run `20260917T203432Z` |
-| `319,133` req/s, `1.39 ms` p99, `8 MB` RSS, dynamic JSON route table (`/users/:id`) | `bench/RESULTS.md` in the slang repo, 16-vCPU Linux VPS, run `2026-12-04` |
+| The memory bars (`/users/:id`, 50 connections); 6 MB, 1.09 ms and the JSON route table (`/users/:id`, 256 connections); 429,850 req/s (`GET /`, 256 connections) | `bench/results/20261222-hel1-16vcpu-http/results_main.tsv` in the slang repo: medians of 3, run `2026-12-22` |
+| 100M CSV rows in 4.86 s (Go 9.62, Rust 4.35) | `bench/RESULTS.md` in the slang repo, `batch`, run `2026-12-22` |
+| The memory section | README, *Memory management* |
 | up to 44% less CPU than 0.4.7 (the badge) | `heap-cost-design.md` in the slang repo, "Results": `logs`, arm64 Linux, the best of five programs (26 to 44%) |
-| 1.5x Go | the same table: 2,637 ms / 1,757 ms |
 | ~3k tokens | `docs/llms-small.txt`: 12,419 bytes, about 4 bytes a token |
-| 3M rows under 20 MB, ~0.8 ms minors | README, *Memory management* |
-| 0.53 s over HTTP/2 | README, `http2` |
+| 0.51 s over HTTP/2 | README, `http2` |
 | 10,000 tasks in ~0.5 s | `programs/tasks`, measured on an i5-8279U |
 | Compiler errors, test output | real `slangc` output, copied |
 | The runner's output | `programs/*/expected.txt`, checked in CI |
