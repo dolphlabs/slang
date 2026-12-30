@@ -27,26 +27,15 @@ x86_64 and arm64, with their SHA-256 sums. On macOS, build from source.
 
 **Platforms.** CI builds and runs the full test suite on every merge to
 `main` on Linux x86_64 and arm64 (GCC). It is developed on macOS, where the
-suite is run by hand. Building needs a C compiler;
-`net` over TLS, `crypto` and `httpc` over https also need OpenSSL (macOS:
-`brew install openssl`; Debian/Ubuntu: `apt install libssl-dev`).
+suite is run by hand.
 
-slangc finds OpenSSL itself: `OPENSSL_DIR` if set, then `pkg-config`, then
-the standard Homebrew and MacPorts locations, then `brew --prefix`, then the
-system headers. If none of those finds it and compilation fails, slangc says
-so and suggests the fix, rather than leaving only the compiler's
-"openssl/… file not found".
-
-Working on the compiler itself:
+**What to install first.** Building slangc needs `git`, `make` and a C
+compiler, and every program you compile needs the C compiler too. `net` over
+TLS and `crypto` also need OpenSSL. `httpc` needs OpenSSL, zlib, zstd and
+Brotli; `sql` needs SQLite; the lz4 functions in `compress` need lz4. All of
+it at once:
 
 ```sh
-make                 # build ./slangc against this working tree
-make test            # compile & run the example programs
-make docs            # rebuild the documentation site
-```
-
-Tests live in `*_test.sl` files and run with `slangc test` — covered in
-the Testing section.
 
 ---
 
