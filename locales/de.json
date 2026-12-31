@@ -30,7 +30,7 @@
   "search.empty": "Nichts passt zu „{query}“.",
   "search.unavailable": "Die Suche ist verfügbar, sobald die Dokumentation mit der Seite bereitgestellt ist.",
   "search.pages": "Seiten",
-  "hero.pill_long": "v0.4.9: Bis zu 44 % weniger CPU als 0.4.7 und Warnungen vor Data Races",
+  "hero.pill_long": "v0.4.10: Bis zu 44 % weniger CPU als 0.4.7 und Warnungen vor Data Races",
   "hero.pill_short": "Neuigkeiten",
   "hero.title_1": "Sag es in slang.",
   "hero.title_2": "Liefere es als C.",
