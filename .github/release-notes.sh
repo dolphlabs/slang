@@ -61,17 +61,30 @@ stale runtime files.
 
 ### Requirements
 
-slangc compiles to C, so every platform needs a C compiler (\`cc\`).
+slangc compiles to C, so every platform needs a C compiler (\`cc\`). Some
+packages also need system libraries:
 
 | you import | you need |
 |---|---|
-| anything | a C compiler |
-| \`net\` with TLS, \`crypto\`, \`httpc\` over https | OpenSSL (macOS: \`brew install openssl\`; Debian/Ubuntu: \`apt install libssl-dev\`) |
-| \`sql\` | SQLite (Debian/Ubuntu: \`apt install libsqlite3-dev\`; ships with macOS) |
-| \`compress\`, \`httpc\` | zlib (Debian/Ubuntu: \`apt install zlib1g-dev\`; ships with macOS) |
+| \`net\` with TLS, \`crypto\` | OpenSSL |
+| \`httpc\` | OpenSSL, zlib, zstd, Brotli |
+| \`compress\` | zlib, and zstd, Brotli or lz4 for the functions named after them |
+| \`sql\` | SQLite |
 
-The Linux tarballs are built on Ubuntu 24.04 and need glibc 2.39 or later;
-on an older distribution, build from source.
+All of it at once:
+
+\`\`\`sh
+# Debian/Ubuntu
+sudo apt install git build-essential libssl-dev libsqlite3-dev \\
+    zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
+
+# macOS (its command line tools include git, make, a C compiler, zlib and SQLite)
+xcode-select --install
+brew install openssl zstd brotli lz4
+\`\`\`
+
+The Linux tarballs need glibc 2.38 or later (Ubuntu 24.04, Debian 13); on
+an older distribution, build from source.
 
 ### SHA-256
 
