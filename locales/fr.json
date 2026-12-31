@@ -30,7 +30,7 @@
   "search.empty": "Rien ne correspond à « {query} ».",
   "search.unavailable": "La recherche sera disponible une fois la documentation déployée avec le site.",
   "search.pages": "Pages",
-  "hero.pill_long": "v0.4.9 : Jusqu'à 44 % de CPU en moins que 0.4.7 et avertissements de courses critiques",
+  "hero.pill_long": "v0.4.10 : Jusqu'à 44 % de CPU en moins que 0.4.7 et avertissements de courses critiques",
   "hero.pill_short": "Nouveautés",
   "hero.title_1": "Dites-le en slang.",
   "hero.title_2": "Livrez-le en C.",
