@@ -19,17 +19,19 @@ You need a C compiler and `make`. Some packages need system libraries:
 
 | Needed for | Library |
 |---|---|
-| `net` over TLS, `crypto`, `httpc` over https | OpenSSL |
+| `net` over TLS, `crypto` | OpenSSL |
+| `httpc` | OpenSSL, zlib, zstd, Brotli |
+| `compress` | zlib, zstd, Brotli, lz4 |
 | `sql` | SQLite |
-| `compress`, and gzip in `httpc` | zlib |
 
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install build-essential libssl-dev libsqlite3-dev zlib1g-dev git python3
+sudo apt install git python3 build-essential libssl-dev libsqlite3-dev \
+    zlib1g-dev libzstd-dev libbrotli-dev liblz4-dev
 ```
 
-On macOS, install OpenSSL with `brew install openssl`; the Xcode command-line
+On macOS, run `brew install openssl zstd brotli lz4`; the Xcode command-line
 tools provide the rest. `python3` is used by a few tests and by the docs
 build.
 
